@@ -141,6 +141,7 @@
       "http",
       "ipfs",
       "profiles"
-    ]
+    ],
+    "requireDocs": true
   }
 }

@@ -1,6 +1,6 @@
 # Chat
 
-Private messages, group conversations and calls in Psibase Home. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The web page renders the conversation and manages the browser's media and peer connections.
+Private messages and group conversations in Psibase Home. Voice and video controls use simulated media in tests. The plugin does not implement live calls yet. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The web page renders the conversation and manages the browser's media and peer connections.
 
 ## Run in PsiDE
 
@@ -10,6 +10,17 @@ Private messages, group conversations and calls in Psibase Home. The network sto
 4. Use **Run in Home** on your disposable development chain. Review the Chat system package upgrade before confirming it. Open Chat in Home with a test account, set up Chat and start a conversation with a second test account. The room initializer leaves the existing **everyone** room intact.
 
 A clone and its matching SDK include the inputs for builds and editor tests. These steps require no JavaScript package installation. Running the app in Home uses a chain, the Supervisor, app permissions and signed-in accounts.
+
+## Check types and API documentation
+
+Use PsiDE's TypeScript check on the working files or run the command below with Node and the matching PsiDE SDK directory. The check uses the editor's strict compiler and pinned React and Common API declarations. It checks the application and browser tests together without installing packages. [Vendor types](ui/vendor/declarations.d.ts) describe the router and icon exports used by this app.
+
+```sh
+node tools/check.mjs /path/to/PsiDE
+node tools/check.mjs /path/to/PsiDE /path/to/build-output
+```
+
+For the second command, supply the build directory holding `schema/chat.json` and `schema/chat-rpc.json`. The script generates annotations in memory, checks each action, argument and named type and verifies the documentation hash against the exact schema bytes. The [API guide](docs/API.md) covers service actions, private reads, client plugin calls and current limitations.
 
 ## Source and dependencies
 

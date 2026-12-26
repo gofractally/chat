@@ -1,0 +1,225 @@
+// PsiDE API annotations. Names and fields are checked against the compiled ABI.
+
+/// Create the network room everyone if absent. Further calls preserve the existing room, including its administrators and settings.
+/// @action init
+/// @auth Only the Chat service account.
+/// @emits RoomChanged on first creation.
+/// @return No return value. Invalid requests abort the action.
+fn init() {}
+
+/// Publish or rotate the sender's two public keys atomically. A successful write increments the version. Clients must validate points before use. Never submit private keys or a seed.
+/// @action setKeys
+/// @param expectVersion Current on-chain version, or 0 on first publication. A stale version rejects the update.
+/// @param encKey Encryption public key, 33 compressed P-256 bytes beginning with 02 or 03.
+/// @param signKey Signing public key in the same compressed format.
+/// @auth The sender can only publish its own keys.
+/// @emits KeysChanged broadcasts the two keys and new version.
+/// @return No return value. Invalid requests abort the action.
+fn setKeys() {}
+
+/// Store an opaque sealed envelope for offline delivery. Removes at most two expired mails first. Clients should use the plugin to seal the message.
+/// @action send
+/// @param to One to 32 distinct recipient accounts with Chat keys. Self-delivery is allowed.
+/// @param ttl Lifetime in seconds from 60 to 2592000. Zero selects the 30-day default.
+/// @param body One to 16384 sealed bytes. Supply the bytes as hex in action JSON.
+/// @auth The sender and every recipient must have Chat keys.
+/// @emits Mail reaches recipients. Bodies up to 1536 bytes travel in the event. Fetch larger ones with mail(user, id).
+/// @return The newly allocated unsigned 64-bit mail ID.
+fn send() {}
+
+/// Confirm receipt after saving the message locally. Each ID must still be addressed to the sender. The last acknowledgment removes the stored header and body.
+/// @action ack
+/// @param ids One to 64 distinct mail IDs. Keep their full 64-bit precision.
+/// @auth The recipient acknowledging its own inbox.
+/// @emits Acked informs the recipient's devices of the acknowledged IDs.
+/// @example {"ids":["42"]}
+/// @return No return value. Invalid requests abort the action.
+fn ack() {}
+
+/// Delete expired mails and their remaining inbox rows in expiry order. Queries already hide expired mail.
+/// @action sweep
+/// @param n Maximum mails to remove, from 1 to 32.
+/// @auth Any account.
+/// @example {"n":8}
+/// @return No return value. Invalid requests abort the action.
+fn sweep() {}
+
+/// Relay a short sealed packet to connected readers without storing it. Offline readers cannot recover the packet through the inbox.
+/// @action signal
+/// @param to One to 64 distinct reader accounts.
+/// @param data One to 1900 bytes sealed by the client.
+/// @auth The sender must have Chat keys.
+/// @emits Signal reaches the listed accounts.
+/// @return No return value. Invalid requests abort the action.
+fn signal() {}
+
+/// Register a public room and make the sender its creator, first administrator and first member. A closed name is reusable only after all old memberships and bans are removed.
+/// @action createRoom
+/// @param name Unused name of 3 to 32 lowercase ASCII letters, digits or hyphens. Start with a letter. No trailing or doubled hyphen. The name everyone is reserved.
+/// @param title Single line of 1 to 64 UTF-8 bytes.
+/// @param description Single line of at most 160 UTF-8 bytes. May be empty.
+/// @param picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
+/// @param accent Hue in degrees from 0 to 359.
+/// @param keeper Optional account with Chat keys. Currently stored as metadata only.
+/// @auth The sender must have Chat keys.
+/// @emits RoomChanged and RoomMember update the registry. RoomMembership notifies the creator.
+/// @example {"name":"project-room","title":"Project","description":"","picture":"","accent":165,"keeper":null}
+/// @return No return value. Invalid requests abort the action.
+fn createRoom() {}
+
+/// Replace all room presentation fields and the keeper together. Clients show the network name and logo for everyone even when its stored title and picture change.
+/// @action editRoom
+/// @param name Exact room name in the registry.
+/// @param title Single line of 1 to 64 UTF-8 bytes.
+/// @param description Single line of at most 160 UTF-8 bytes. May be empty.
+/// @param picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
+/// @param accent Hue in degrees from 0 to 359.
+/// @param keeper Optional account with Chat keys. Currently stored as metadata only.
+/// @auth A current room administrator.
+/// @emits RoomChanged updates the public room record.
+/// @return No return value. Invalid requests abort the action.
+fn editRoom() {}
+
+/// Replace the full administrator list. The creator stays on it until ownership changes.
+/// @action setAdmins
+/// @param name Exact room name in the registry.
+/// @param admins One to 16 distinct members including the creator. The everyone room has no member rows and permits any accounts.
+/// @auth A current room administrator.
+/// @emits RoomChanged updates the public room record.
+/// @return No return value. Invalid requests abort the action.
+fn setAdmins() {}
+
+/// Transfer control to another current administrator. The outgoing creator stays an administrator.
+/// @action handOver
+/// @param name Exact room name in the registry.
+/// @param to Administrator taking over. Must differ from the current creator.
+/// @auth Only the current room creator.
+/// @emits RoomChanged updates the public room record.
+/// @return No return value. Invalid requests abort the action.
+fn handOver() {}
+
+/// Add the sender to a public room. A repeated join is rejected. Everyone already belongs to the network room.
+/// @action joinRoom
+/// @param name Open room other than everyone.
+/// @auth A nonmember with Chat keys who is not banned.
+/// @emits RoomMember updates the public count. RoomMembership notifies the joining account.
+/// @return No return value. Invalid requests abort the action.
+fn joinRoom() {}
+
+/// Remove the sender's membership and administrator role if held. A creator must first transfer control or close the room.
+/// @action leaveRoom
+/// @param name Joined room other than everyone.
+/// @auth A member other than the creator.
+/// @emits RoomMember and RoomMembership record departure. RoomChanged reflects any administrator change.
+/// @return No return value. Invalid requests abort the action.
+fn leaveRoom() {}
+
+/// Prevent an account from joining. Removes an existing membership immediately. A room can have up to 1024 bans.
+/// @action ban
+/// @param name Exact room name in the registry.
+/// @param account Account to exclude. Remove any administrator role first. An existing ban cannot be added twice.
+/// @auth A current room administrator.
+/// @emits RoomBan reports the ban and updated counts. RoomMembership notifies a removed member.
+/// @return No return value. Invalid requests abort the action.
+fn ban() {}
+
+/// Lift an existing ban. The account may join again and does not automatically regain membership.
+/// @action unban
+/// @param name Exact room name in the registry.
+/// @param account Currently banned account.
+/// @auth A current room administrator.
+/// @emits RoomBan reports the removal and updated counts.
+/// @return No return value. Invalid requests abort the action.
+fn unban() {}
+
+/// Hide the room and its lists immediately. Deletes up to 64 membership and ban rows, members first. Use sweepRoom for any remainder.
+/// @action closeRoom
+/// @param name Open room other than everyone.
+/// @auth Only the current room creator.
+/// @emits RoomChanged announces closure.
+/// @return No return value. Invalid requests abort the action.
+fn closeRoom() {}
+
+/// Remove remaining member and ban rows after closure. Repeat until the name can be reused. An open room cannot be swept.
+/// @action sweepRoom
+/// @param name Name of the closed room.
+/// @param n Maximum rows to delete, from 1 to 64.
+/// @auth Any account.
+/// @example {"name":"project-room","n":64}
+/// @return No return value. Invalid requests abort the action.
+fn sweepRoom() {}
+
+/// Psibase account identifier. Use the account name in action JSON. PQL clients need the AccountNumber scalar handler for names.
+/// @type AccountNumber
+struct AccountNumber;
+
+/// Latest public key directory entry for one account.
+/// @type Keys
+/// @field account Key owner.
+/// @field version Increments from 1 on each successful publication.
+/// @field enc_key Compressed P-256 encryption public key.
+/// @field sign_key Compressed P-256 signing public key.
+/// @field set_at Publication block time in seconds.
+struct Keys;
+
+/// Singleton sequence for mail delivery.
+/// @type Counter
+/// @field last Most recently assigned mail ID. Deletion does not recycle it.
+struct Counter;
+
+/// Delivery metadata retained until expiry cleanup or the last acknowledgment.
+/// @type MailHead
+/// @field id Network mail ID.
+/// @field from Sender account.
+/// @field sent Block time at submission in seconds.
+/// @field expires First block time in seconds when queries hide this mail.
+/// @field size Length of the sealed body in bytes.
+/// @field to Remaining recipients that have not acknowledged the mail.
+struct MailHead;
+
+/// Payload stored separately from its delivery metadata.
+/// @type MailBody
+/// @field id Matching MailHead ID.
+/// @field body Opaque sealed bytes exactly as submitted.
+struct MailBody;
+
+/// Index entry for one unacknowledged delivery.
+/// @type Inbox
+/// @field to Recipient account.
+/// @field id Mail ID ordered within this recipient's inbox.
+struct Inbox;
+
+/// Registry entry for a public room. Joining a room and joining an encrypted private group are different operations.
+/// @type Room
+/// @field name Unique room name.
+/// @field title Single line of 1 to 64 UTF-8 bytes.
+/// @field description Single line of at most 160 UTF-8 bytes. May be empty.
+/// @field picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
+/// @field accent Hue in degrees from 0 to 359.
+/// @field keeper Optional account with Chat keys. Currently stored as metadata only.
+/// @field creator Account that controls handover and closure.
+/// @field admins Current administrators including the creator.
+/// @field public Public visibility flag, true for rooms created here.
+/// @field created Creation block time in seconds.
+/// @field members Count of explicit memberships. Everyone has no membership rows.
+/// @field bans Number of active exclusions.
+struct Room;
+
+/// One explicit membership in a room.
+/// @type Member
+/// @field room Exact room name in the registry.
+/// @field account Member account.
+struct Member;
+
+/// One active exclusion from a room.
+/// @type Ban
+/// @field room Exact room name in the registry.
+/// @field account Excluded account.
+struct Ban;
+
+/// Public discovery order, excluding everyone. Larger rooms come first, followed by newer rooms and then names.
+/// @type Featured
+/// @field fewer Unsigned 32-bit maximum minus the member count.
+/// @field older Unsigned 32-bit maximum minus creation time.
+/// @field name Room name used to break ties.
+struct Featured;
