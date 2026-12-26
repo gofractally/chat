@@ -1,24 +1,16 @@
 //! LIVE QUERIES (`live(query)`): WHEN an open query is answered again.
 //! What it is answered from is [`crate::query`].
 //!
-//! ONE SIGNAL wakes every open query, and each is evaluated again; the
-//! library sends an item only where the answer is another
-//! (`psibase_client_plugin::live::serve`). It is notified:
+//! Each open query has its own signal. Resolvers record dependencies
+//! before checking whether a conversation exists. The
+//! prepared request is fixed, so the set includes all aliases across
+//! passes, even while the plugin waits for chunks or names.
 //!
-//! - wherever a view is told to read a conversation again
-//!   (`engine::changed`, [`touched`]), which also notes the conversation
-//!   for the lists' order;
-//! - wherever a view is told that the status is another
-//!   (`engine::status_changed`), when an account is signed in, and when
-//!   somebody knocked ([`say`]);
-//! - when the work that waits for a transaction is another count than it
-//!   was ([`settled`]). That count changes in many places. Nearly all
-//!   hold the engine's lock, so it is looked at where the lock is let go
-//!   of; the three that do not look at it themselves (`engine::refused`,
-//!   `engine::put_back`, and `engine::on_event` where another device of
-//!   the account acknowledged);
-//! - when the node begins or stops sending this plugin the service's
-//!   events ([`following`]).
+//! Lists may reorder on any conversation change. Message pages and
+//! conversation cards follow specific IDs. Drafts and profiles change
+//! cards, and pending transaction counts change status. Login, unlock
+//! and event-stream transitions can change every answer. The library
+//! still deduplicates equal replies (`psibase_client_plugin::live::serve`).
 //!
 //! WHILE THE NODE SENDS NO EVENTS (`followed` is false in every item)
 //! nothing of others arrives by itself and nothing is read because time
@@ -51,11 +43,11 @@ use psibase_client_plugin::{self as pcp, host, Error, Result, Signal};
 use psio::graphql::Limits;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 thread_local! {
-    /// Notified whenever what a query can select may be another.
-    static CHANGED: Signal = Signal::new();
+    // A cancelled task drops its Reader, including its cached message chunks.
+    static OPEN: RefCell<Vec<Weak<RefCell<query::Reader>>>> = const { RefCell::new(Vec::new()) };
     /// The conversations a view was told to read again since the lists
     /// were last put in order (`query::Lists::settle`).
     static MOVED: RefCell<BTreeSet<Id>> = const { RefCell::new(BTreeSet::new()) };
@@ -69,16 +61,60 @@ thread_local! {
     static COUNTS: RefCell<BTreeMap<Id, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// What a query can select may be another now.
-pub fn say() {
-    let _ = CHANGED.try_with(Signal::notify_all);
+#[derive(Default)]
+pub(crate) struct Interests {
+    changed: Signal,
+    pub status: bool,
+    pub knocks: bool,
+    pub lists: bool,
+    pub cards: BTreeSet<Id>,
+    pub messages: BTreeSet<Id>,
+}
+
+pub(crate) enum Change {
+    All,
+    Status,
+    Knock,
+    Profiles,
+    Draft(Id),
+    Conversation(Id),
+}
+
+pub(crate) fn notify(change: Change) {
+    let _ = OPEN.try_with(|open| {
+        open.borrow_mut().retain(|weak| {
+            let Some(reader) = weak.upgrade() else {
+                return false;
+            };
+            let fields = &reader.borrow().interests;
+            let relevant = match &change {
+                Change::All => true,
+                Change::Status => fields.status,
+                Change::Knock => fields.knocks,
+                Change::Profiles => !fields.cards.is_empty(),
+                Change::Draft(id) => fields.cards.contains(id),
+                Change::Conversation(id) => {
+                    fields.lists || fields.cards.contains(id) || fields.messages.contains(id)
+                }
+            };
+            if relevant {
+                fields.changed.notify_all();
+            }
+            true
+        });
+    });
 }
 
 /// A view was told to read a conversation again.
 pub fn touched(conv: &Id) {
     MOVED.with(|moved| moved.borrow_mut().insert(*conv));
     COUNTS.with(|counts| *counts.borrow_mut().entry(*conv).or_default() += 1);
-    say();
+    // The engine uses the zero ID for changes affecting the whole account.
+    notify(if *conv == [0; 16] {
+        Change::All
+    } else {
+        Change::Conversation(*conv)
+    });
 }
 
 /// How often a view was told to read `conv` again.
@@ -98,14 +134,14 @@ pub fn settled() {
         return;
     };
     if WAITED.try_with(|waited| waited.replace(waits) != waits) == Ok(true) {
-        say();
+        notify(Change::Status);
     }
 }
 
 /// The node sends this plugin the service's events (or no longer does).
 pub fn following(now: bool) {
     if FOLLOWED.replace(now) != now {
-        say();
+        notify(Change::All);
     }
 }
 
@@ -117,9 +153,14 @@ pub fn followed() -> bool {
 /// Serves the live query the running task was asked: an answer now, and
 /// one more whenever it is another.
 pub async fn serve(query: Vec<u8>) -> Result<Live> {
-    let changed = CHANGED.with(Signal::clone);
-    // (What this query read of the store, kept for as long as it is open.)
     let reader = Rc::new(RefCell::new(query::Reader::default()));
+    let changed = reader.borrow().interests.changed.clone();
+    OPEN.with(|open| {
+        let mut open = open.borrow_mut();
+        // Bound stale weak entries even when queries close between notifications.
+        open.retain(|weak| weak.strong_count() != 0);
+        open.push(Rc::downgrade(&reader));
+    });
     pcp::live::serve(&changed, || evaluate(&query, &reader)).await
 }
 
