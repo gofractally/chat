@@ -1,0 +1,18 @@
+{
+  "entry": "tests/web.ts",
+  "imports": {
+    "@psibase/common-lib": "tests/test/common-lib.ts",
+    "../lib/group-picture": "tests/picture.ts"
+  },
+  "preamble": {
+    "ui/src/lib/format.ts": "import { Date } from \"../../../tests/clock\";",
+    "ui/src/rtc/live.ts": "import { setTimeout, clearTimeout } from \"../../../tests/clock\";"
+  },
+  "worker": {
+    "library": "chat-core",
+    "output": "site/chat-tests.wasm"
+  },
+  "artifacts": [
+    "site/chat-tests.wasm"
+  ]
+}

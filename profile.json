@@ -1,0 +1,8 @@
+{
+  "name": "Chat",
+  "summary": "Private messages and calls with people and small groups, end-to-end encrypted.",
+  "category": "social",
+  "links": {
+    "source": "https://github.com/gofractally/chat"
+  }
+}
