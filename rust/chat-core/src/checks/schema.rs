@@ -269,7 +269,14 @@ fn the_published_schema_is_the_file_the_site_serves() {
         assert_eq!(unsafe { matches_site_schema(now.as_ptr(), now.len()) }, 1);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    assert_eq!(include_bytes!("../../../site-settings/message-schema").as_slice(), now);
+    assert_eq!(
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../site-settings/message-schema"
+        ))
+        .as_slice(),
+        now
+    );
     // And it says what the Rust types say.
     let published: MessageSchema = psio::from_pssz(&now).unwrap();
     assert_eq!(published, ChatWire::schema());

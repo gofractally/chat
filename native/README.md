@@ -24,3 +24,9 @@ If PSIO is outside the Psibase checkout, include `--psio /path/to/psio`. Set `CA
 ## Live browser scenarios
 
 The [e2e](e2e) scripts are optional integration scenarios inherited from the platform. They create accounts or exercise account operations and may generate screenshots. Run them only against a disposable test chain. Their headers document the scenarios and environment. Set `PSIBASE_ROOT` to the above platform checkout for shared Home, Supervisor, Tokens, Vault and PQL helpers. The multi-device scenarios also need the external `CHAT_LIB` scratch-chain harness, or a configured test host, test certificate and Playwright depending on the script. PsiDE's in-editor tests are independent of this external harness.
+
+## Psibase workspace
+
+The Psibase workspace checks out this repository at `packages/user/Chat/app`. Its Cargo and Vite adapters use the same files as PsiDE. From `packages/user/Chat/ui`, `yarn test` runs the browser assertions with Vitest and `yarn build` builds the workspace page. Run `cargo test --locked -p chat-core -p chat-wire -p chat-client-plugin -p chat-cli-view` from `packages/user` for native tests against that workspace. The standalone runner above still selects its own pinned dependencies. The service tests require psitest in either layout.
+
+The design documents describe the original workspace paths. In this checkout, `client-plugin` maps to `rust/chat-client-plugin`, its `api` to `rust/chat-client-api`, and its tests to `native/plugin-tests`. The other Rust units are listed in [pside.json](../pside.json). The end-to-end scripts are under [native/e2e](e2e).

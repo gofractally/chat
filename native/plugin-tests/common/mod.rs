@@ -546,7 +546,7 @@ impl Host {
                 OK,
                 psio::to_pssz(&Applied {
                     id: "00".to_string(),
-                    block: None,
+                    ..Default::default()
                 }),
             ),
             Err(why) => broker::reply(
