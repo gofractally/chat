@@ -219,11 +219,19 @@ export type Room = {
     name: string; title: string; description: string; picture: Hex; accent: number;
     creator: string; admins: string[]; created: number; members: number; bans: number;
     joined: boolean; banned: boolean; images: boolean; slow: number;
+    work_target: number; work_since: number; work_revision: number;
+};
+export type RoomWork = {
+    target: number; effort: number; revision: number; since: number; start: number; end: number;
+    now: number; owner: number | string; chain: Uint8Array; window: number; difficulty: number;
+    seed: Uint8Array; program: Uint8Array; native: boolean;
 };
 export type RoomImage = { cid: Uint8Array; size: number; mime: string };
 export type RoomPost = {
     room: string; id: Hex; author: string; at_ms: Ms; text: string;
     reply_to: Hex | null; image: RoomImage | null; bytes: Uint8Array;
+    mentioned: boolean; reaction: number; reactions?: { emoji:string; by:string[] }[];
+    observed_ms: Ms; tick: number; parents: Hex[]; pending: boolean; receipt: Uint8Array; spent_at: number;
 };
 type RoomFrame = { room: string; from: string; bytes: Uint8Array };
 type RoomKey = { room: string; id: Uint8Array };
@@ -242,10 +250,24 @@ export type Methods = {
     room_ban: In<{ name: string; account: string; banned: boolean }, null>;
     /** Text is UTF-8. The binary argument opts into the host's Uint8Array transport. */
     room_post: In<{ room: string; text: Uint8Array; reply_to: Hex | null; image: RoomImage | null }, RoomPost>;
+    room_react: In<{room:string;reply_to:Hex;reaction:number;receipt:Uint8Array},RoomPost>;
+    room_post_reserved: In<{ room: string; text: Uint8Array; reply_to: Hex | null; image: RoomImage | null; receipt: Uint8Array }, RoomPost>;
+    room_tips: In<{room: string}, Hex[]>;
+    room_missing: In<{room: string; limit: number}, Hex[]>;
+    room_work_head: In<{room: Uint8Array}, Uint8Array>;
+    room_set_work: In<{name: string; target: number}, null>;
+    room_report_work: In<{name: string; bucket: number; posts: number}, null>;
+    room_work: In<{name: Uint8Array; revision: number; account: string; window: number}, RoomWork>;
     room_verify: In<RoomFrame, RoomPost>;
     room_remember: In<RoomFrame, RoomPost>;
-    /** Descending (time, id), exclusive. Zero time plus empty id starts at the newest. */
-    room_range: In<{ room: string; before_ms: number; before_id: Uint8Array; limit: number }, RoomPost[]>;
+    room_remember_live: In<RoomFrame, RoomPost>;
+    room_follow: In<{room: string; enabled: boolean}, null>;
+    room_follows: In<Record<string, never>, string[]>;
+    room_unread: In<{room: string}, number>;
+    room_badges: In<Record<string, never>, {room: string; count: number}[]>;
+    room_seen: In<{room: string}, null>;
+    /** Descending (time, tick, id), exclusive. Zero time plus empty id starts at the newest. */
+    room_range: In<{ room: string; before_ms: number; before_tick: number; before_id: Uint8Array; limit: number }, RoomPost[]>;
     room_get: In<RoomKey, RoomPost | null>;
     room_image: In<RoomKey, Uint8Array | null>;
     room_image_put: In<RoomKey & { bytes: Uint8Array }, null>;
@@ -338,7 +360,9 @@ export type Methods = {
 export type PeerOut = { to: string; instance: string; bytes: Hex };
 
 export type Events = {
+    room_mention: {room: string; id: string; author: string};
     room_changed: { name: string };
+    room_rejected: { room: string; id: string };
     /** Read that conversation's line and its thread again. An empty `conv`: the list of conversations. */
     changed: { conv: Hex | "" };
     /** Work waits for a transaction: call `sync()`. */

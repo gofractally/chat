@@ -46,7 +46,7 @@
 mod service {
     use chat::tables::{
         BanTable, BodyTable, FeaturedTable, InboxTable, KeysTable, MailHead, MailTable,
-        MemberTable, PolicyTable, RoomTable,
+        MemberTable, PolicyTable, RoomTable, WorkQuote, WorkQuoteTable, WorkTable,
     };
     use chat_wire::limits::{a_room_name, name_byte, MAX_RECIPIENTS, ROOM_NAME_MAX};
     use psibase::services::{accounts, http_server};
@@ -156,6 +156,9 @@ mod service {
     pub struct RoomCard {
         pub images: bool,
         pub slow: u32,
+        pub work_target: u32,
+        pub work_since: u32,
+        pub work_revision: u32,
         pub room: Room,
         pub joined: bool,
         pub banned: bool,
@@ -166,6 +169,9 @@ mod service {
     pub struct RoomAccess {
         pub images: bool,
         pub slow: u32,
+        pub work_target: u32,
+        pub work_since: u32,
+        pub work_revision: u32,
         pub eligible: bool,
         pub version: u32,
         pub signing: Vec<u8>,
@@ -190,10 +196,69 @@ mod service {
             .get(&name.to_owned())
             .map_or((true, 0), |p| (p.images, p.slow))
     }
+    /// Current room policy and a specific work seed. Times are chain seconds,
+    /// start is inclusive and end exclusive. Zero end means still current.
+    #[derive(psio::GraphqlObject)]
+    pub struct RoomWork {
+        pub target: u32,
+        pub effort: u32,
+        pub revision: u32,
+        pub since: u32,
+        pub start: u32,
+        pub end: u32,
+        pub now: u32,
+        pub owner: u64,
+        pub chain: Vec<u8>,
+        pub window: u32,
+        pub difficulty: u32,
+        pub seed: Vec<u8>,
+        pub program: Vec<u8>,
+        pub native: bool,
+    }
+
+    // Only @pwp can read its round rows. Ask its public workAt action
+    // for the five typed fields if the network has installed that service.
+    type Round = (u32, [u8; 32], u8, [u8; 32], u32);
+    fn native_round(window: u32) -> Answer<Option<Round>> {
+        let pwp = account!("pwp");
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let deployed = kv_get::<CodeRow, _>(&native, &code_key(pwp))
+            .map_err(|_| "Cannot read PoWeR Play installation")?
+            .is_some_and(|r| r.codeHash != [0; 32]);
+        if !deployed {
+            return Ok(None);
+        }
+        let bytes = call(
+            get_service(),
+            pwp,
+            method!("workAt"),
+            &psio::to_pssz(&(window,)),
+            0,
+        )
+        .map_err(|_| "Cannot read PoWeR Play round")?;
+        let round =
+            psio::from_pssz::<Option<Round>>(&bytes).map_err(|_| "Unsupported PoWeR Play round")?;
+        if round.as_ref().is_some_and(|r| r.0 != window) {
+            return Err("Invalid PoWeR Play window".into());
+        }
+        Ok(round)
+    }
+
+    fn work_policy(name: &String) -> (u32, u32, u32) {
+        WorkTable::with_service(CHAT)
+            .get_index_pk()
+            .get(name)
+            .filter(|r| r.target != 0)
+            .map_or((0, 0, 0), |r| (r.target, r.since, r.revision))
+    }
     fn card(room: Room, user: AccountNumber) -> RoomCard {
         let banned = banned(&room.name, user);
         let (images, slow) = policy(&room.name);
+        let (work_target, work_since, work_revision) = work_policy(&room.name);
         RoomCard {
+            work_target,
+            work_since,
+            work_revision,
             images,
             slow,
             joined: !banned && joined(&room.name, user),
@@ -240,12 +305,13 @@ mod service {
     fn room_pql_is_prepared_from_this_schema() {
         use psio::graphql::{codegen, schema_of, Variables};
         let schema = schema_of::<Query>().unwrap();
-        let fields="room { name title description picture accent creator admins created members bans } joined banned images slow";
+        let fields="room { name title description picture accent creator admins created members bans } joined banned images slow workTarget workSince workRevision";
         let mut output=String::from("// Prepared from r-chat. Regenerate with its room_pql_is_prepared_from_this_schema test.\n");
         for (name,query) in [
             ("browse",format!("query($prefix:String!,$mine:Boolean!,$first:Int!,$after:String!){{roomBrowse(prefix:$prefix,mine:$mine,first:$first,after:$after){{edges{{cursor node{{{fields}}}}} pageInfo{{hasNextPage hasPreviousPage startCursor endCursor}}}}}}")),
             ("detail",format!("query($name:String!){{roomCard(name:$name){{{fields}}}}}")),
-            ("access","query($name:String!,$accounts:[String!]!){roomAccess(name:$name,accounts:$accounts){eligible version signing created images slow}}".to_string()),
+            ("access","query($name:String!,$accounts:[String!]!){roomAccess(name:$name,accounts:$accounts){eligible version signing created images slow workTarget workSince workRevision}}".to_string()),
+            ("work","query($name:String!,$revision:Int!,$account:String!,$window:Int!){roomWork(name:$name,revision:$revision,account:$account,window:$window){target effort revision since start end now owner chain window difficulty seed program native}}".to_string()),
             ("peers","query($name:String!,$start:UInt64!,$limit:Int!){roomPeers(name:$name,start:$start,limit:$limit)}".to_string()),
         ] {
             let options=codegen::Options{name,visibility:"pub",scalars:&[("AccountNumber","::psibase::AccountNumber"),("Account","::psibase::AccountNumber")],psio:"::psio"};
@@ -261,15 +327,14 @@ mod service {
                     "chat-client-plugin/src/room_pql.rs"
                 },
             );
+        let query = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("query.graphql");
+        let sdl = psio::graphql::to_sdl(&schema);
         if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
             std::fs::write(&file, &output).unwrap();
-            std::fs::write(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("query.graphql"),
-                psio::graphql::to_sdl(&schema),
-            )
-            .unwrap();
+            std::fs::write(&query, &sdl).unwrap();
         }
         assert_eq!(std::fs::read_to_string(file).unwrap(), output);
+        assert_eq!(std::fs::read_to_string(query).unwrap(), sdl);
     }
 
     /// The room of this name; text that can be no room's name is no room's.
@@ -421,6 +486,7 @@ mod service {
         /// what an action run in the same state would be given as the time.
         now: u32,
         head_block: u32,
+        chain: [u8; 32],
     }
 
     impl Query {
@@ -646,6 +712,79 @@ mod service {
             Some(card(room(&name)?, user))
         }
 
+        /// A member's reservation terms. Revision and window zero request
+        /// the current values. Window bit 31 replays a local-only receipt
+        /// even if the network opened that window after the receipt was made.
+        fn roomWork(
+            &self,
+            name: String,
+            revision: u32,
+            account: String,
+            window: u32,
+        ) -> Answer<RoomWork> {
+            let user = self.user.ok_or("Sign in to Chat")?;
+            room(&name).ok_or("Room not found")?;
+            let who = AccountNumber::from_exact(&account).map_err(|_| "Invalid room account")?;
+            if !eligible(&name, user) || !eligible(&name, who) {
+                return Err("Room work is for current members".into());
+            }
+            let row = WorkTable::with_service(CHAT)
+                .get_index_pk()
+                .get(&name)
+                .filter(|r| r.target != 0)
+                .ok_or("Room work is disabled")?;
+            let (revision, start, end, effort) = if revision == 0 || revision == row.revision {
+                (row.revision, row.start, 0, row.effort)
+            } else {
+                let quote = WorkQuoteTable::with_service(CHAT)
+                    .get_index_pk()
+                    .get(&(name, revision % WorkQuote::SLOTS))
+                    .filter(|q| q.revision == revision && q.since == row.since)
+                    .ok_or("Unknown or expired work revision")?;
+                (revision, quote.start, quote.end, quote.effort)
+            };
+            const LOCAL: u32 = 1 << 31;
+            // A native window accepts proofs for this and the next 420s
+            // interval. A new reservation must have all 600s to spend.
+            // Explicit window lookups replay terms, even late in the round.
+            const WINDOW: u32 = 420;
+            const LIFETIME: u32 = 600;
+            let local =
+                window & LOCAL != 0 || (window == 0 && self.now % WINDOW > 2 * WINDOW - LIFETIME);
+            let current = self.now / WINDOW;
+            let window = match window & !LOCAL {
+                0 => current,
+                w if w <= current => w,
+                _ => return Err("Future work window".into()),
+            };
+            let round = if local { None } else { native_round(window)? };
+            let native = round.is_some();
+            let (difficulty, seed, program) = if let Some((_, seed, bits, program, _)) = round {
+                (u32::from(bits), seed, program.to_vec())
+            } else {
+                let mut source = b"chat/local-work/v1".to_vec();
+                source.extend_from_slice(&self.chain);
+                source.extend_from_slice(&window.to_le_bytes());
+                (18, sha256(&source), Vec::new())
+            };
+            Ok(RoomWork {
+                target: row.target,
+                revision,
+                since: row.since,
+                start,
+                end,
+                effort,
+                now: self.now,
+                owner: who.value,
+                chain: self.chain.to_vec(),
+                window,
+                difficulty,
+                seed: seed.to_vec(),
+                program,
+                native,
+            })
+        }
+
         /// A single snapshot of membership, bans and public signing keys.
         /// The reader must also be a current member. Retains input order.
         fn roomAccess(&self, name: String, accounts: Vec<String>) -> Answer<Vec<RoomAccess>> {
@@ -659,6 +798,7 @@ mod service {
             }
             let keys = KeysTable::with_service(CHAT);
             let (images, slow) = policy(&name);
+            let (work_target, work_since, work_revision) = work_policy(&name);
             accounts
                 .into_iter()
                 .map(|text| {
@@ -669,6 +809,9 @@ mod service {
                         .get(&who)
                         .filter(|_| eligible(&name, who));
                     Ok(RoomAccess {
+                        work_target,
+                        work_since,
+                        work_revision,
                         images,
                         slow,
                         eligible: key.is_some(),
@@ -959,6 +1102,7 @@ mod service {
         let now = status
             .as_ref()
             .map_or(0, |status| status.current.time.ticks());
+        let chain = status.as_ref().map_or([0; 32], |s| s.chainId);
         let head_block = status
             .and_then(|status| status.head)
             .map_or(0, |head| head.header.blockNum);
@@ -966,6 +1110,7 @@ mod service {
             user,
             now,
             head_block,
+            chain,
         };
         serve_pql(&request, &root).or_else(|| psibase::serve_site(&request, "site"))
     }

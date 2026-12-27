@@ -51,6 +51,12 @@ type Query {
   "One room, including the signed-in account's membership and ban."
   roomCard(name: String!): RoomCard
   """
+  A member's reservation terms. Revision and window zero request
+  the current values. Window bit 31 replays a local-only receipt
+  even if the network opened that window after the receipt was made.
+  """
+  roomWork(name: String!, revision: Int!, account: String!, window: Int!): RoomWork
+  """
   A single snapshot of membership, bans and public signing keys.
   The reader must also be a current member. Retains input order.
   """
@@ -175,6 +181,9 @@ type RoomCardEdge {
 type RoomCard {
   images: Boolean!
   slow: Int!
+  workTarget: Int!
+  workSince: Int!
+  workRevision: Int!
   room: Room!
   joined: Boolean!
   banned: Boolean!
@@ -202,10 +211,34 @@ type Room {
   bans: Int!
 }
 
+"""
+Current room policy and a specific work seed. Times are chain seconds,
+start is inclusive and end exclusive. Zero end means still current.
+"""
+type RoomWork {
+  target: Int!
+  effort: Int!
+  revision: Int!
+  since: Int!
+  start: Int!
+  end: Int!
+  now: Int!
+  owner: UInt64!
+  chain: [Int!]!
+  window: Int!
+  difficulty: Int!
+  seed: [Int!]!
+  program: [Int!]!
+  native: Boolean!
+}
+
 "A key and membership read together, including revocation."
 type RoomAccess {
   images: Boolean!
   slow: Int!
+  workTarget: Int!
+  workSince: Int!
+  workRevision: Int!
   eligible: Boolean!
   version: Int!
   signing: [Int!]!

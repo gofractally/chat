@@ -285,7 +285,7 @@ export default async function exercise({ user, plugin, onEvent, dock }: Frame) {
             const other = room === "red" ? "blue" : "red";
             const ids = incoming("alice", other, Kind.have).map((p) => p.body);
             for (const { body } of incoming("alice", other, Kind.index)) {
-                for (let i = 27; i < body.length; i += 16) ids.push(body.subarray(i, i + 16));
+                for (let i = 29; i < body.length; i += 16) ids.push(body.subarray(i, i + 16));
             }
             const archive = incoming("alice", other, Kind.batch).flatMap((p) => readLines(p.body));
             const lines = incoming("alice", other, Kind.data).map((p) => p.body.subarray(16));

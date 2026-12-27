@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useChat } from "../hooks/use-chat";
 import { type Room, why } from "../plugin";
 import type { RoomController, RoomView } from "../rooms/controller";
@@ -31,26 +31,40 @@ const Mute = ({ rooms, author, muted }: { rooms: RoomController; author: string;
     );
 };
 
-export const MuteAuthor = ({ rooms, author }: { rooms: RoomController; author: string }) => (
+export const AuthorOptions = ({ rooms, author, onMention }: {
+    rooms: RoomController; author: string; onMention: (author: string) => void;
+}) => (
     <details className="room-author">
         <summary className="from" title="Author options"><Account name={author} /></summary>
-        <p>Hide their posts and stop relaying them on this device.</p>
-        <Mute rooms={rooms} author={author} muted={false} />
+        <div className="room-author-actions">
+            <button className="btn" type="button" data-testid="room-mention" onClick={event => {
+                const menu = event.currentTarget.closest("details");
+                if (menu) menu.open = false;
+                onMention(author);
+            }}>
+                Mention <Account name={author} />
+            </button>
+            <Mute rooms={rooms} author={author} muted={false} />
+        </div>
+        <p>Muting hides their posts and stops relaying them on this device.</p>
     </details>
 );
 
 const RoomPolicy = ({ rooms, room, view }: Details) => {
     const [images, setImages] = useState(view.images);
     const [slow, setSlow] = useState(String(view.slow));
+    const target = view.work?.target ?? room.work_target;
+    const [rate,setRate]=useState(String(target));
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const valid = /^[0-9]{1,5}$/.test(slow) && Number(slow) <= 86400;
+    const valid = /^[0-9]{1,5}$/.test(slow) && Number(slow) <= 86400 && /^[0-9]{1,5}$/.test(rate) && Number(rate)<=10000;
     const save = async () => {
         if (!valid || busy) return;
         setBusy(true);
         setError("");
         try {
-            await rooms.policy(room.name, images, Number(slow));
+            if(images!==view.images || Number(slow)!==view.slow) await rooms.policy(room.name, images, Number(slow));
+            if(Number(rate)!==target) await rooms.workPolicy(room.name,Number(rate));
         } catch (e) {
             setError(why(e));
         } finally {
@@ -64,9 +78,17 @@ const RoomPolicy = ({ rooms, room, view }: Details) => {
             <label>Slow mode
                 <LineField words="Seconds" data-testid="room-slow" maxLength={5} inputMode="numeric" disabled={busy} value={slow} onChange={e => setSlow(e.target.value)} />
             </label>
-            <button type="button" className="btn primary" data-testid="room-save" disabled={busy || !valid || (images === view.images && Number(slow) === view.slow)}
+            <label>PoWeR Play
+                <LineField words="Posts per second" data-testid="room-target" maxLength={5} inputMode="numeric" disabled={busy} value={rate} onChange={e=>setRate(e.target.value)} />
+            </label>
+            <button type="button" className="btn primary" data-testid="room-save" disabled={busy || !valid || (images === view.images && Number(slow) === view.slow && Number(rate) === target)}
                 onClick={() => void save()}>Save</button>
-            <span className={valid ? "muted" : "error"}>Each person waits 1–86,400 seconds between posts. Set 0 to turn off.</span>
+            <span className={valid ? "muted" : "error"}>Slow mode sets a per-person delay in seconds. PoWeR Play targets a room-wide average over five minutes and allows bursts. Set either to 0 to disable it.</span>
+            {target>0 && <>
+                <button className="btn" type="button" role="switch" data-testid="room-report" aria-checked={!!view.work?.reporting}
+                    disabled={!view.peers} onClick={()=>rooms.report(!view.work?.reporting)}>Report room activity {view.work?.reporting ? "on":"off"}</button>
+                <span className="muted">While connected, report a count every 30 seconds to adjust difficulty. This signs a transaction with your admin account. Only one admin should report at a time.</span>
+            </>}
             {error && <p role="alert" className="error">{error}</p>}
         </div>
     );
@@ -108,6 +130,44 @@ const Moderation = ({ room, rooms }: Details) => {
     );
 };
 
+const FollowRoom = ({ rooms, room }: Details) => {
+    const { rtc } = useChat();
+    useSyncExternalStore(rooms.subscribe, rooms.revision);
+    const following = rooms.following(room.name);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const change = async (manage = false) => {
+        if (busy) return;
+        setBusy(true);
+        setError("");
+        try {
+            if (manage) await rtc.background?.("settings");
+            else await rooms.follow(room.name, !following);
+        } catch (e) {
+            setError(why(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+    return (
+        <>
+            <div className="room-keep">
+                <button className="btn" type="button" role="switch" data-testid="room-follow" aria-checked={following}
+                    disabled={busy} aria-describedby="room-follow-help" onClick={() => void change()}>
+                    Follow <span aria-hidden>{following ? "On" : "Off"}</span>
+                </button>
+                <span id="room-follow-help">
+                    Receive @mentions while Home is open and you’re signed in.
+                    Quitting Chat from Home stops background activity. Home controls notifications.
+                    {rtc.background && <button className="text-btn" type="button" data-testid="room-manage-background"
+                        disabled={busy} onClick={() => void change(true)}>Manage in Home</button>}
+                </span>
+            </div>
+            {error && <p role="alert" className="error">{error} You can try Follow again here.</p>}
+        </>
+    );
+};
+
 export const RoomDetails = (props: Details) => {
     const { user } = useChat();
     const { rooms, room, view } = props;
@@ -126,6 +186,7 @@ export const RoomDetails = (props: Details) => {
             <summary>Room settings{kept && <span className="room-kept">Kept live</span>}</summary>
             {room.name !== "everyone" && room.description && <p dir="auto">{room.description}</p>}
             <p>Only members can exchange posts. Connected members can share room history.</p>
+            <FollowRoom {...props} />
             <div className="room-keep">
                 <button className="btn" type="button" role="switch" data-testid="room-keep" aria-checked={kept}
                     aria-describedby="room-keep-help" onClick={toggle}>
@@ -143,7 +204,7 @@ export const RoomDetails = (props: Details) => {
             )}
             {room.admins.includes(user) && (
                 <>
-                    <RoomPolicy key={view.images + "-" + view.slow} {...props} />
+                    <RoomPolicy key={view.images + "-" + view.slow + "-" + view.work?.target} {...props} />
                     <Moderation {...props} />
                 </>
             )}

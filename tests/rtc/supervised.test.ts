@@ -39,6 +39,10 @@ function setup() {
     } as unknown as ChatPlugin;
     let allow = false;
     const peer: LivePeer = {
+        visibility: undefined,
+        async retention() { return {status:"denied",retained:false}; },
+        onRetention() { return () => {}; },
+        async mention() {},
         absent() {},
         async present() {},
         async instance() {

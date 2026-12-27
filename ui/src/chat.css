@@ -1544,6 +1544,41 @@ button.person:disabled,
     width: 16px;
     height: 16px;
 }
+.room-membership {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    white-space: nowrap;
+}
+.room-follow-choice {
+    display: inline-flex;
+    gap: 9px;
+    align-items: center;
+    min-height: 44px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.room-follow-choice > span {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border: 1px solid var(--muted-foreground);
+    border-radius: 4px;
+}
+.room-follow-choice[aria-checked="true"] > span {
+    background: var(--mine);
+    border-color: var(--mine);
+    color: var(--mine-fg);
+}
+.room-follow-choice svg {
+    width: 14px;
+    height: 14px;
+}
+#room-follow-help .text-btn {
+    margin-inline-start: 5px;
+}
 .room-form {
     max-width: 500px;
 }
@@ -1653,12 +1688,116 @@ button.person:disabled,
 }
 .room-log .msg {
     display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+}
+.room-log .msg.mine {
+    align-items: flex-end;
+}
+.room-post-body {
+    display: flex;
+    align-items: center;
+    max-width: 100%;
+    gap: 2px;
+}
+.room-post-tools {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+}
+/* Compact inline counts can wrap independently on a short last line. */
+.room-log .bubble.has-reactions {
+    display: flow-root;
+}
+.room-log .has-reactions .text {
+    display: inline;
+}
+.room-log .room-counts {
+    margin-inline-start: 5px;
+    white-space: normal;
+}
+.room-log .room-counts .reaction {
+    position: relative;
+    display: inline-block;
+    padding: 0 4px;
+    min-height: 0;
+    margin: 1px 1px 1px 0;
+    font-size: 11px;
+    line-height: 17px;
+    white-space: nowrap;
+    vertical-align: 1px;
+    color: inherit;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    border-color: transparent;
+}
+.room-log .room-counts .reaction::after {
+    content: "";
+    position: absolute;
+    inset: -4px -1px;
+    border-radius: inherit;
+}
+.room-log .reaction[data-mine="true"] {
+    border-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+.room-log .room-counts .reaction[aria-expanded="true"] {
+    background: color-mix(in srgb, currentColor 18%, transparent);
+    border-color: currentColor;
+}
+.room-log .has-reactions .meta {
+    float: inline-end;
+    margin: 5px 0 0 5px;
+}
+.room-post-tools .icon-btn {
+    min-height: 0;
+    width: 32px;
+    height: 30px;
+}
+.room-post-tools svg {
+    width: 16px;
+    height: 16px;
+}
+.room-reaction-picker .emoji[aria-pressed="true"] {
+    background: var(--muted);
+    box-shadow: inset 0 0 0 1px var(--ring);
+}
+.room-reaction-picker, .room-reactors {
+    order: 4;
+    max-width: 100%;
+    padding-block: 4px;
+}
+.room-reaction-picker .pick {
+    border-radius: 18px;
+    padding: 3px;
+}
+.room-reaction-picker .emoji:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+.room-reactors ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    max-height: 10rem;
+    overflow: auto;
+}
+.room-reactors .account {
+    font-size: 14px;
+}
+@media (max-width: 700px), (pointer: coarse) {
+    .room-reaction-picker .emoji {
+        width: 44px;
+        height: 44px;
+    }
 }
 .room-log .msg:focus {
     outline: none;
 }
 .room-log .msg:focus .bubble {
     outline: 2px solid var(--ring);
+}
+.room-log .bubble[data-mentioned] {
+    border-inline-start: 3px solid var(--link);
+    background: color-mix(in srgb, var(--link) 9%, var(--theirs));
 }
 .room-log button.quote:disabled {
     cursor: wait;
@@ -1738,10 +1877,19 @@ button.person:disabled,
 }
 .room-author[open] p {
     margin: 4px 0 8px;
+    font-size: 12px;
+}
+.room-author-actions {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
 }
 .room-author .btn {
     background: var(--card);
     color: var(--foreground);
+    padding-inline: 9px;
+    gap: 4px;
 }
 .room-presence,
 .room-muted,
@@ -1825,4 +1973,15 @@ button.person:disabled,
 .room-keep [aria-checked="true"] {
     color: var(--mine-fg);
     background: var(--mine);
+}
+.room-work {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border);
+    font-size: 13px;
+}
+.room-work span {
+    flex: 1;
 }

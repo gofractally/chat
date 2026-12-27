@@ -47,7 +47,7 @@ psibase_client_plugin::messages! {
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;
         clear Welcome("welcome") => Welcome, max = 128;
-        clear RoomLine("room-line") => RoomLine, max = MAX_ROOM_NAME + MAX_ROOM_TEXT + 256;
+        clear RoomLine("room-line") => RoomLine, max = MAX_ROOM_NAME + MAX_ROOM_TEXT + 512;
         clear Hello("hello") => SignedHello, max = 192;
         clear Proof("proof") => Proof, max = 64;
         clear Part("part") => Part, max = MAX_PART_BYTES + 64;
@@ -118,7 +118,7 @@ impl Carrier {
             Carrier::Peer => crate::wire::MAX_PEER,
             Carrier::Channel | Carrier::Handshake => MAX_FRAME,
             Carrier::Parts => MAX_SEALED + 64,
-            Carrier::Room => MAX_ROOM_NAME + MAX_ROOM_TEXT + 352,
+            Carrier::Room => MAX_ROOM_NAME + MAX_ROOM_TEXT + 608,
         }
     }
 

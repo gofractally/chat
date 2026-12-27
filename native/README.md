@@ -6,7 +6,7 @@ PsiDE reads [tests/pside.json](../tests/pside.json) for normal development. The 
 
 Use Python 3.12 or newer, Rust 1.100.0 and local Git checkouts of [Psibase](https://github.com/gofractally/psibase) and its PSIO submodule. [test.py](test.py) pins Psibase at `dcea9c728f779e3fd1c2b515b4c639d3470f5dba` and PSIO at `c9504032f069cdb49c6d6b7f6cf6a7add4a0413d`. Each checkout needs to contain the named commit. The runner exports the pinned Cargo workspace to a temporary directory, replaces the Chat sources and tests with the ones from this project, then runs Cargo there.
 
-From the project root, run the core tests, wire tests and [plugin tests](plugin-tests) with their simulated host.
+From the project root, run the core, wire and query tests plus [plugin tests](plugin-tests) with their simulated host.
 
 ```sh
 python3 native/test.py --psibase /path/to/psibase
@@ -18,6 +18,8 @@ For [service tests](../rust/chat/src/tests.rs), use the matching cargo-psibase a
 python3 native/test.py --psibase /path/to/psibase --chain \
   --cargo-psibase /path/to/bin/cargo-psibase --psitest /path/to/bin/psitest-rs
 ```
+
+To verify the optional PoWeR Play path, add `--powerplay-wasm /path/to/pwp.wasm` to the chain command. Use the service Wasm from [PowerPlay](https://github.com/gofractally/powerplay) with the `workAt` action and a compatible platform ABI. The [extra test](work-round.rs) installs it on a disposable chain, opens a round with an empty pot, and compares Chat’s quote with PoWeR Play’s window, difficulty, seed and program. It also checks local reservations made before the round opens and native rollover. No live chain or credentials are used.
 
 If PSIO is outside the Psibase checkout, include `--psio /path/to/psio`. Set `CARGO_TARGET_DIR` outside this project for a persistent build cache. Once Cargo's pinned inputs are cached locally, set `CARGO_NET_OFFLINE=true` for offline runs. The chain checks exercise the contract and queries in psitest. They do not launch the Home page.
 

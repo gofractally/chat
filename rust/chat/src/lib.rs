@@ -365,6 +365,63 @@ pub mod tables {
         pub slow: u32,
     }
 
+    /// The current work quote plus up to ten consecutive, complete 30-second counts.
+    #[table(name = "WorkTable", index = 10)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Work {
+        #[primary_key]
+        pub name: String,
+        pub target: u32,
+        pub since: u32,
+        pub revision: u32,
+        pub start: u32,
+        pub effort: u32,
+        pub bucket: u32,
+        pub samples: Vec<u32>,
+    }
+
+    /// Only retargets add history. The oldest slot is reused after 2,880 changes.
+    #[table(name = "WorkQuoteTable", index = 11)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct WorkQuote {
+        pub slot: u32,
+        pub name: String,
+        pub revision: u32,
+        pub since: u32,
+        pub start: u32,
+        pub end: u32,
+        pub effort: u32,
+    }
+    impl WorkQuote {
+        pub const SLOTS: u32 = 2880;
+        #[primary_key]
+        fn pk(&self) -> (String, u32) {
+            (self.name.clone(), self.slot)
+        }
+    }
+
     /// A room's place in the featured order, which is the order of this
     /// key: most members first, then newest, then by name. One row for
     /// each room but the network's own (which is in no order: a client
@@ -409,6 +466,38 @@ pub fn featured(members: u32, created: u32, name: &str) -> tables::Featured {
 /// Whether `name` is the network's own room's (`wire::DEFAULT_ROOM`).
 pub fn the_default_room(name: &str) -> bool {
     name == chat_wire::DEFAULT_ROOM
+}
+
+/// Adjust once per 30-second step after a complete rolling five minutes.
+/// Taking a tenth root avoids applying the full correction ten times to the
+/// same burst. Use deterministic integer math, a 5% dead band, and limit the
+/// correction to doubling or halving per five minutes before rounding.
+pub fn next_effort(effort: u32, posts: u64, target: u32) -> u32 {
+    const SCALE: u64 = 1_000_000;
+    let expected = 300 * u64::from(target);
+    if expected == 0 || expected.abs_diff(posts) * 20 <= expected {
+        return effort;
+    }
+    let observed = posts.clamp(expected / 2, expected * 2);
+    let (mut lo, mut hi) = (900_000, 1_100_000);
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        let mut power = SCALE;
+        for _ in 0..10 {
+            power = (power * mid + SCALE / 2) / SCALE;
+        }
+        if power * expected <= observed * SCALE {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let rounded = ((u64::from(effort) * lo + SCALE / 2) / SCALE) as u32;
+    if posts > expected {
+        rounded.max(effort + 1).min(4096)
+    } else {
+        rounded.min(effort - 1).max(64)
+    }
 }
 
 #[psibase::service(name = "chat", tables = "tables")]
@@ -628,7 +717,14 @@ pub mod service {
             .next()
     }
 
-    /// Removes up to `most` of a room's membership rows, then ban rows.
+    fn first_quote(name: &str) -> Option<WorkQuote> {
+        WorkQuoteTable::new()
+            .get_index_pk()
+            .range((name.to_owned(), 0)..=(name.to_owned(), u32::MAX))
+            .next()
+    }
+
+    /// Removes up to `most` of a room's membership rows, then bans and work quotes.
     fn clear_room(room: &str, most: u32) {
         let members = MemberTable::new();
         let bans = BanTable::new();
@@ -638,6 +734,8 @@ pub mod service {
                 members.remove(&row);
             } else if let Some(row) = first_ban(&bans, room) {
                 bans.remove(&row);
+            } else if let Some(row) = first_quote(room) {
+                WorkQuoteTable::new().remove(&row);
             } else {
                 break;
             }
@@ -723,7 +821,10 @@ pub mod service {
             abort_message("room name is taken");
         }
         let members = MemberTable::new();
-        if first_member(&members, &name).is_some() || first_ban(&BanTable::new(), &name).is_some() {
+        if first_member(&members, &name).is_some()
+            || first_ban(&BanTable::new(), &name).is_some()
+            || first_quote(&name).is_some()
+        {
             abort_message("room name is being cleared: sweepRoom first");
         }
         let room = Room {
@@ -793,6 +894,84 @@ pub mod service {
             policies.put(&Policy { name, images, slow }).unwrap();
         }
         told_room(&room);
+    }
+
+    /// Select the room-wide target in posts/second. Zero disables work.
+    /// Changing it resets the window and invalidates unspent reservations.
+    #[action]
+    fn setWork(name: String, target: u32) {
+        let room = admin_room(&RoomTable::new(), &name);
+        if target > 10_000 {
+            abort_message("work target must be 0 to 10000 posts per second");
+        }
+        let table = WorkTable::new();
+        let prior = table.get_index_pk().get(&name);
+        if target == prior.as_ref().map_or(0, |row| row.target) {
+            return;
+        }
+        let start = now();
+        if prior.as_ref().is_some_and(|row| row.start >= start) {
+            abort_message("wait for the next chain second");
+        }
+        let revision = prior.map_or(1, |row| row.revision + 1);
+        stored(table.put(&Work {
+            name,
+            target,
+            since: start,
+            revision,
+            start,
+            effort: 256,
+            bucket: 0,
+            samples: Vec::new(),
+        }));
+        told_room(&room);
+    }
+
+    /// A room admin attests the aggregate they observed, not a consensus
+    /// count of off-chain messages. Only the last closed bucket is eligible.
+    /// Missing data clears the window instead of reporting fictional zeros.
+    #[action]
+    fn reportWork(name: String, bucket: u32, posts: u32) {
+        let room = admin_room(&RoomTable::new(), &name);
+        let table = WorkTable::new();
+        let Some(mut row) = table.get_index_pk().get(&name).filter(|r| r.target != 0) else {
+            abort_message("room work is disabled")
+        };
+        let time = now();
+        if (time / 30).checked_sub(1) != Some(bucket)
+            || bucket * 30 < row.since
+            || (!row.samples.is_empty() && bucket <= row.bucket)
+        {
+            abort_message("report only the last complete unsampled work bucket");
+        }
+        if row.bucket + 1 != bucket {
+            row.samples.clear();
+        }
+        row.bucket = bucket;
+        if row.samples.len() == 10 {
+            row.samples.remove(0);
+        }
+        row.samples.push(posts);
+        if row.samples.len() == 10 {
+            let total = row.samples.iter().copied().map(u64::from).sum();
+            let next = crate::next_effort(row.effort, total, row.target);
+            if next != row.effort {
+                stored(WorkQuoteTable::new().put(&WorkQuote {
+                    slot: row.revision % WorkQuote::SLOTS,
+                    name,
+                    revision: row.revision,
+                    start: row.start,
+                    end: time,
+                    effort: row.effort,
+                    since: row.since,
+                }));
+                row.effort = next;
+                row.revision += 1;
+                row.start = time;
+                told_room(&room);
+            }
+        }
+        stored(table.put(&row));
     }
 
     /// Sets the room's admins: 1 to 16 accounts, each once, each a member
@@ -955,7 +1134,7 @@ pub mod service {
     }
 
     /// Closes the room: its row is removed, and with it up to 64 of its
-    /// membership and ban rows (members first). The creator. The network's
+    /// membership, ban and quote rows (members first). The creator. The network's
     /// own room is never closed, by anybody.
     ///
     /// What is left of a larger room is removed by `sweepRoom`, 64 rows at
@@ -971,6 +1150,7 @@ pub mod service {
         let room = creators_room(&rooms, &name);
         rooms.remove(&room);
         PolicyTable::new().erase(&name);
+        WorkTable::new().erase(&name);
         FeaturedTable::new().remove(&crate::featured(room.members, room.created, &name));
         clear_room(&name, CLOSE_SWEEP);
         emit(
@@ -982,7 +1162,7 @@ pub mod service {
         );
     }
 
-    /// Removes up to `n` (1 to 64) membership and ban rows left by a room
+    /// Removes up to `n` (1 to 64) membership, ban and quote rows left by a room
     /// that was closed. Anybody; whoever removes them is credited the
     /// storage they free. Refused while a room of this name is open; with
     /// nothing left to remove it does nothing.

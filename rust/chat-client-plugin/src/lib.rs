@@ -755,6 +755,67 @@ impl ApiHandler for Chat {
         engine::mine()?;
         rooms::room_post(room, text, reply_to, image).await
     }
+    async fn room_set_work(&self, name: String, target: u32) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_set_work(name, target).await
+    }
+    async fn room_report_work(&self, name: String, bucket: u32, posts: u32) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_report_work(name, bucket, posts).await
+    }
+    async fn room_work(
+        &self,
+        name: Vec<u8>,
+        revision: u32,
+        account: String,
+        window: u32,
+    ) -> Result<api::RoomWork> {
+        crate::me()?;
+        engine::mine()?;
+        let name = String::from_utf8(name).map_err(|_| Error::new("Invalid room name"))?;
+        rooms::room_work(name, revision, account, window).await
+    }
+    async fn room_work_head(&self, room: Vec<u8>) -> Result<Vec<u8>> {
+        crate::me()?;
+        engine::mine()?;
+        let room = String::from_utf8(room).map_err(|_| Error::new("Invalid room name"))?;
+        rooms::room_work_head(room).await
+    }
+    async fn room_tips(&self, room: String) -> Result<Vec<String>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_tips(room).await
+    }
+    async fn room_missing(&self, room: String, limit: u32) -> Result<Vec<String>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_missing(room, limit).await
+    }
+    async fn room_react(
+        &self,
+        room: String,
+        reply_to: String,
+        reaction: u8,
+        receipt: Vec<u8>,
+    ) -> Result<api::RoomPost> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_react(room, reply_to, reaction, receipt).await
+    }
+    async fn room_post_reserved(
+        &self,
+        room: String,
+        text: Vec<u8>,
+        reply_to: Option<String>,
+        image: Option<api::RoomImage>,
+        receipt: Vec<u8>,
+    ) -> Result<api::RoomPost> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_post_reserved(room, text, reply_to, image, receipt).await
+    }
     async fn room_verify(
         &self,
         room: String,
@@ -764,6 +825,41 @@ impl ApiHandler for Chat {
         crate::me()?;
         engine::mine()?;
         rooms::room_verify(room, from, bytes).await
+    }
+    async fn room_follow(&self, room: String, enabled: bool) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_follow(room, enabled).await
+    }
+    async fn room_follows(&self) -> Result<Vec<String>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_follows().await
+    }
+    async fn room_badges(&self) -> Result<Vec<api::RoomBadge>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_badges().await
+    }
+    async fn room_unread(&self, room: String) -> Result<u32> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_unread(room).await
+    }
+    async fn room_seen(&self, room: String) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_seen(room).await
+    }
+    async fn room_remember_live(
+        &self,
+        room: String,
+        from: String,
+        bytes: Vec<u8>,
+    ) -> Result<api::RoomPost> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_remember_live(room, from, bytes).await
     }
     async fn room_remember(
         &self,
@@ -779,12 +875,13 @@ impl ApiHandler for Chat {
         &self,
         room: String,
         before_ms: u64,
+        before_tick: u16,
         before_id: Vec<u8>,
         limit: u32,
     ) -> Result<Vec<api::RoomPost>> {
         crate::me()?;
         engine::mine()?;
-        rooms::room_range(room, before_ms, before_id, limit).await
+        rooms::room_range(room, before_ms, before_tick, before_id, limit).await
     }
     async fn room_get(&self, room: String, id: Vec<u8>) -> Result<Option<api::RoomPost>> {
         crate::me()?;

@@ -4,6 +4,23 @@
   "format": "network-v1",
   "units": [
     {
+      "name": "powerplay-generator",
+      "root": "rust/powerplay-generator",
+      "role": "library",
+      "dependencies": [
+        "wasm_encoder"
+      ]
+    },
+    {
+      "name": "powerplay-miner",
+      "root": "rust/powerplay-miner",
+      "role": "worker",
+      "dependencies": [
+        "powerplay-generator"
+      ],
+      "output": "site/room-miner.wasm"
+    },
+    {
       "name": "chat-wire",
       "root": "rust/chat-wire",
       "role": "library",
@@ -132,7 +149,11 @@
       ]
     }
   ],
-  "web": {},
+  "web": {
+    "workers": {
+      "room-miner.js": "ui/src/rooms/work/worker.ts"
+    }
+  },
   "network": {
     "name": "Chat",
     "interfaces": [

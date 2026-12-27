@@ -13,6 +13,7 @@
     "output": "site/chat-tests.wasm"
   },
   "artifacts": [
-    "site/chat-tests.wasm"
+    "site/chat-tests.wasm",
+    "site/room-miner.wasm"
   ]
 }

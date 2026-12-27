@@ -15,6 +15,12 @@ A clone and its matching SDK include the inputs for builds and editor tests. The
 
 Choose **Rooms**, browse or search by name, then open a room to join. All rooms, including **Everyone**, require an explicit join. Use **Keep live** to relay a room while browsing elsewhere in Chat. Reply to a post or use **Load original** to follow a thread without loading the intervening history. Check Home’s **Messages and calls** settings if you cannot connect. Use **Everyone** there only if you want to allow non-contact introductions.
 
+Type an exact `@account` or select **Mention** from the author's menu. A mention of you highlights the message and adds an **@** count to the room. Select **Follow in background** when joining, or change **Follow** in Room settings. Home asks for permission before keeping a page active. [Background access and limits](docs/ROOMS.md#mentions-and-background-access) explains how to stop it.
+
+Public messages form a [signed tangle](docs/TANGLE.md). After a split, members can merge branches and display the same signed events in the same order. Use the smile button on a post to add or remove an emoji. Tap a count to see who reacted. In a PoWeR Play room, choose **Prepare** to reserve one post for ten minutes. The room targets a five-minute average, allowing bursts. Room work never depends on finding a PSI reward.
+
+Run **tests/tangle.users.json** to disconnect and reconnect Supervisor clients. Run **tests/room-rate.users.json** for the rolling controller and reservation expiry. Use a fresh development registry and room store with this signed schema. PsiDE needs frame Wasm artifacts, Supervisor frame connectivity steps and test-chain time control.
+
 See [Public room transport and tests](docs/ROOMS.md) for data placement, privacy, delivery, performance and scale assumptions. In the PsiDE **Tests** tab, run **tests/rooms.users.json** for four independent clients, **tests/relay.users.json** for room isolation and replies, and **lib/room-mesh** for the 100,000-member model.
 
 ```sh

@@ -1,5 +1,6 @@
 {
   "app": "chat",
+  "transport": "pssz",
   "plugin": "client/client-plugin.wasm",
   "services": {"chat": "server/chat.wasm", "chat+1": "server/chat+1.wasm"},
   "users": ["mac", "phone", "carol", "bob"],

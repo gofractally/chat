@@ -21,6 +21,7 @@ export const Kind = {
     reference: 15,
     original: 16,
     unavailable: 17,
+    tips: 18,
 } as const;
 const prefix = Uint8Array.of(17, 0, 0, 0, 82, 79, 79, 77, 0, 0, 0, 1);
 const name = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -52,9 +53,10 @@ function fits(kind: number, len: number) {
         case Kind.data:
             return len > 16 && len <= 16 + LINE_LIMIT;
         case Kind.range:
-            return len === 26;
+            return len === 28;
         case Kind.index:
-            return len >= 27 && len <= 27 + PAGE * 16 && (len - 27) % 16 === 0;
+            return len >= 29 && len <= 29 + PAGE * 16 && (len - 29) % 16 === 0;
+        case Kind.tips:
         case Kind.request:
             return len >= 16 && len % 16 === 0 && len <= PAGE * 16;
         case Kind.batch:
@@ -87,21 +89,22 @@ export function decodeFrame(bytes: Uint8Array) {
     return { kind, room, body: bytes.subarray(end) };
 }
 
-// PSSZ Range { before_ms: u64, before_id: [u8;16], limit: u8 }.
-export function range(time: number, id: Uint8Array): Uint8Array {
-    if (!Number.isSafeInteger(time) || time < 0 || id.length !== 16) throw invalid();
-    const b = new Uint8Array(26);
-    b[0] = 25;
+// PSSZ Range { before_ms: u64, before_tick: u16, before_id: [u8;16], limit: u8 }.
+export function range(time: number, id: Uint8Array, tick = 0): Uint8Array {
+    if (!Number.isSafeInteger(time) || time < 0 || !Number.isInteger(tick) || tick < 0 || tick > 65535 || id.length !== 16) throw invalid();
+    const b = new Uint8Array(28);
+    b[0] = 27;
     view(b).setBigUint64(1, BigInt(time), true);
-    b.set(id, 9);
-    b[25] = PAGE;
+    view(b).setUint16(9, tick, true);
+    b.set(id, 11);
+    b[27] = PAGE;
     return b;
 }
 export function readRange(b: Uint8Array) {
-    if (b.length !== 26 || b[0] !== 25 || b[25] !== PAGE) throw invalid();
+    if (b.length !== 28 || b[0] !== 27 || b[27] !== PAGE) throw invalid();
     const before_ms = Number(view(b).getBigUint64(1, true));
     if (!Number.isSafeInteger(before_ms)) throw invalid();
-    return { before_ms, before_id: before_ms ? b.slice(9, 25) : new Uint8Array() };
+    return { before_ms, before_tick: view(b).getUint16(9, true), before_id: before_ms ? b.slice(11, 27) : new Uint8Array() };
 }
 
 // PSSZ bounded list of packed, independently signed room lines.

@@ -16,5 +16,8 @@ import "./rtc/none.test.ts";
 import "./lib/room-mesh.test.ts";
 import "./lib/room-discovery.test.ts";
 import "./lib/room-wire.test.ts";
+import "./lib/room-order.test.ts";
+import "./lib/room-work.test.ts";
+import "./lib/reservations.test.ts";
 
 await run();

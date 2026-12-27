@@ -1,3 +1,8 @@
+import { reservations, type WorkStatus } from "./reservations";
+import type { RoomMiner } from "./work";
+import { compare } from "./order";
+import { messages } from "./reactions";
+import { REACTIONS } from "./emoji";
 import { discovery, routeCheck } from "./discovery";
 import { type ChatPlugin, type Room, type RoomPost, type Connection, fromHex, toHex } from "../plugin";
 import type { LivePeer, PeerEvent } from "../supervisor-peer";
@@ -29,14 +34,23 @@ export type RoomView = {
     detached?: boolean;
     images: boolean;
     slow: number;
+    work?: WorkStatus;
 };
 export interface RoomController {
+    subscribe(callback: () => void): () => void;
+    revision(): number;
+    unread(room: string): number;
+    following(room: string): boolean;
+    follow(room: string, enabled: boolean): Promise<void>;
     list(prefix: string, mine: boolean, after?: string): Promise<Connection<Room>>;
     info(name: string): Promise<Room | null>;
     create(name: string, title: string, description: string): Promise<void>;
     join(name: string): Promise<void>;
     leave(name: string): Promise<void>;
     ban(name: string, account: string, banned: boolean): Promise<void>;
+    workPolicy(name: string, target: number): Promise<void>;
+    prepare(on: boolean): void;
+    report(on: boolean): void;
     policy(name: string, images: boolean, slow: number): Promise<void>;
     mute(account: string, muted: boolean): Promise<void>;
     keep(name: string, enabled: boolean): void;
@@ -45,6 +59,7 @@ export interface RoomController {
     refresh(): Promise<void>;
     latest(): Promise<void>;
     older(): Promise<void>;
+    react(post: RoomPost, emoji: string, on: boolean): Promise<void>;
     post(text: string, image?: File, replyTo?: RoomPost): Promise<void>;
     fetchReply(post: RoomPost): Promise<boolean>;
     image(post: RoomPost): Promise<Blob>;
@@ -57,8 +72,8 @@ const time = () => performance.now();
 const sha = async (bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()));
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => b[i] === v);
 const fail = (message: string) => Error(message);
-const compare = (a: RoomPost, b: RoomPost) => Number(a.at_ms) - Number(b.at_ms) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-const cursor = (post?: RoomPost) => (post ? range(Number(post.at_ms), fromHex(post.id)) : range(0, blank()));
+
+const cursor = (post?: RoomPost) => (post ? range(Number(post.at_ms), fromHex(post.id), post.tick) : range(0, blank()));
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const nowPage = () => ({ posts: [], bytes: 0, peers: 0, more: false, loading: true, error: "", muted: [], images: false, slow: 0 }) as RoomView;
 const MAX_DIALS = 4;
@@ -82,8 +97,18 @@ type Link = {
     boundary?: Uint8Array;
     checkAt?: number;
     referenceAt?: number;
+    tipsSeen?: boolean;
 };
-type PagePull = { useful: boolean; account: string; boundary: Uint8Array; requested?: Set<string>; done: () => void; more: boolean };
+type Repair = { last?: RoomPost; more?: boolean };
+type PagePull = {
+    repair?: Repair;
+    useful: boolean;
+    account: string;
+    boundary: Uint8Array;
+    requested?: Set<string>;
+    done: () => void;
+    more: boolean;
+};
 type BlockPull = { account: string; done: (bytes?: Uint8Array) => void };
 
 function stream(
@@ -94,6 +119,7 @@ function stream(
     directory: ReturnType<typeof discovery>,
     initialView: (v: RoomView) => void,
     revoked: () => void,
+    miner?: () => RoomMiner,
 ) {
     let change: typeof initialView | undefined = initialView;
     let unbind: (() => void) | undefined;
@@ -117,26 +143,38 @@ function stream(
     let alarm: ReturnType<typeof setTimeout> | undefined;
     let cursorGeneration = 0;
     let admitted = 0;
-    const usable = () => !stopped && ready;
+    let awake = true;
+    const usable = () => !stopped && awake && ready;
     const allowed = (p: RoomPost) => p.room === room && !muted.has(p.author) && (!p.image || view.images);
     const eligible = (account: string) => api.call("room_eligible", { name: room, account });
     function emit() {
         if (stopped || !change) return;
         view.peers = peers.size;
         view.muted = [...muted].sort();
-        view.posts = Array.from(storage.values()).filter(allowed).sort(compare);
+        view.posts = messages(Array.from(storage.values()).filter(allowed));
         change({ ...view });
     }
     const problem = (e: unknown) => {
         view.error = errorText(e);
         emit();
     };
+    const work = reservations(
+        api,
+        room,
+        user,
+        (s) => {
+            view.work = s;
+            if (ready) emit();
+        },
+        problem,
+        miner,
+    );
     const requireOpen = () => {
         if (!usable()) throw fail("Open this room before continuing.");
     };
     function retry() {
         clearTimeout(alarm);
-        if (stopped) return;
+        if (stopped || !awake) return;
         const due = mesh.next();
         if (due !== undefined)
             alarm = setTimeout(
@@ -201,7 +239,10 @@ function stream(
         if (!link || (instance && instance !== link.instance)) return;
         peers.delete(account);
         directory.release(room, account);
-        if (!peers.size) hasRange = false;
+        if (!peers.size) {
+            hasRange = false;
+            work.disconnected();
+        }
         if (job?.account === account) job.done();
         if (lookup?.account === account) lookup.done();
         for (const request of blocks.values()) if (request.account === account) request.done();
@@ -249,8 +290,11 @@ function stream(
             mesh.suppress(fromHex(post.id));
             return;
         }
-        const saved = await api.call("room_remember", { room, from: account, bytes });
+        const received = await work.verify(post, !backfill);
+        if (!usable() || peers.get(account) !== link || !allowed(post)) return;
+        const saved = await api.call(backfill ? "room_remember" : "room_remember_live", { room, from: account, bytes });
         if (!usable() || peers.get(account) !== link || !allowed(saved)) return;
+        if (!backfill && received !== undefined) work.observe(saved, received);
         keep(saved, account, backfill);
         return saved;
     }
@@ -268,7 +312,7 @@ function stream(
         await count();
         emit();
     }
-    function pull(account: string, boundary: Uint8Array): Promise<boolean> {
+    function pull(account: string, boundary: Uint8Array, repair?: Repair): Promise<boolean> {
         return new Promise((resolve) => {
             const stop = setTimeout(() => done(), 6000);
             function done() {
@@ -277,7 +321,7 @@ function stream(
                 if (job?.done === done) job = undefined;
                 resolve(success);
             }
-            job = { account, boundary, done, more: false, useful: false };
+            job = { account, boundary, done, repair, more: false, useful: false };
             void send(account, Kind.range, boundary).catch(done);
         });
     }
@@ -322,26 +366,34 @@ function stream(
         if (peers.get(account) !== peer) return;
         peer.boundary = body.slice();
         peer.offered = new Set(ids);
-        const out = new Uint8Array(27 + 16 * ids.length);
+        const out = new Uint8Array(29 + 16 * ids.length);
         out.set(body);
-        out[26] = entries.length > PAGE ? 1 : 0;
-        ids.forEach((id, i) => out.set(fromHex(id), 27 + 16 * i));
+        out[28] = entries.length > PAGE ? 1 : 0;
+        ids.forEach((id, i) => out.set(fromHex(id), 29 + 16 * i));
         await send(account, Kind.index, out);
     }
     async function index(account: string, body: Uint8Array) {
         const active = job;
-        if (active?.account !== account || active.requested || !same(active.boundary, body.subarray(0, 26)) || body[26]! > 1) return;
+        if (active?.account !== account || active.requested || !same(active.boundary, body.subarray(0, 28)) || body[28]! > 1) return;
+        // The hidden view drops rendered rows. Consult the plugin’s bounded
+        // local window before asking another device for any missing bodies.
+        const local =
+            !change && active.repair
+                ? new Set((await api.call("room_range", { room, ...readRange(active.boundary), limit: PAGE })).map((p) => p.id))
+                : undefined;
+        if (active !== job || !usable()) return;
         const wanted = new Set<string>();
-        for (let i = 27; i < body.length; i += 16) {
+        for (let i = 29; i < body.length; i += 16) {
             const id = body.subarray(i, i + 16),
                 key = toHex(id);
-            if (!storage.has(key)) wanted.add(key);
+            if (!storage.has(key) && !local?.has(key)) wanted.add(key);
         }
         active.requested = wanted;
-        active.more = !!body[26];
-        view.more ||= active.more;
+        active.more = !!body[28];
+        if (active.repair) active.repair.more = active.more && wanted.size === PAGE;
+        else view.more ||= active.more;
         if (!wanted.size) {
-            active.useful = body.length > 27;
+            active.useful = body.length > 29;
             return active.done();
         }
         const out = new Uint8Array(16 * wanted.size);
@@ -376,14 +428,19 @@ function stream(
                     bytes,
                     (p) => {
                         if (!active.requested?.delete(p.id)) return false;
-                        const ms = Number(p.at_ms);
-                        return !boundary.before_ms || ms < boundary.before_ms || (ms === boundary.before_ms && p.id < toHex(boundary.before_id));
+                        return (
+                            !boundary.before_ms ||
+                            compare(p, { at_ms: boundary.before_ms, tick: boundary.before_tick, id: toHex(boundary.before_id) }) < 0
+                        );
                     },
-                    !!boundary.before_ms,
+                    true,
                 ).catch(() => undefined);
                 if (p) {
                     active.useful = true;
-                    mesh.seed(fromHex(p.id));
+                    if (active.repair) {
+                        if (!active.repair.last || compare(p, active.repair.last) < 0) active.repair.last = p;
+                        mesh.publish(fromHex(p.id), time());
+                    } else mesh.seed(fromHex(p.id));
                 }
             }
         } finally {
@@ -428,6 +485,8 @@ function stream(
                 try {
                     const response = await api.call("room_verify", { room, from: account, bytes });
                     if (response.id !== original || !allowed(response) || !current() || peers.get(account) !== link) continue;
+                    await work.verify(response, false);
+                    if (!current() || peers.get(account) !== link) continue;
                     found = await api.call("room_remember", { room, from: account, bytes });
                 } catch {
                     continue;
@@ -500,6 +559,10 @@ function stream(
             await update(account);
             return;
         }
+        if (kind === Kind.tips) {
+            repairs = repairs.then(() => repair(account, peer, body)).catch(() => {});
+            return;
+        }
         if (kind === Kind.have) {
             mesh.have(account, body, time());
             retry();
@@ -546,24 +609,76 @@ function stream(
                 .finally(() => --admitted);
         }
     }
+    // On a renewed link, compare verified tips before pulling any bodies.
+    // Reuse normal paged requests. Never let a fabricated tip drive unbounded
+    // recursion, compete with manual scrollback or turn a first visit into a sync.
+    const previousLinks = new Set<string>();
+    let repairs = Promise.resolve();
+    async function repair(account: string, peer: Link, ids: Uint8Array) {
+        if (peer.tipsSeen || !usable() || peers.get(account) !== peer) return;
+        if (!change) {
+            // Restore only the newest page on a hidden reconnect. This is
+            // history, so it cannot ring or move the live work estimator.
+            if (job) return;
+            peer.tipsSeen = true;
+            await pull(account, cursor(), {});
+            return;
+        }
+        if (!storage.size || view.detached) return;
+        peer.tipsSeen = true;
+        let missing = ids.length === 0;
+        for (let i = 0; i < ids.length; i += 16) if (!storage.has(toHex(ids.subarray(i, i + 16)))) missing = true;
+        if (!missing) return;
+        const generation = cursorGeneration;
+        let boundary = cursor();
+        for (let i = 0; i < Math.floor(512 / PAGE); i++) {
+            if (!usable() || generation !== cursorGeneration || job || !change || peers.get(account) !== peer) return;
+            const resume: Repair = {};
+            await pull(account, boundary, resume);
+            if (!usable() || generation !== cursorGeneration) return;
+            await count();
+            emit();
+            if (!resume.more || !resume.last) break;
+            boundary = cursor(resume.last);
+        }
+    }
     let initial: Promise<void> = Promise.resolve();
     async function introduce(account: string, instance: string, kind: number) {
         if (!usable() || muted.has(account) || pending.has(account) || account === user) return;
         const prior = peers.get(account);
-        if (prior) {
-            if (kind === Kind.hello && prior.instance === instance) await send(account, Kind.welcome);
+        if (prior?.instance === instance) {
+            if (kind === Kind.hello) await send(account, Kind.welcome);
             return;
         }
+        if (prior) disconnect(account, prior.instance);
         if (peers.size + pending.size >= GOSSIP_PEERS) return;
         pending.add(account);
         try {
             if (!(await eligible(account)) || !usable() || muted.has(account) || peers.size >= GOSSIP_PEERS) return;
-            peers.set(account, { instance, queued: 0, work: Promise.resolve(), offered: new Set() });
+            const peer: Link = { instance, queued: 0, work: Promise.resolve(), offered: new Set() };
+            peers.set(account, peer);
+            const returning = previousLinks.delete(account);
+            previousLinks.add(account);
+            if (previousLinks.size > 32) previousLinks.delete(previousLinks.values().next().value!);
             directory.connected(room, account);
             if (kind === Kind.hello) await send(account, Kind.welcome);
             linkChange();
             await initial;
-            if (change && !hasRange && usable() && peers.size) {
+            const retained = storage.size > 0;
+            if (retained && usable()) {
+                const tips = (await api.call("room_tips", { room })).filter((id) => storage.has(id)).slice(0, PAGE);
+                const ids = new Uint8Array(tips.length * 16);
+                tips.forEach((id, i) => ids.set(fromHex(id), 16 * i));
+                if (ids.length) await send(account, Kind.tips, ids);
+            }
+            if (!change && usable()) {
+                repairs = repairs.then(() => repair(account, peer, none)).catch(() => {});
+            } else if (returning && retained && change && usable()) {
+                hasRange = true;
+                // A greeting may race the membership check on the receiving
+                // side. Reconcile a known route even if its tip packet was lost.
+                repairs = repairs.then(() => repair(account, peer, none)).catch(() => {});
+            } else if (change && !hasRange && usable() && peers.size) {
                 hasRange = true;
                 await page(cursor());
             }
@@ -659,7 +774,8 @@ function stream(
             revoked();
             throw fail(view.error);
         }
-        const next = [row.images, row.slow, row.bans].join("/");
+        work.policy(row);
+        const next = [row.images, row.slow, row.bans, row.work_target, row.work_since, row.work_revision].join("/");
         const changed = !!revision && revision !== next;
         if (row.bans < bans || (!view.images && row.images) || [...muted].some((a) => !hidden.includes(a))) mesh.restore();
         const purge = !!revision && row.bans !== bans;
@@ -727,13 +843,46 @@ function stream(
     initial = begin();
     return {
         room,
+        awake(value: boolean) {
+            if (stopped || value === awake) return;
+            if (!value) {
+                work.pause();
+                for (const account of peers.keys()) void send(account, Kind.goodbye).catch(() => {});
+                awake = false;
+                ++cursorGeneration;
+                for (const account of peers.keys()) disconnect(account);
+                mesh.setPeers([], time());
+                job?.done();
+                clearTimeout(alarm);
+            } else {
+                awake = true;
+                void initial
+                    .then(async () => {
+                        if (!usable()) return;
+                        await loadPolicy();
+                        if (usable()) await seek();
+                    })
+                    .catch(problem);
+            }
+        },
+        loaded: () => initial,
+        atHead: () => ready && !!change && !view.detached && !view.error,
         kept: () => !!view.kept,
+        work,
+        rejected(id: string) {
+            storage.delete(id);
+            sources.delete(id);
+            mesh.suppress(fromHex(id));
+            blocks.get(id)?.done();
+            emit();
+        },
         keep(enabled: boolean) {
             view.kept = enabled;
             emit();
         },
         hide() {
             change = undefined;
+            work.pause();
             lookup?.done();
             ++cursorGeneration;
             job?.done();
@@ -800,6 +949,24 @@ function stream(
             if (view.loading || !view.more || !cutoff) return;
             await page(cursor(cutoff));
         },
+        async react(post: RoomPost, emoji: string, on: boolean) {
+            await initial;
+            requireOpen();
+            const code = REACTIONS.indexOf(emoji) + 1;
+            const parent = storage.get(post.id);
+            if (!code || !parent || parent.reaction || !allowed(parent) || !same(parent.bytes, post.bytes))
+                throw fail("Choose a visible message and reaction.");
+            const mine = view.posts.find((p) => p.id === parent.id)?.reactions?.some((r) => r.emoji === emoji && r.by.includes(user)) ?? false;
+            if (on === mine) return;
+            const p = await work.spend((receipt) =>
+                api.call("room_react", { room, reply_to: parent.id, reaction: on ? code : code | 128, receipt: receipt ?? none }),
+            );
+            if (!usable()) return;
+            keep(p);
+            mesh.publish(fromHex(p.id), time());
+            await count();
+            emit();
+        },
         async post(text: string, image?: File, replyTo?: RoomPost) {
             await initial;
             requireOpen();
@@ -818,7 +985,10 @@ function stream(
                     throw fail("That message is no longer available.");
                 requireOpen();
             }
-            const p = await api.call("room_post", { room, text: new TextEncoder().encode(text), reply_to: replyTo?.id ?? null, image: picture });
+            const args = { room, text: new TextEncoder().encode(text), reply_to: replyTo?.id ?? null, image: picture };
+            const p = await work.spend((receipt) =>
+                receipt ? api.call("room_post_reserved", { ...args, receipt }) : api.call("room_post", args),
+            );
             const id = fromHex(p.id);
             if (image) await api.call("room_image_put", { room, id, bytes });
             if (!usable()) return;
@@ -841,6 +1011,7 @@ function stream(
             if (stopped) return;
             for (const account of peers.keys()) void send(account, Kind.goodbye).catch(() => {});
             stopped = true;
+            work.close();
             unbind?.();
             unbind = undefined;
             change = undefined;
@@ -855,12 +1026,110 @@ function stream(
     };
 }
 
-export function roomController(api: Plugin, port: LivePeer) {
+export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMiner) {
     const directory = discovery(api);
     type Session = ReturnType<typeof stream>;
     const live = new Map<string, Session>();
     let current: { session: Session } | undefined;
     let user = "";
+    const follows = new Set<string>();
+    const badges = new Map<string, number>();
+    const listeners = new Set<() => void>();
+    let epoch = 0,
+        version = 0,
+        badgeRead = 0,
+        restoreRead = 0;
+    const notify = () => {
+        ++version;
+        for (const f of listeners) f();
+    };
+    const visible = () => port.visibility?.visible() ?? true;
+    const reading = (room: string) => current?.session.room === room && visible() && current.session.atHead();
+    async function loadBadges() {
+        const request = ++badgeRead;
+        const result = await api.call("room_badges", {});
+        if (request !== badgeRead || !user) return;
+        badges.clear();
+        for (const { room, count } of result) badges.set(room, count);
+        notify();
+    }
+    async function seen(room: string) {
+        if (!reading(room)) return;
+        const start = epoch;
+        await api.call("room_seen", { room });
+        if (start === epoch) await loadBadges();
+    }
+    function unfollow(room: string) {
+        if (!follows.delete(room)) return;
+        const session = live.get(room);
+        if (session && session !== current?.session && !session.kept()) remove(session);
+        else session?.awake(visible());
+        notify();
+    }
+    function ensure(room: string) {
+        follows.add(room);
+        live.get(room)?.awake(true);
+        if (!live.has(room)) {
+            const session: Session = stream(
+                room,
+                user,
+                api,
+                port,
+                directory,
+                () => {},
+                () => {
+                    remove(session);
+                    unfollow(room);
+                },
+                miner,
+            );
+            live.set(room, session);
+            session.hide();
+        }
+    }
+    async function restore(access: { status: string; retained: boolean }, request: number) {
+        if (!user || request !== restoreRead) return;
+        if (access.status !== "allowed" || !access.retained) {
+            for (const room of follows) unfollow(room);
+            return;
+        }
+        const rooms = await api.call("room_follows", {});
+        if (request !== restoreRead || !user) return;
+        for (const room of follows) if (!rooms.includes(room)) unfollow(room);
+        for (const room of rooms) ensure(room);
+        notify();
+    }
+    async function follow(room: string, enabled: boolean) {
+        const start = epoch;
+        if (!user) throw fail("Sign in to follow rooms.");
+        if (!enabled && !follows.has(room)) return;
+        if (enabled) {
+            const access = await port.retention(
+                "request",
+                "Keep selected rooms in sync and receive alerts when someone mentions you while Home is open. No microphone or camera access.",
+            );
+            if (access.status !== "allowed" || !access.retained)
+                throw fail("Allow background access in Home’s Chat settings, then try Follow again.");
+        }
+        if (start !== epoch) return;
+        ++restoreRead;
+        try {
+            await api.call("room_follow", { room, enabled });
+        } catch (e) {
+            if (enabled && start === epoch && !follows.size) await port.retention("release").catch(() => {});
+            throw e;
+        }
+        if (start !== epoch) return;
+        if (enabled) {
+            const access = await port.retention("status");
+            if (start !== epoch) return;
+            await restore(access, ++restoreRead);
+            if (!follows.has(room)) throw fail("Background access is no longer available.");
+        } else {
+            unfollow(room);
+            if (!follows.size) await port.retention("release");
+        }
+    }
     function active() {
         if (!current) throw fail("Open a room first.");
         return current.session;
@@ -875,13 +1144,23 @@ export function roomController(api: Plugin, port: LivePeer) {
         if (!current) return;
         const { session } = current;
         current = undefined;
-        if (session.kept()) session.hide();
+        if (session.kept() || follows.has(session.room)) session.hide();
         else remove(session);
     }
     function stop() {
         for (const s of live.values()) remove(s);
     }
     const rooms: RoomController = {
+        revision: () => version,
+        subscribe(f) {
+            listeners.add(f);
+            return () => {
+                listeners.delete(f);
+            };
+        },
+        unread: (name) => badges.get(name) ?? 0,
+        following: (name) => follows.has(name),
+        follow,
         list: (prefix, mine, after) => api.call("rooms", { prefix, mine, first: 24, after: after ?? null }),
         info: (name) => api.call("room", { name }),
         async create(name, title, description) {
@@ -894,6 +1173,11 @@ export function roomController(api: Plugin, port: LivePeer) {
             const session = live.get(name);
             if (session) remove(session);
             await api.call("room_leave", { name });
+            const retained = follows.has(name);
+            unfollow(name);
+            badges.delete(name);
+            notify();
+            if (retained && !follows.size) await port.retention("release").catch(() => {});
         },
         async ban(name, account, banned) {
             await api.call("room_ban", { name, account, banned });
@@ -901,7 +1185,14 @@ export function roomController(api: Plugin, port: LivePeer) {
         },
         async mute(account, muted) {
             await api.call("room_mute", { account, muted });
+            await loadBadges();
             await Promise.all([...live.values()].map((s) => s.mute(account, muted)));
+        },
+        prepare: (on) => active().work.enable(on),
+        report: (on) => active().work.report(on),
+        async workPolicy(name, target) {
+            await api.call("room_set_work", { name, target });
+            await live.get(name)?.update();
         },
         async policy(name, images, slow) {
             await api.call("room_policy", { name, images, slow });
@@ -911,16 +1202,23 @@ export function roomController(api: Plugin, port: LivePeer) {
             const session = live.get(name);
             if (!session) return;
             session.keep(enabled);
-            if (!enabled && current?.session !== session) remove(session);
+            if (!enabled && current?.session !== session && !follows.has(name)) remove(session);
         },
         kept: (name) => live.get(name)?.kept() ?? false,
         open(name, change) {
             hide();
             const prior = live.get(name);
-            const session: Session = prior ?? stream(name, user, api, port, directory, change, () => remove(session));
+            const session: Session = prior ?? stream(name, user, api, port, directory, change, () => remove(session), miner);
             live.set(name, session);
             const opening = (current = { session });
+            session.awake(visible() || follows.has(name));
             if (prior) session.show(change);
+            session
+                .loaded()
+                .then(() => {
+                    if (current === opening && badges.has(name)) void seen(name).catch(() => {});
+                })
+                .catch(() => {});
             return () => {
                 if (current === opening) hide();
             };
@@ -928,6 +1226,7 @@ export function roomController(api: Plugin, port: LivePeer) {
         refresh: () => active().refresh(),
         latest: () => active().latest(),
         older: () => active().older(),
+        react: (post, emoji, on) => active().react(post, emoji, on),
         post: (text, image, replyTo) => active().post(text, image, replyTo),
         fetchReply: (post) => active().fetchReply(post),
         image: (post) => active().image(post),
@@ -936,6 +1235,34 @@ export function roomController(api: Plugin, port: LivePeer) {
         rooms,
         start(owner: string) {
             user = owner;
+            const start = ++epoch;
+            const request = ++restoreRead;
+            void port
+                .retention("status")
+                .then((a) => restore(a, request))
+                .catch(() => {});
+            const grant = port.onRetention((a) => {
+                void restore(a, ++restoreRead).catch(() => {});
+            });
+            const visibility = port.visibility?.onVisibility((shown) => {
+                for (const session of live.values()) session.awake(shown || follows.has(session.room));
+                if (!shown) current?.session.work.pause();
+                else if (current) void seen(current.session.room).catch(() => {});
+            });
+            void loadBadges()
+                .then(() => {
+                    if (start === epoch && current && badges.has(current.session.room)) void seen(current.session.room).catch(() => {});
+                })
+                .catch(() => {});
+            const mention = api.on("room_mention", ({ room, author }) => {
+                if (start !== epoch || !live.has(room)) return;
+                if (reading(room)) void seen(room).catch(() => {});
+                else {
+                    void loadBadges().catch(() => {});
+                    if (follows.has(room)) void port.mention(author).catch(() => {});
+                }
+            });
+            const rejected = api.on("room_rejected", ({ room, id }) => live.get(room)?.rejected(id));
             const off = api.on("room_changed", ({ name }) => {
                 void live
                     .get(name)
@@ -944,7 +1271,17 @@ export function roomController(api: Plugin, port: LivePeer) {
             });
             return () => {
                 off();
+                ++epoch;
+                ++restoreRead;
+                ++badgeRead;
+                visibility?.();
+                grant();
+                mention();
+                follows.clear();
+                badges.clear();
+                rejected();
                 stop();
+                notify();
                 user = "";
             };
         },

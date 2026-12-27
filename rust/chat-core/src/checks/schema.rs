@@ -555,6 +555,11 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         |l: &mut RoomLine| l.line.room = "other".into(),
         |l: &mut RoomLine| l.line.reply_to = None,
         |l: &mut RoomLine| l.line.at_ms += 1,
+        |l: &mut RoomLine| l.line.tick += 1,
+        |l: &mut RoomLine| l.line.observed_ms -= 1,
+        |l: &mut RoomLine| l.line.parents.push([1; 16]),
+        |l: &mut RoomLine| l.line.receipt.push(1),
+        |l: &mut RoomLine| l.line.spent_at += 1,
         |l: &mut RoomLine| l.line.id[0] ^= 1,
     ] {
         let mut changed = line.clone();
@@ -673,4 +678,71 @@ fn public_image_reference_is_signed_and_bounded() {
         ..image
     })
     .is_err());
+}
+
+#[test]
+fn public_tangle_requires_canonical_parent_order_and_bounded_work() {
+    let alice = who(1);
+    let mut body = RoomLineSigned {
+        room: "sandbox".into(),
+        id: ID,
+        author: alice.account,
+        author_version: 1,
+        at_ms: 1200,
+        observed_ms: 1100,
+        tick: 4,
+        text: "x".repeat(MAX_ROOM_TEXT),
+        parents: vec![[1; 16], [2; 16]],
+        reply_to: Some([8; 16]),
+        receipt: vec![3; 192],
+        ..Default::default()
+    };
+    let sign = |b: &RoomLineSigned| chat_core::clear::sign_room_line(&alice.id, b.clone());
+    let post = sign(&body).unwrap();
+    let bytes = schema::pack(&ChatWire::RoomLine(post.clone())).unwrap();
+    assert_eq!(
+        schema::open(Carrier::Room, &bytes),
+        Ok((ChatWire::RoomLine(post), None))
+    );
+    for bad in [
+        vec![[1; 16]; 2],
+        vec![[2; 16], [1; 16]],
+        vec![[1; 16], [2; 16], [3; 16]],
+    ] {
+        body.parents = bad;
+        assert!(sign(&body).is_err());
+    }
+    body.parents.clear();
+    body.receipt.push(99);
+    assert!(sign(&body).is_err());
+    body.receipt.clear();
+    body.observed_ms = 1201;
+    assert!(sign(&body).is_err());
+}
+
+#[test]
+fn a_room_reaction_is_a_single_signed_operation_on_one_target() {
+    let alice = who(1);
+    let mut body = RoomLineSigned {
+        room: "garden".into(),
+        id: ID,
+        author: alice.account,
+        author_version: 1,
+        observed_ms: 2000,
+        at_ms: 2000,
+        reply_to: Some([3; 16]),
+        reaction: 1,
+        ..Default::default()
+    };
+    let sign = |line: &RoomLineSigned| chat_core::clear::sign_room_line(&alice.id, line.clone());
+    for code in 0..=u8::MAX {
+        body.reaction = code;
+        assert_eq!(sign(&body).is_ok(), matches!(code,1..=6|129..=134));
+    }
+    body.reaction = 2;
+    body.text = " ".into();
+    assert!(sign(&body).is_err());
+    body.text.clear();
+    body.reply_to = None;
+    assert!(sign(&body).is_err());
 }

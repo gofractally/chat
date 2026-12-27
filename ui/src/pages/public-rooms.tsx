@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Check, LogOut, Plus, Search, X } from "../../vendor/icons.mjs";
 import { Link, useNavigate, useParams } from "../../vendor/router.mjs";
 import { Account } from "../components/account";
@@ -35,7 +35,23 @@ const RoomMark = ({ room }: { room: Room }) => (
     </span>
 );
 
+const Membership = ({rooms, name}: {rooms: RoomController; name: string}) => {
+    const unread = rooms.unread(name);
+    const following = rooms.following(name);
+    const kept = rooms.kept(name);
+    return (
+        <span className="room-membership">
+            {unread > 0 && <span className="unread" data-testid="room-mentions"
+                aria-label={`${unread} unread ${unread === 1 ? "mention" : "mentions"}`}>@ {unread.toLocaleString()}</span>}
+            {following && <span className="room-joined" data-testid="room-following"><Check aria-hidden /> Following</span>}
+            {kept && <span className="room-kept" data-testid="room-kept">Kept live</span>}
+            {!following && !kept && <span className="room-joined"><Check aria-hidden /> Joined</span>}
+        </span>
+    );
+};
+
 const Directory = ({ rooms }: { rooms: RoomController }) => {
+    useSyncExternalStore(rooms.subscribe, rooms.revision);
     const [filter, setFilter] = useState("");
     const [mine, setMine] = useState(false);
     const [prefix, setPrefix] = useState("");
@@ -110,9 +126,7 @@ const Directory = ({ rooms }: { rooms: RoomController }) => {
                                     {room.name === network ? <span className="room-summary">Anyone on the network can join</span>
                                         : room.description && <span className="room-summary" dir="auto">{room.description}</span>}
                                 </span>
-                                {room.joined && !room.banned && (rooms.kept(room.name)
-                                    ? <span className="room-kept" data-testid="room-kept">Kept live</span>
-                                    : <span className="room-joined"><Check aria-hidden /> Joined</span>)}
+                                {room.joined && !room.banned && <Membership rooms={rooms} name={room.name} />}
                             </Link>
                         </li>
                     ))}
@@ -185,6 +199,10 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(true);
     const [leaving, setLeaving] = useState(false);
+    const [follow, setFollow] = useState(false);
+    const [followError, setFollowError] = useState("");
+    const following = useSyncExternalStore(rooms.subscribe, () => rooms.following(name));
+    useEffect(() => { if (following) setFollowError(""); }, [following]);
     const request = useRef(0);
     const everyone = name === network;
     const load = async (act?: () => Promise<void>) => {
@@ -209,11 +227,25 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
         void load();
         return () => { request.current++; };
     }, [name, rooms]);
+    const join = () => void load(async () => {
+        await rooms.join(name);
+        setFollow(false);
+        if (follow) {
+            // A declined background grant does not undo successful membership.
+            try { await rooms.follow(name, true); }
+            catch (e) { setFollowError("You joined the room without following. " + why(e)); }
+        }
+    });
     const leave = () => {
         setLeaving(false);
         void load(async () => {
             await rooms.leave(name);
+            setFollowError("");
             setRoom(null);
+            if (following) {
+                try { await rooms.follow(name, false); }
+                catch (e) { setError(why(e)); }
+            }
         });
     };
     const joined = room && !room.banned && room.joined;
@@ -234,6 +266,7 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
                     <span>
                         {room?.admins.includes(user) ? "Leave and give up your administrator role?" : "Leave this public room?"}
                         {rooms.kept(name) && " Leaving turns off Keep live."}
+                        {following && " You’ll stop following this room."}
                     </span>
                     <div className="room-leave-actions">
                         <button type="button" className="btn" onClick={() => setLeaving(false)}>Cancel</button>
@@ -243,6 +276,7 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
             )}
             {busy && !room && <p className="muted pad" role="status">Opening room…</p>}
             {error && <div className="banner"><span role="alert" className="error">{error}</span>{!room && <button type="button" className="btn" onClick={() => void load()}>Try again</button>}</div>}
+            {joined && followError && <div className="banner" role="status">{followError}</div>}
             {room && !joined && (
                 <div className="room-body room-intro">
                     <RoomMark room={room} />
@@ -252,8 +286,17 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
                     {room.banned ? <p role="status">You’re banned from this room.</p> : (
                         <>
                             <p>Only members can exchange posts. Joining lets members connect to you directly and share room history.</p>
+                            <button type="button" role="checkbox" className="room-follow-choice" data-testid="join-follow"
+                                aria-checked={follow} disabled={busy} aria-describedby="join-follow-help" onClick={() => setFollow(!follow)}>
+                                <span aria-hidden>{follow && <Check />}</span>
+                                Follow in background
+                            </button>
+                            <p id="join-follow-help" className="muted small">
+                                Receive @mentions while Home is open and you’re signed in.
+                                You’ll need background access. Quitting Chat from Home stops background activity.
+                            </p>
                             <button type="button" className="btn primary" disabled={busy} data-testid="join-room"
-                                onClick={() => void load(() => rooms.join(name))}>
+                                onClick={join}>
                                 {busy ? "Joining…" : "Join room"}
                             </button>
                         </>

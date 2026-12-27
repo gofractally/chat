@@ -49,6 +49,27 @@ pub struct Room {
     pub banned: bool,
     pub images: bool,
     pub slow: u32,
+    pub work_target: u32,
+    pub work_since: u32,
+    pub work_revision: u32,
+}
+/// Registry policy for the named issue epoch and mining window.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomWork {
+    pub target: u32,
+    pub effort: u32,
+    pub revision: u32,
+    pub since: u32,
+    pub start: u32,
+    pub end: u32,
+    pub now: u32,
+    pub owner: u64,
+    pub chain: Vec<u8>,
+    pub window: u32,
+    pub difficulty: u32,
+    pub seed: Vec<u8>,
+    pub program: Vec<u8>,
+    pub native: bool,
 }
 /// A signed reference to an optional bounded IPFS raw block.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -64,10 +85,27 @@ pub struct RoomPost {
     pub id: String,
     pub author: String,
     pub at_ms: u64,
+    pub tick: u16,
+    pub observed_ms: u64,
+    /// Chain seconds when a reservation was spent. Zero for ordinary posts.
+    pub spent_at: u32,
+    /// Zero is a normal post. 1..=6 add a reaction to reply_to, 129..=134 remove it.
+    pub reaction: u8,
+    pub mentioned: bool,
+    pub parents: Vec<String>,
+    pub pending: bool,
+    pub receipt: Vec<u8>,
     pub text: String,
     pub reply_to: Option<String>,
     pub image: Option<RoomImage>,
     pub bytes: Vec<u8>,
+}
+
+/// Recent unread mentions on this device. Omitted from the list when zero.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomBadge {
+    pub room: String,
+    pub count: u32,
 }
 
 pub const SERVICE: &str = "chat";
@@ -520,9 +558,25 @@ interface! {
         fn room_mutes() -> Vec<String>;
         fn room_mute(account: String, muted: bool);
         fn room_post(room: String, text: Vec<u8>, reply_to: Option<String>, image: Option<RoomImage>) -> RoomPost;
+        fn room_set_work(name: String, target: u32);
+        fn room_report_work(name: String, bucket: u32, posts: u32);
+        /// UTF-8 room name as bytes to select binary PSSZ on the browser bridge.
+        fn room_work(name: Vec<u8>, revision: u32, account: String, window: u32) -> RoomWork;
+        /// UTF-8 room name, binary 128-bit previous author reference.
+        fn room_work_head(room: Vec<u8>) -> Vec<u8>;
+        fn room_tips(room: String) -> Vec<String>;
+        fn room_missing(room: String, limit: u32) -> Vec<String>;
+        fn room_react(room: String, reply_to: String, reaction: u8, receipt: Vec<u8>) -> RoomPost;
+        fn room_post_reserved(room: String, text: Vec<u8>, reply_to: Option<String>, image: Option<RoomImage>, receipt: Vec<u8>) -> RoomPost;
         fn room_verify(room: String, from: String, bytes: Vec<u8>) -> RoomPost;
+        fn room_follow(room: String, enabled: bool);
+        fn room_follows() -> Vec<String>;
+        fn room_badges() -> Vec<RoomBadge>;
+        fn room_unread(room: String) -> u32;
+        fn room_seen(room: String);
+        fn room_remember_live(room: String, from: String, bytes: Vec<u8>) -> RoomPost;
         fn room_remember(room: String, from: String, bytes: Vec<u8>) -> RoomPost;
-        fn room_range(room: String, before_ms: u64, before_id: Vec<u8>, limit: u32) -> Vec<RoomPost>;
+        fn room_range(room: String, before_ms: u64, before_tick: u16, before_id: Vec<u8>, limit: u32) -> Vec<RoomPost>;
         fn room_get(room: String, id: Vec<u8>) -> Option<RoomPost>;
         fn room_image(room: String, id: Vec<u8>) -> Option<Vec<u8>>;
         fn room_image_put(room: String, id: Vec<u8>, bytes: Vec<u8>);
@@ -795,6 +849,9 @@ pub mod events {
             fn rtc_send(cid: String, bytes: Vec<u8>);
             /// The room's registry, membership or policy changed.
             fn room_changed(name: String);
+            /// A late link or a conflicting reservation invalidated a displayed post.
+            fn room_rejected(room: String, id: String);
+            fn room_mention(room:String,id:String,author:String);
             /// One notification-eligible frame per visible message.
             fn rtc_message(cid: String, bytes: Vec<u8>);
             fn rtc_close(cid: String);

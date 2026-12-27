@@ -1,16 +1,18 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Camera, CornerUpLeft, Download, RefreshCw, SendHorizontal, X } from "../../vendor/icons.mjs";
+import { type Ref, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Camera, CornerUpLeft, Download, RefreshCw, SendHorizontal, SmilePlus, X } from "../../vendor/icons.mjs";
 import { useChat } from "../hooks/use-chat";
 import { clock, dayKey, dayName, sizeOf } from "../lib/format";
 import { growToFit } from "../lib/grow";
 import { type Room, type RoomPost, ms, why } from "../plugin";
 import type { RoomController, RoomView } from "../rooms/controller";
+import { REACTIONS } from "../rooms/emoji";
 import { IMAGE_LIMIT } from "../rooms/wire";
 import { Account } from "./account";
-import { RoomDetails, MuteAuthor } from "./room-details";
+import { RoomDetails, AuthorOptions } from "./room-details";
 import { MessageField } from "./fields";
 
 const imageTypes = ["image/jpeg", "image/png", "image/webp"];
+const canSubmit = (work?: RoomView["work"]) => !work?.target || work.state === "ready";
 const imageError = (size: number, mime: string) => {
     if (!imageTypes.includes(mime)) return "Choose a JPEG, PNG or WebP image.";
     if (!size || size > IMAGE_LIMIT) return "Choose an image up to 256 KiB.";
@@ -76,8 +78,9 @@ const ReplyPreview = ({ post }: { post?: RoomPost }) => (
     </>
 );
 
-const RoomComposer = ({ rooms, images, replyId, reply, clearReply }: {
-    rooms: RoomController; images: boolean; replyId?: string; reply?: RoomPost; clearReply: () => void;
+const RoomComposer = ({ rooms, images, replyId, reply, clearReply, work, mention }: {
+    mention: Ref<(author: string) => void>;
+    rooms: RoomController; work?: RoomView["work"]; images: boolean; replyId?: string; reply?: RoomPost; clearReply: () => void;
 }) => {
     const { narrow } = useChat();
     const [text, setText] = useState("");
@@ -87,8 +90,22 @@ const RoomComposer = ({ rooms, images, replyId, reply, clearReply }: {
     const [error, setError] = useState("");
     const file = useRef<HTMLInputElement>(null);
     const field = useRef<HTMLTextAreaElement>(null);
+    // Keep typing local to the composer. The selected text (or caret) is
+    // preserved by the textarea even when a menu button takes focus.
+    useImperativeHandle(mention, () => author => {
+        const draft = field.current;
+        if (!draft || draft.readOnly) return;
+        let start = draft.selectionStart;
+        const end = draft.selectionEnd;
+        if (/(?:^|\s)@$/.test(draft.value.slice(0, start))) --start;
+        const prefix = start && !/\s/.test(draft.value[start - 1]) ? " " : "";
+        const suffix = /[\s,!?;:)]/.test(draft.value[end] ?? "") ? "" : " ";
+        draft.setRangeText(prefix + "@" + author + suffix, start, end, "end");
+        setText(draft.value);
+        draft.focus();
+    }, []);
     const length = new TextEncoder().encode(text).length;
-    const canSend = !busy && (!replyId || !!reply) && length <= 2000 && (image ? images && ready : !!text.trim());
+    const canSend = !busy && canSubmit(work) && (!replyId || !!reply) && length <= 2000 && (image ? images && ready : !!text.trim());
     const attach = (picked?: File) => {
         const issue = picked ? imageError(picked.size, picked.type) : "";
         setError(issue);
@@ -167,42 +184,125 @@ const timeOf = (post: RoomPost) => {
     return value > 0 && value <= 8640000000000000 ? value : 0;
 };
 
-const Post = memo(({ post, mine, rooms, images, showDay, parent, onReply, onJump, lookup, onLoad }: {
-    post: RoomPost; mine: boolean; rooms: RoomController; images: boolean; showDay: boolean;
+const Post = memo(({ post, user, ready, rooms, images, showDay, parent, onReply, onMention, onJump, lookup, onLoad }: {
+    post: RoomPost; user: string; ready: boolean; rooms: RoomController; images: boolean; showDay: boolean;
     parent?: RoomPost; onReply: (id: string) => void; onJump: (id: string) => void;
+    onMention: (author: string) => void;
     lookup?: OriginalLookup; onLoad: (post: RoomPost) => void;
 }) => {
     const at = timeOf(post);
     const fetching = lookup?.state === "loading";
     const requested = lookup?.id === post.reply_to;
+    const mine = post.author === user;
+    const [panel, setPanel] = useState<string>();
+    const [limit, setLimit] = useState(20);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const trigger = useRef<HTMLButtonElement>(null);
+    const expanded = useRef<HTMLDivElement>(null);
+    const active = post.reactions?.find(r => r.emoji === panel);
+    const controls = postId(post.id) + "-reactions";
+    // The newest post sits flush against the composer. Reveal the controls
+    // without jumping to the latest message when browsing older posts.
+    useLayoutEffect(() => {
+        expanded.current?.scrollIntoView({block: "nearest"});
+    }, [panel, limit]);
+    const toggle = (name: string) => {
+        setPanel(panel === name ? undefined : name);
+        setLimit(20);
+        setError("");
+    };
+    const react = async (emoji: string, on: boolean) => {
+        if (!ready || busy) return;
+        setBusy(true);
+        setError("");
+        try {
+            await rooms.react(post, emoji, on);
+            setPanel(undefined);
+            trigger.current?.focus({preventScroll: true});
+        } catch (e) {
+            setError(why(e));
+        } finally {
+            setBusy(false);
+        }
+    };
     return (
         <>
             {showDay && <p className="day"><span>{dayName(at)}</span></p>}
-            <article className={mine ? "msg mine" : "msg"} data-testid="room-post" id={postId(post.id)} tabIndex={-1}>
-                <div className="bubble">
-                    {mine ? <span className="from"><Account name={post.author} /></span> : <MuteAuthor rooms={rooms} author={post.author} />}
-                    {post.reply_to && (parent ? (
-                        <button type="button" className="quote" data-testid="room-quote" title="Jump to original post"
-                            aria-controls={postId(parent.id)} onClick={() => onJump(parent.id)}>
-                            <ReplyPreview post={parent} />
-                        </button>
-                    ) : (
-                        <>
-                            {post.reply_to !== post.id && (
-                                <button type="button" className="quote" data-testid="room-load-original" disabled={fetching}
-                                    onClick={() => onLoad(post)}><Download aria-hidden /> {fetching && requested ? "Loading…" : "Load original"}</button>
-                            )}
-                            {((requested && lookup?.state === "failed") || post.reply_to === post.id) && (
-                                <p role="status" className="small" data-testid="room-quote-unavailable">{unavailable}</p>
-                            )}
-                        </>
-                    ))}
-                    {post.image && (images ? <RoomImage rooms={rooms} post={post} /> : <p className="small">Images disabled</p>)}
-                    {post.text && <p dir="auto" className="text">{post.text}</p>}
-                    {!!at && <time className="meta" title={new Date(at).toLocaleString()}>{clock(at)}</time>}
+            <article className={mine ? "msg mine" : "msg"} data-testid="room-post" id={postId(post.id)} tabIndex={-1}
+                aria-label={post.mentioned ? "Mentioned you" : undefined}
+                onKeyDown={e => {
+                    if (e.key === "Escape" && panel) {
+                        setPanel(undefined);
+                        trigger.current?.focus({preventScroll: true});
+                    }
+                }}>
+                <div className="room-post-body">
+                    <div className={post.reactions?.length ? "bubble has-reactions" : "bubble"} data-mentioned={post.mentioned || undefined}>
+                        {mine ? <span className="from"><Account name={post.author} /></span> :
+                            <AuthorOptions rooms={rooms} author={post.author} onMention={onMention} />}
+                        {post.reply_to && (parent ? (
+                            <button type="button" className="quote" data-testid="room-quote" title="Jump to original post"
+                                aria-controls={postId(parent.id)} onClick={() => onJump(parent.id)}>
+                                <ReplyPreview post={parent} />
+                            </button>
+                        ) : (
+                            <>
+                                {post.reply_to !== post.id && (
+                                    <button type="button" className="quote" data-testid="room-load-original" disabled={fetching}
+                                        onClick={() => onLoad(post)}><Download aria-hidden /> {fetching && requested ? "Loading…" : "Load original"}</button>
+                                )}
+                                {((requested && lookup?.state === "failed") || post.reply_to === post.id) && (
+                                    <p role="status" className="small" data-testid="room-quote-unavailable">{unavailable}</p>
+                                )}
+                            </>
+                        ))}
+                        {post.image && (images ? <RoomImage rooms={rooms} post={post} /> : <p className="small">Images disabled</p>)}
+                        {post.text && <p dir="auto" className="text">{post.text}</p>}
+                        {!!post.reactions?.length && (
+                            <span className="room-counts" role="group" aria-label="Reactions">
+                                {post.reactions.map(({emoji, by}) => (
+                                    <button key={emoji} type="button" className="reaction" data-testid="room-reaction-count"
+                                        data-mine={by.includes(user)} aria-expanded={panel === emoji}
+                                        aria-controls={panel === emoji ? controls : undefined}
+                                        aria-label={`Who reacted with ${emoji}, ${by.length}`}
+                                        onClick={() => toggle(emoji)}><span>{emoji}</span> {by.length}</button>
+                                ))}
+                            </span>
+                        )}
+                        {!!at && <time className="meta" title={new Date(at).toLocaleString()}>{clock(at)}</time>}
+                    </div>
+                    <div className="room-post-tools">
+                        <button type="button" className="icon-btn more" data-testid="room-reply" aria-label="Reply" title="Reply"
+                            onClick={() => onReply(post.id)}><CornerUpLeft aria-hidden /></button>
+                        <button ref={trigger} type="button" className="icon-btn more" data-testid="room-react" aria-label="React" title="React"
+                            aria-expanded={panel === "picker"} aria-controls={panel === "picker" ? controls : undefined}
+                            onClick={() => toggle("picker")}><SmilePlus aria-hidden /></button>
+                    </div>
                 </div>
-                <button type="button" className="icon-btn more" data-testid="room-reply" aria-label="Reply" title="Reply"
-                    onClick={() => onReply(post.id)}><CornerUpLeft aria-hidden /></button>
+                {active && (
+                    <div ref={expanded} className="who room-reactors" id={controls} data-testid="room-reactors">
+                        <ul aria-label={`Reacted with ${active.emoji}`}>
+                            {active.by.slice(0, limit).map(name => <li key={name}><Account name={name} /></li>)}
+                        </ul>
+                        {active.by.length > limit && <button type="button" className="btn"
+                            onClick={() => setLimit(limit + 20)}>Show more</button>}
+                    </div>
+                )}
+                {panel === "picker" && (
+                    <div ref={expanded} className="room-reaction-picker" id={controls} data-testid="room-reaction-picker">
+                        <div className="pick" role="group" aria-label="Choose a reaction">
+                            {REACTIONS.map(emoji => {
+                                const on = !!post.reactions?.some(r => r.emoji === emoji && r.by.includes(user));
+                                return <button key={emoji} type="button" className="emoji" aria-pressed={on}
+                                    aria-label={`${on ? "Remove" : "Add"} ${emoji} reaction`} disabled={busy || !ready}
+                                    onClick={() => void react(emoji, !on)}>{emoji}</button>;
+                            })}
+                        </div>
+                        {!ready && !busy && <p className="small muted">A ready reservation is required to react.</p>}
+                    </div>
+                )}
+                {error && <p className="error small" role="alert">{error}</p>}
             </article>
         </>
     );
@@ -218,6 +318,8 @@ export const RoomStream = ({ rooms, room }: { rooms: RoomController; room: Room 
     const [reading, setReading] = useState(false);
     const [help, setHelp] = useState(false);
     const [replyId, setReply] = useState<string>();
+    const mention = useRef<(author: string) => void>(null);
+    const insertMention = useCallback((author: string) => mention.current?.(author), []);
     const [original, setOriginal] = useState<OriginalLookup>();
     const fetchingOriginal = useRef(false);
     const { posts, byId } = useMemo(() => {
@@ -365,13 +467,24 @@ export const RoomStream = ({ rooms, room }: { rooms: RoomController; room: Room 
                         const day = at && (!i || dayKey(at) !== dayKey(timeOf(posts[i - 1])));
                         const parent = post.reply_to && post.reply_to !== post.id ? byId.get(post.reply_to) : undefined;
                         const lookup = post.reply_to && !parent ? original : undefined;
-                        return <Post key={post.id} post={post} mine={post.author === user} images={view.images} rooms={rooms} showDay={!!day}
-                            parent={parent} onReply={setReply} onJump={jump} onLoad={loadOriginal} lookup={lookup} />;
+                        return <Post key={post.id} post={post} user={user} ready={canSubmit(view.work)} images={view.images} rooms={rooms} showDay={!!day}
+                            parent={parent} onReply={setReply} onMention={insertMention} onJump={jump} onLoad={loadOriginal} lookup={lookup} />;
                     })}
                 </div>
             </div>
             {(reading || view.detached) && <button type="button" className="btn room-latest" data-testid="room-latest" disabled={busy || view.loading} onClick={() => void read("latest")}><ArrowDown aria-hidden /> Jump to latest</button>}
-            <RoomComposer rooms={rooms} images={view.images} replyId={replyId} reply={replyId ? byId.get(replyId) : undefined}
+            {!!view.work?.target && <div className="room-work">
+                <span aria-live="polite"><strong>PoWeR Play · {view.work.target}/s</strong>{" "}
+                {view.work.state === "ready" ? "Ready. A new reservation starts after each post or reaction." :
+                view.work.state === "preparing" ? "Preparing your next reservation…" :
+                view.work.state === "sending" ? "Sending…" :
+                (view.work.state === "expired" ? "Reservation expired. " : "") + "Use this device’s CPU to prepare one post or reaction. Valid for 10 minutes."}
+                </span>
+                {view.work.state==="off" || view.work.state==="expired" ?
+                <button type="button" className="btn" data-testid="room-prepare" onClick={()=>rooms.prepare(true)}>Prepare</button> :
+                <button type="button" className="btn" data-testid="room-stop" disabled={view.work.state==="sending"} onClick={()=>rooms.prepare(false)}>Stop</button>}
+            </div>}
+            <RoomComposer rooms={rooms} mention={mention} work={view.work} images={view.images} replyId={replyId} reply={replyId ? byId.get(replyId) : undefined}
                 clearReply={() => setReply(current => current === replyId ? undefined : current)} />
         </>
     );

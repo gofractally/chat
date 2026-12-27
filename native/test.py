@@ -56,7 +56,7 @@ def sources(temp, platform, psio):
     ]:
         source = ROOT / "rust" / crate
         replace(source / "src", app / target / "src")
-        for schema in ("schema.bin", "schema.graphql"):
+        for schema in ("schema.bin", "schema.graphql", "query.graphql"):
             if (source / schema).exists():
                 shutil.copyfile(source / schema, app / target / schema)
 
@@ -68,14 +68,27 @@ def sources(temp, platform, psio):
     return workspace
 
 
+def add_powerplay_case(workspace, module):
+    """Include this optional case only in the temporary psitest checkout."""
+    source = workspace / "Chat/service/src"
+    shutil.copyfile(module, source / "pwp.wasm")
+    shutil.copyfile(ROOT / "native/work-round.rs", source / "work-round.rs")
+    with (source / "tests.rs").open("a") as tests:
+        tests.write('\ninclude!("work-round.rs");\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--psibase", required=True, type=Path, help="Git checkout containing the pinned Psibase revision")
     parser.add_argument("--psio", type=Path, help="PSIO Git checkout, defaults to PSIBASE/external/psio")
     parser.add_argument("--chain", action="store_true", help="Run psitest service tests instead of host Rust tests")
+    parser.add_argument("--powerplay-wasm", type=Path,
+                        help="Also deploy a local @pwp service Wasm and test native work quotes (--chain only)")
     parser.add_argument("--cargo-psibase", default="cargo-psibase", help="Path to the Cargo extension for --chain")
     parser.add_argument("--psitest", default="psitest", help="Path to psitest or psitest-rs for --chain")
     args = parser.parse_args()
+    if args.powerplay_wasm and (not args.chain or not args.powerplay_wasm.is_file()):
+        parser.error("--powerplay-wasm requires --chain and a path to pwp.wasm")
     env = dict(os.environ, RUSTUP_TOOLCHAIN=RUST)
     with TemporaryDirectory(prefix="chat-native-") as tmp:
         scratch = Path(tmp)
@@ -84,6 +97,8 @@ def main():
             parser.error("choose CARGO_TARGET_DIR outside the Chat checkout")
         workspace = sources(scratch, args.psibase, args.psio or args.psibase / "external/psio")
         if args.chain:
+            if args.powerplay_wasm:
+                add_powerplay_case(workspace, args.powerplay_wasm)
             cargo = shutil.which(args.cargo_psibase)
             tester = shutil.which(args.psitest)
             if not cargo or not tester:
@@ -95,7 +110,7 @@ def main():
             host = next(line.split()[1] for line in rustc.splitlines() if line.startswith("host: "))
             command = ["cargo", "test", "--release", "--locked", "--target", host, "--target-dir", target,
                        "-p", "chat-core", "-p", "chat-wire", "-p", "chat-client-plugin",
-                       "-p", "chat-cli-view"]
+                       "-p", "chat-cli-view", "-p", "r-chat"]
         subprocess.run(command, cwd=workspace, env=env, check=True)
 
 

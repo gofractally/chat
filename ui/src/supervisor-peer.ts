@@ -6,7 +6,11 @@ export type LivePeer = ReturnType<typeof supervisorPeer>;
 type Closed = { account: string; instance: string };
 let sequence = 0;
 
-export function supervisorPeer(port?: MessagePort) {
+type Background = { status: string; retained: boolean };
+type Visibility = { visible(): boolean; onVisibility(f: (visible: boolean) => void): () => void };
+
+export function supervisorPeer(port?: MessagePort, visibility?: Visibility) {
+    const grants = new Set<(access: Background) => void>();
     const host = window.location.host;
     const origin =
         !port && window.parent !== window && /^https?:$/.test(location.protocol) && host.indexOf(".") > 0
@@ -31,7 +35,12 @@ export function supervisorPeer(port?: MessagePort) {
                 for (const f of messages) f(event);
             }
         } else if (m.type === "peer-live-result") requests.get(m.id)?.(m.value, m.error);
-        else if (m.type === "background-access-reply") requests.get(m.id)?.(m.status);
+        else if (m.type === "background-access-reply") {
+            const access = { status: m.status, retained: m.retained === true };
+            if (m.id === 0) {
+                for (const f of grants) f(access);
+            } else requests.get(m.id)?.(access);
+        }
     }
     function listen() {
         if (subscribed) return;
@@ -117,7 +126,21 @@ export function supervisorPeer(port?: MessagePort) {
             return request<boolean>("receipts", { account });
         },
         background(op: "request" | "settings" | "status", reason?: string) {
-            return request<string>(op, { reason }, true);
+            return request<Background>(op, { reason }, true).then((r) => r.status);
+        },
+        visibility,
+        retention(op: "status" | "request" | "release", reason?: string) {
+            return request<Background>(op, op === "request" ? { reason, retain: true } : {}, true);
+        },
+        onRetention(f: (access: Background) => void) {
+            listen();
+            grants.add(f);
+            return () => {
+                grants.delete(f);
+            };
+        },
+        async mention(account: string) {
+            await request<Background>("mention", { account }, true);
         },
     };
 }

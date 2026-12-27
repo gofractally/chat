@@ -555,7 +555,22 @@ pub struct RoomLineSigned {
     pub author: Account,
     /// The version of `author`'s key row that signed.
     pub author_version: u32,
+    /// Physical part of the hybrid logical clock. The observed author time
+    /// is separate, so a slow wall clock cannot invert a causal edge.
     pub at_ms: u64,
+    pub tick: u16,
+    pub observed_ms: u64,
+    /// Chain seconds when a reservation was spent. Zero for ordinary posts.
+    pub spent_at: u32,
+    /// Zero is a post. A reaction names a glyph (1..=6), high bit for removal.
+    /// The target is the signed reply reference.
+    pub reaction: u8,
+    /// Merge references, sorted by full content ID. Reply is independent.
+    #[psio(max = 2)]
+    pub parents: Vec<Id>,
+    /// Bounded, binary work reservation. Empty in a room without work.
+    #[psio(max = 192)]
+    pub receipt: Vec<u8>,
     #[psio(max = 2000)]
     pub text: String,
     pub reply_to: Option<Id>,
@@ -621,8 +636,8 @@ wire! {
     Knock => 128,
     WelcomeSigned => 64,
     Welcome => 128,
-    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 192,
-    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 256,
+    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 448,
+    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 512,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

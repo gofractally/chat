@@ -14,9 +14,9 @@ import { useChat } from "../hooks/use-chat";
 import { isPicture } from "../lib/attachments";
 import { clock, sizeOf } from "../lib/format";
 import { type AttachmentLine, type ChatPlugin, type Hex, type MessageLine, type MessageState, fromHex, ms, why } from "../plugin";
+import { REACTIONS } from "../rooms/emoji";
 
-/** The reactions offered: a small fixed set of plain Unicode characters. */
-export const REACTIONS = ["\u{1F44D}", "❤️", "\u{1F602}", "\u{1F62E}", "\u{1F622}", "\u{1F64F}"];
+export { REACTIONS };
 
 const STATE_WORDS: Record<MessageState, string> = {
     sending: "Sending",

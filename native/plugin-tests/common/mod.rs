@@ -70,6 +70,7 @@ pub struct Chain {
     pub room_queries: u32,
     pub room_excluded: BTreeSet<u64>,
     pub room_slow: u32,
+    pub room_work_now: u32,
     pub room_no_images: bool,
     /// account -> (version, enc, sign)
     pub keys: BTreeMap<u64, (u32, Vec<u8>, Vec<u8>)>,
@@ -167,6 +168,12 @@ impl Chain {
 
     fn act(&mut self, sender: u64, action: &Action) -> Result<(), String> {
         match action.method.as_str() {
+            "leaveRoom" => {
+                let (_room,): (String,) =
+                    psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
+                self.room_excluded.insert(sender);
+                Ok(())
+            }
             "setKeys" => {
                 let (expect, enc, sign): (u32, Vec<u8>, Vec<u8>) =
                     psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
@@ -400,6 +407,8 @@ pub struct Host {
     pub user: String,
     pub chain: Shared,
     pub store: Store,
+    /// A concurrent writer's committed state, installed before the next CAS.
+    pub commit_before_apply: Option<Store>,
     /// Local shared-table commits observed by the simulated Supervisor.
     pub published: Vec<psibase_client_plugin::store::Write>,
     /// The subscription's request, and how many of the chain's events it has been sent.
@@ -486,6 +495,7 @@ impl Host {
             user: user.to_string(),
             chain,
             store,
+            commit_before_apply: None,
             published: Vec::new(),
             subscription: None,
             sent_events,
@@ -683,6 +693,9 @@ impl Host {
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        if let Some(newer) = self.commit_before_apply.take() {
+                            self.store = newer;
+                        }
                         let ok = self.store.apply(&a.writes);
                         if ok {
                             self.published.extend(

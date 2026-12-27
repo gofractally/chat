@@ -4,6 +4,7 @@ import { routes, type Router } from "../ui/src/app";
 import { ChatProvider } from "../ui/src/hooks/use-chat";
 import type { Room, RoomPost } from "../ui/src/plugin";
 import type { RoomController, RoomView } from "../ui/src/rooms/controller";
+import { REACTIONS } from "../ui/src/rooms/emoji";
 import { noRtc } from "../ui/src/rtc/none";
 import { act, settle } from "./act";
 import { suite } from "./spec";
@@ -37,10 +38,10 @@ const choose = async (image: File) => {
 };
 const room = (options: Partial<Room> = {}): Room => ({
     name: "garden", title: "Garden club", description: "Growing together", creator: "bob", admins: ["bob"],
-    accent: 160, picture: "", created: 123, members: 3, bans: 0, joined: true, banned: false, images: true, slow: 0, ...options,
+    accent: 160, picture: "", created: 123, members: 3, bans: 0, joined: true, banned: false, images: true, slow: 0, work_target:0,work_since:0,work_revision:0, ...options,
 });
 const line = (n: number, text: string): RoomPost => ({
-    id: hex16(n), room: "garden", author: "bob", text, at_ms: NOON + n, bytes: new Uint8Array(), reply_to: null, image: null,
+    id: hex16(n), room: "garden", author: "bob", text, at_ms: NOON + n, observed_ms:NOON+n, tick:0, parents:[],pending:false,receipt:new Uint8Array(),spent_at:0, bytes: new Uint8Array(), reply_to: null, image: null, reaction: 0, mentioned: false,
 });
 const photo = () => ({ ...line(4, "First bloom"), image: { cid: new Uint8Array(36), mime: "image/png", size: 2 } });
 const media = window.matchMedia;
@@ -50,6 +51,8 @@ let router: Router;
 const show = async (path: string, options: {
     initial?: Room; posts?: RoomPost[]; mobile?: boolean; peers?: number; noEveryone?: boolean; keepError?: string;
     fetchReply?: (post: RoomPost) => Promise<boolean>;
+    react?: () => Promise<void>;
+    follow?: (enabled: boolean) => Promise<void>;
 } = {}) => {
     const plugin = new FakePlugin("alice").ready();
     const rtc = noRtc();
@@ -58,9 +61,17 @@ const show = async (path: string, options: {
     let current = initial;
     let everyone = room({ name: "everyone", title: "Network room", joined: false, members: 15 });
     const kept = new Set<string>();
+    const followed = new Set<string>();
+    const counts = new Map<string, number>();
+    const listeners = new Set<() => void>();
+    let revision = 0;
+    const update = () => { ++revision; listeners.forEach(f => f()); };
+    const unread = (name: string, count: number) => { counts.set(name, count); update(); };
+    rtc.background = async op => { calls.push(["background", op]); return "allowed"; };
     let view: RoomView = {
         posts: options.posts ?? [line(2, "Hello there")], loading: false, more: true, peers: options.peers ?? 2, bytes: 0,
         muted: [], error: "", images: current.images, slow: current.slow,
+        work: {target: current.work_target, state: "off", reporting: false},
     };
     let tell: ((view: RoomView) => void) | undefined;
     const change = (values: Partial<RoomView>) => { view = { ...view, ...values }; tell?.(view); };
@@ -101,7 +112,33 @@ const show = async (path: string, options: {
             change({ kept: enabled });
         },
         kept: name => kept.has(name),
+        async follow(name, enabled) {
+            calls.push(["follow", name, enabled]);
+            await options.follow?.(enabled);
+            if (enabled) followed.add(name);
+            else followed.delete(name);
+            update();
+        },
+        following: name => followed.has(name),
+        unread: name => counts.get(name) ?? 0,
+        revision: () => revision,
+        subscribe(callback) {
+            listeners.add(callback);
+            return () => { listeners.delete(callback); };
+        },
         async ban(name, author, banned) { calls.push(["ban", name, author, banned]); },
+        async workPolicy(name, target) {
+            calls.push(["workPolicy", name, target]);
+            change({work: {target, state: "off", reporting: false}});
+        },
+        prepare(on) {
+            calls.push(["prepare", on]);
+            change({work: {...view.work!, state: on ? "preparing" : "off"}});
+        },
+        report(on) {
+            calls.push(["report", on]);
+            change({work: {...view.work!, reporting: on}});
+        },
         async policy(name, images, slow) { calls.push(["policy", name, images, slow]); change({ images, slow }); },
         async mute(author, muted) { calls.push(["mute", author, muted]); change({ muted: muted ? [author] : [], posts: muted ? [] : [line(2, "Hello there")] }); },
         open(name, notify) {
@@ -121,6 +158,10 @@ const show = async (path: string, options: {
             calls.push(replyTo ? ["post", text, image?.size, replyTo] : ["post", text, image?.size]);
             if (text === "Wait") throw Error("You can post again in 5 seconds.");
         },
+        async react(post, emoji, on) {
+            calls.push(["react", post.id, emoji, on]);
+            await options.react?.();
+        },
         async image(post) { calls.push(["image", post.id]); return new Blob(["ok"], { type: "image/png" }); },
     };
     rtc.rooms = actions;
@@ -135,7 +176,7 @@ const show = async (path: string, options: {
         </ChatProvider>
     ));
     await settle();
-    return { calls, change };
+    return { calls, change, unread };
 };
 afterEach(async () => {
     await act(async () => root?.unmount());
@@ -146,6 +187,80 @@ afterEach(async () => {
 });
 
 describe("public rooms", () => {
+    it("follows only by opt-in, shows the saved choice on return and stops on leave", async () => {
+        const { calls } = await show("/rooms/garden", { initial: room({joined: false}) });
+        expect(get("join-follow").getAttribute("aria-checked")).toBe("false");
+        expect(get("join-follow").textContent).toContain("Follow in background");
+        expect(document.body.textContent).toContain("while Home is open");
+        expect(document.body.textContent).toContain("Quitting Chat from Home");
+        await click("join-follow");
+        expect(get("join-follow").getAttribute("aria-checked")).toBe("true");
+        expect(calls).toEqual([]);
+        await click("join-room");
+        expect(calls.slice(0, 2)).toEqual([["join", "garden"], ["follow", "garden", true]]);
+        await click(get("room-details").querySelector("summary")!);
+        expect(get("room-follow").getAttribute("aria-checked")).toBe("true");
+        expect(get("room-keep").getAttribute("aria-checked")).toBe("false");
+        await click("room-back");
+        expect(get("room-following").textContent).toContain("Following");
+        await click("room-row");
+        expect(get("room-follow").getAttribute("aria-checked")).toBe("true");
+        await click("leave-room");
+        expect(document.body.textContent).toContain("stop following");
+        await click("confirm-leave");
+        expect(calls).toContainEqual(["follow", "garden", false]);
+        expect(get("join-follow").getAttribute("aria-checked")).toBe("false");
+        await click("join-room");
+        expect(get("room-follow").getAttribute("aria-checked")).toBe("false");
+        expect(calls.filter(([method]) => method === "follow")).toHaveLength(2);
+    });
+
+    it("preserves membership if Home declines follow and lets the member retry from settings", async () => {
+        let denied = true;
+        const { calls } = await show("/rooms/garden", {
+            initial: room({joined: false}),
+            async follow() { if (denied) throw Error("Background access denied."); },
+        });
+        await click("join-follow");
+        await click("join-room");
+        expect(get("room-text")).toBeTruthy();
+        expect(document.body.textContent).toContain("Background access denied.");
+        await click(get("room-details").querySelector("summary")!);
+        expect(get("room-follow").getAttribute("aria-checked")).toBe("false");
+        await click("room-manage-background");
+        expect(calls).toContainEqual(["background", "settings"]);
+        denied = false;
+        await click("room-follow");
+        expect(get("room-follow").getAttribute("aria-checked")).toBe("true");
+        expect(document.body.textContent).not.toContain("Background access denied.");
+        await click("room-follow");
+        expect(get("room-follow").getAttribute("aria-checked")).toBe("false");
+        expect(calls.filter(([method]) => method === "join")).toHaveLength(1);
+    });
+
+    it("refreshes only the joined room’s unread mention badge without reloading the directory", async () => {
+        const { calls, unread } = await show("/rooms", {mobile: true});
+        const before = calls.length;
+        expect(mark("room-mentions")).toBeNull();
+        await act(async () => { unread("garden", 4); unread("everyone", 12); });
+        await settle();
+        expect(get("room-mentions").textContent).toBe("@ 4");
+        expect(get("room-mentions").getAttribute("aria-label")).toBe("4 unread mentions");
+        expect(get("room-everyone").querySelector(".unread")).toBeNull();
+        await act(async () => unread("garden", 0));
+        await settle();
+        expect(mark("room-mentions")).toBeNull();
+        expect(calls).toHaveLength(before);
+    });
+
+    it("highlights only mentions identified by the plugin", async () => {
+        await show("/rooms/garden", {posts: [line(1, "@alice"), {...line(2, "Hello @alice"), mentioned: true}]});
+        const marked = get("room-log").querySelectorAll(".bubble[data-mentioned]");
+        expect(marked).toHaveLength(1);
+        expect(marked[0].textContent).toContain("Hello @alice");
+        expect(marked[0].closest("article")?.getAttribute("aria-label")).toBe("Mentioned you");
+    });
+
     it("discovers rooms by handle, pages forward, joins, leaves and detaches the live view", async () => {
         const { calls } = await show("/", { initial: room({ joined: false }) });
         expect(calls).toEqual([]);
@@ -326,6 +441,115 @@ describe("public rooms", () => {
         expect(mark("room-latest")).toBeNull();
     });
 
+    it("shows accounts on a count tap and sends only explicit add or remove actions", async () => {
+        const post = {...line(4, "First bloom"), reactions: [{emoji: REACTIONS[0], by: ["bob", "carol"]}]};
+        const { calls, change } = await show("/rooms/garden", {mobile: true, posts: [post]});
+        const choices = () => Array.from(get("room-reaction-picker").querySelectorAll("button"));
+        await edit("room-text", "Draft for later");
+        expect(get("room-reaction-count").textContent).toBe(REACTIONS[0] + " 2");
+        await click("room-reaction-count");
+        expect(get("room-reaction-count").getAttribute("aria-expanded")).toBe("true");
+        expect(Array.from(get("room-reactors").querySelectorAll("[data-account]"), el => el.textContent)).toEqual(["@bob", "@carol"]);
+        await click("room-reaction-count");
+        expect(mark("room-reactors")).toBeNull();
+        expect(calls).toEqual([["open", "garden"]]);
+        await click("room-react");
+        expect(choices().map(b => b.textContent)).toEqual(REACTIONS);
+        expect(choices()[0].getAttribute("aria-pressed")).toBe("false");
+        await click(choices()[0]);
+        expect(calls).toContainEqual(["react", post.id, REACTIONS[0], true]);
+        expect(mark("room-reaction-picker")).toBeNull();
+        await act(async () => change({posts: [{...post, reactions: [{emoji: REACTIONS[0], by: ["alice", "bob", "carol"]}]}]}));
+        await settle();
+        expect(get("room-reaction-count").textContent).toBe(REACTIONS[0] + " 3");
+        await click("room-react");
+        expect(choices()[0].getAttribute("aria-pressed")).toBe("true");
+        expect(choices()[0].getAttribute("aria-label")).toContain("Remove");
+        await click(choices()[0]);
+        expect(calls).toContainEqual(["react", post.id, REACTIONS[0], false]);
+        expect((get("room-text") as HTMLTextAreaElement).value).toBe("Draft for later");
+    });
+
+    it("opens large reaction lists in small pages without fetching or sending anything", async () => {
+        const by = Array.from({length: 25}, (_, i) => "viewer" + i);
+        const post = {...line(2, "Photo"), reactions: [{emoji: REACTIONS[1], by}, {emoji: REACTIONS[2], by: ["bob"]}]};
+        const { calls } = await show("/rooms/garden", {posts: [post]});
+        const chips = document.querySelectorAll<HTMLButtonElement>('[data-testid="room-reaction-count"]');
+        await click(chips[0]);
+        expect(get("room-reactors").querySelectorAll("[data-account]")).toHaveLength(20);
+        await click(get("room-reactors").querySelector("button")!);
+        expect(get("room-reactors").querySelectorAll("[data-account]")).toHaveLength(25);
+        await click(chips[1]);
+        expect(get("room-reactors").textContent).toBe("@bob");
+        expect(calls).toEqual([["open", "garden"]]);
+    });
+
+    it("disables repeated reactions during delivery and leaves a failed reaction retryable", async () => {
+        let reject!: (error: Error) => void;
+        const { calls } = await show("/rooms/garden", {
+            react: () => new Promise<void>((_, fail) => { reject = fail; }),
+        });
+        await click("room-react");
+        const button = get("room-reaction-picker").querySelector("button")!;
+        await click(button);
+        expect(button.disabled).toBe(true);
+        await click(button);
+        expect(calls.filter(([name]) => name === "react")).toHaveLength(1);
+        await act(async () => reject(Error("Try again later.")));
+        await settle();
+        expect(get("room-post").querySelector('[role="alert"]')?.textContent).toBe("Try again later.");
+        expect(button.disabled).toBe(false);
+    });
+
+    it("keeps counts readable while PoWeR Play preparation gates both reactions and messages", async () => {
+        const post = {...line(3, "Morning"), reactions: [{emoji: REACTIONS[1], by: ["alice"]}]};
+        const { calls, change } = await show("/rooms/garden", {
+            initial: room({work_target: 3, work_since: 9, work_revision: 9}), posts: [post],
+        });
+        await click("room-reaction-count");
+        expect(get("room-reactors").textContent).toBe("@alice");
+        await click("room-react");
+        const choices = get("room-reaction-picker").querySelectorAll("button");
+        await edit("room-text", "Message");
+        expect((get("room-send") as HTMLButtonElement).disabled).toBe(true);
+        expect(choices[0].disabled).toBe(true);
+        expect(choices[1].disabled).toBe(true);
+        await click(choices[1]);
+        expect(calls).toEqual([["open", "garden"]]);
+        await click("room-prepare");
+        expect(calls).toContainEqual(["prepare", true]);
+        expect(choices[1].disabled).toBe(true);
+        await act(async () => change({work: {target: 3, state: "ready", reporting: false}}));
+        await settle();
+        expect(choices[0].disabled).toBe(false);
+        expect(choices[1].disabled).toBe(false);
+        expect((get("room-send") as HTMLButtonElement).disabled).toBe(false);
+        await click(choices[1]);
+        expect(calls).toContainEqual(["react", post.id, REACTIONS[1], false]);
+        await click("room-stop");
+        expect(calls).toContainEqual(["prepare", false]);
+        expect((get("room-send") as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("lets an administrator set a bounded room target separately from reporting", async () => {
+        const { calls, change } = await show("/rooms/garden", {initial: room({admins: ["alice"]})});
+        await click(get("room-details").querySelector("summary")!);
+        await edit("room-target", "10001");
+        expect((get("room-save") as HTMLButtonElement).disabled).toBe(true);
+        await edit("room-target", "5");
+        await click("room-save");
+        expect(calls).toEqual([["open", "garden"], ["workPolicy", "garden", 5]]);
+        expect(get("room-report").getAttribute("aria-checked")).toBe("false");
+        await click("room-report");
+        expect(calls).toContainEqual(["report", true]);
+        expect(get("room-report").getAttribute("aria-checked")).toBe("true");
+        await click("room-report");
+        expect(calls).toContainEqual(["report", false]);
+        await act(async () => change({peers: 0}));
+        await settle();
+        expect((get("room-report") as HTMLButtonElement).disabled).toBe(true);
+    });
+
     it("replies by reference on mobile, keeps failed drafts and cancels without discarding text", async () => {
         const parent = line(1, "How is the garden?");
         const { calls } = await show("/rooms/garden", { mobile: true, posts: [parent] });
@@ -484,10 +708,52 @@ describe("public rooms", () => {
         expect((get("room-text") as HTMLTextAreaElement).value).toBe("");
     });
 
+    it("inserts a mention at the caret, retaining the reply and focusing the draft without sending", async () => {
+        const { calls } = await show("/rooms/garden", { posts: [line(1, "Hi"), { ...line(2, "My post"), author: "alice" }] });
+        expect(document.querySelectorAll('[data-testid="room-mention"]').length).toBe(1);
+        await click("room-reply");
+        await edit("room-text", "Thanks for the seeds!");
+        const draft = get("room-text") as HTMLTextAreaElement;
+        draft.focus();
+        draft.setSelectionRange(6, 6);
+        const menu = document.querySelector<HTMLDetailsElement>(".room-author")!;
+        await click(menu.querySelector("summary")!);
+        expect(get("room-mention").textContent).toContain("Mention @bob");
+        // A hidden test frame cannot always take focus in WebKit.
+        let focused = false;
+        const focus = draft.focus.bind(draft);
+        draft.focus = () => { focused = true; focus(); };
+        await click("room-mention");
+        expect(menu.open).toBe(false);
+        expect(focused).toBe(true);
+        expect(draft.value).toBe("Thanks @bob for the seeds!");
+        expect(draft.selectionStart).toBe(11);
+        expect(draft.selectionEnd).toBe(11);
+        expect(get("room-reply-preview").textContent).toContain("Hi");
+        expect(calls.some(([method]) => method === "post")).toBe(false);
+    });
+
+    it("replaces the selected words and completes a trailing @ without duplicating it", async () => {
+        await show("/rooms/garden", { mobile: true });
+        const draft = get("room-text") as HTMLTextAreaElement;
+        const summary = document.querySelector<HTMLElement>(".room-author summary")!;
+        await edit("room-text", "Hi friend!");
+        draft.setSelectionRange(3, 9);
+        await click(summary);
+        await click("room-mention");
+        expect(draft.value).toBe("Hi @bob!");
+        await edit("room-text", "Hi @");
+        draft.setSelectionRange(4, 4);
+        await click(summary);
+        await click("room-mention");
+        expect(draft.value).toBe("Hi @bob ");
+        expect(draft.selectionStart).toBe(draft.value.length);
+    });
+
     it("mutes the author on this device and can unmute from room settings", async () => {
         const { calls } = await show("/rooms/garden");
         await click(document.querySelector<HTMLElement>(".room-author summary")!);
-        expect(document.body.textContent).toContain("Hide their posts and stop relaying them on this device");
+        expect(document.body.textContent).toContain("Muting hides their posts and stops relaying them on this device");
         await click("mute-author");
         expect(calls).toContainEqual(["mute", "bob", true]);
         expect(mark("room-post")).toBeNull();

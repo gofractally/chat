@@ -1,0 +1,289 @@
+{
+  "app": "chat",
+  "transport": "pssz",
+  "services": {
+    "chat": "server/chat.wasm",
+    "chat+1": "server/chat+1.wasm"
+  },
+  "plugin": "client/client-plugin.wasm",
+  "users": [
+    "alice",
+    "bob",
+    "carol"
+  ],
+  "frame": {
+    "entry": "tests/tangle.ts",
+    "schema": "site/message-schema",
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol"
+      ],
+      "carol": [
+        "bob"
+      ]
+    },
+    "supervisor": true,
+    "artifacts": [
+      "site/room-miner.wasm"
+    ]
+  },
+  "steps": [
+    {
+      "as": "alice",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "presented": true
+    },
+    {
+      "as": "alice",
+      "frame": "create",
+      "expect": {
+        "refused": true,
+        "spent": true,
+        "receipt": 41,
+        "target": 1
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "join",
+      "expect": {
+        "root": "root"
+      }
+    },
+    {
+      "advanceSeconds": 60
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 300
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 0
+      },
+      "expect": {
+        "effort": 256,
+        "revision": 1
+      }
+    },
+    {
+      "advanceSeconds": 30
+    },
+    {
+      "as": "alice",
+      "frame": "sample",
+      "args": {
+        "posts": 600
+      },
+      "expect": {
+        "effort": 274,
+        "revision": 2
+      }
+    },
+    {
+      "advanceSeconds": 239
+    },
+    {
+      "as": "alice",
+      "frame": "expiry",
+      "args": {
+        "age": 599
+      },
+      "expect": {
+        "expired": false,
+        "paid": 256
+      }
+    },
+    {
+      "advanceSeconds": 1
+    },
+    {
+      "as": "bob",
+      "frame": "expiry",
+      "args": {
+        "age": 600
+      },
+      "expect": {
+        "expired": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "close"
+    },
+    {
+      "as": "bob",
+      "frame": "close"
+    },
+    {
+      "as": "carol",
+      "frame": "close"
+    }
+  ],
+  "background": {
+    "enabled": [
+      "alice",
+      "bob",
+      "carol"
+    ],
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol"
+      ],
+      "carol": [
+        "bob"
+      ]
+    }
+  }
+}

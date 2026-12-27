@@ -1,3 +1,4 @@
+import {compare} from "../ui/src/rooms/order";
 import type { ChatPlugin, Events, Methods } from "../ui/src/plugin";
 import { toHex, fromHex } from "../ui/src/plugin";
 import { supervisorPeer } from "../ui/src/supervisor-peer";
@@ -104,8 +105,7 @@ export default async function exercise({ user, plugin, onEvent, dock }: Frame) {
             ordered: view?.posts.every(
                 (p, i, all) =>
                     i === 0 ||
-                    Number(p.at_ms) > Number(all[i - 1]!.at_ms) ||
-                    (Number(p.at_ms) === Number(all[i - 1]!.at_ms) && p.id > all[i - 1]!.id),
+                    compare(p, all[i - 1]!) > 0,
             ),
             bounded: !!view && view.bytes <= 16 * 1024 * 1024,
             blocks: received.get(Kind.block) ?? 0,

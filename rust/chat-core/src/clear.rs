@@ -154,7 +154,18 @@ pub fn verify_welcome(
 /// bytes, a text of 1 to `MAX_ROOM_TEXT`.
 fn line_allowed(line: &RoomLineSigned) -> bool {
     (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&line.room.len())
-        && (!line.text.trim().is_empty() || line.image.is_some())
+        && line.at_ms >= line.observed_ms
+        && line.at_ms <= u64::MAX >> 16
+        && line.parents.len() <= 2
+        && line.parents.windows(2).all(|p| p[0] < p[1])
+        && line.receipt.len() <= 192
+        && match line.reaction {
+            0 => !line.text.trim().is_empty() || line.image.is_some(),
+            1..=6 | 129..=134 => {
+                line.reply_to.is_some() && line.text.is_empty() && line.image.is_none()
+            }
+            _ => false,
+        }
         && line.image.as_ref().is_none_or(|image| {
             image.cid[..4] == [1, 0x55, 0x12, 0x20]
                 && (1..=256 * 1024).contains(&image.size)
@@ -210,16 +221,29 @@ pub fn make_room_post(
     reply_to: Option<Id>,
     image: Option<RoomImage>,
 ) -> Result<RoomLine, ClearError> {
-    let line = RoomLineSigned {
-        room: room.to_string(),
-        id,
-        author,
-        author_version,
-        at_ms,
-        text: text.to_string(),
-        reply_to,
-        image,
-    };
+    sign_room_line(
+        identity,
+        RoomLineSigned {
+            room: room.to_string(),
+            id,
+            author,
+            author_version,
+            at_ms,
+            text: text.to_string(),
+            reply_to,
+            image,
+            observed_ms: at_ms,
+            spent_at: 0,
+            reaction: 0,
+            tick: 0,
+            parents: vec![],
+            receipt: vec![],
+        },
+    )
+}
+
+/// Every field including the causal links, clock and reservation is signed.
+pub fn sign_room_line(identity: &Identity, line: RoomLineSigned) -> Result<RoomLine, ClearError> {
     if !line_allowed(&line) {
         return Err(ClearError::Malformed);
     }

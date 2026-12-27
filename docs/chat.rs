@@ -91,6 +91,27 @@ fn editRoom() {}
 /// @return No return value. Invalid requests abort the action.
 fn setPolicy() {}
 
+/// Enable a room-wide work target or turn it off. A change resets the rolling counts, starts a new reservation generation at effort 256 and invalidates outstanding work. Repeating the existing target preserves the generation.
+/// @action setWork
+/// @param name Exact room name in the registry.
+/// @param target Target posts per second over five minutes, 1 through 10000. Zero disables reservations.
+/// @auth A current room administrator.
+/// @emits RoomChanged when the target changes.
+/// @example {"name":"project-room","target":5}
+/// @return No return value. Invalid targets and two changes in the same chain second abort the action.
+fn setWork() {}
+
+/// Report one complete 30-second count from an administrator's view of room traffic. The chain knows the reporter and interval. It cannot independently count peer messages. The first accepted report wins and skipping an interval restarts sampling.
+/// @action reportWork
+/// @param name Exact room name in the registry.
+/// @param bucket Index of the last closed interval, equal to floor of chain seconds divided by 30, less one.
+/// @param posts Count of distinct posts observed in this interval. Zero means the interval was observed and quiet.
+/// @auth A current room administrator.
+/// @emits RoomChanged only when effort changes.
+/// @example {"name":"project-room","bucket":58000000,"posts":150}
+/// @return No return value. Disabled work, duplicate, partial, stale and future intervals abort the action.
+fn reportWork() {}
+
 /// Replace the full administrator list. The creator stays on it until ownership changes.
 /// @action setAdmins
 /// @param name Exact room name in the registry.
@@ -222,6 +243,29 @@ struct Room;
 /// @field images Whether the clients accept image posts.
 /// @field slow Minimum seconds between one account's signed posts, from 0 through 86400.
 struct Policy;
+
+/// Room-wide work policy. Only observed counts contribute to the five-minute rolling average. Retargeting uses the tenth root of the ratio of observed to expected messages, clipped to 0.5 through 2 before the root, with a 5 percent dead band.
+/// @type Work
+/// @field name Exact room name in the registry.
+/// @field target Aggregate posts per second. Zero means disabled.
+/// @field since Chain second of the last manual target change.
+/// @field revision Room-local quote number. Advances on an effort or target change.
+/// @field start First chain second this revision may issue work.
+/// @field effort Expected attempts per post, 64 through 4096.
+/// @field bucket Index of the most recently sampled 30-second interval.
+/// @field samples At most ten consecutive completed intervals, oldest first.
+struct Work;
+
+/// Historical reservation terms. The oldest slot is reused after 2880 changes. A target change invalidates all prior generations.
+/// @type WorkQuote
+/// @field slot Reusable index for this revision modulo 2880.
+/// @field name Exact room name in the registry.
+/// @field revision Revision that issued these terms.
+/// @field since Chain second of the last manual change when issued.
+/// @field start First chain second this revision may issue work.
+/// @field end First chain second the next revision may issue work.
+/// @field effort Expected attempts per post for this revision.
+struct WorkQuote;
 
 /// One explicit membership in a room.
 /// @type Member

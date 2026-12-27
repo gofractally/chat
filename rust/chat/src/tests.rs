@@ -5180,3 +5180,125 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
     }
     Ok(())
 }
+
+#[psibase::test_case(packages("Chat"))]
+fn work_is_member_scoped_and_retargets_a_complete_five_minutes(chain: psibase::Chain) -> Outcome {
+    use crate::next_effort;
+    assert_eq!(next_effort(256, 315, 1), 256);
+    assert_eq!(next_effort(256, 285, 1), 256);
+    assert_eq!(next_effort(256, 316, 1), 257);
+    assert_eq!(next_effort(256, 284, 1), 255);
+    assert_eq!(next_effort(256, 10 * u64::from(u32::MAX), 1), 274);
+    assert_eq!(next_effort(4096, 600, 1), 4096);
+    assert_eq!(next_effort(64, 0, 1), 64);
+    let [alice, bob, carol, _] = people(&chain)?;
+    pass(&chain, 1_700_000_000);
+    create(&chain, alice, "talk")?;
+    join(&chain, bob, "talk")?;
+    let admin = || Wrapper::push_from(&chain, alice);
+    let member = || Wrapper::push_from(&chain, bob);
+    let state = || {
+        chain
+            .open::<Work, WorkTable>()
+            .get_index_pk()
+            .get(&"talk".to_owned())
+    };
+    let query = |revision: u32, window: u32| {
+        format!(
+            r#"{{ roomWork(name:"talk",revision:{revision},account:"bob",window:{window}) {{
+            revision since target effort start end now owner chain window difficulty seed program native
+        }} }}"#
+        )
+    };
+    let read = |revision, window| {
+        answer(&chain, Some(alice), &query(revision, window))["roomWork"].clone()
+    };
+    let refused = |who, revision| {
+        ask(&chain, Some(who), &query(revision, 0))["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let card = || {
+        answer(
+            &chain,
+            Some(bob),
+            r#"{roomCard(name:"talk"){workSince workTarget workRevision}}"#,
+        )["roomCard"]
+            .clone()
+    };
+    assert_eq!(card()["workTarget"], 0);
+    assert_eq!(refused(alice, 0), "Room work is disabled");
+    assert!(why(member().setWork("talk".into(), 1).get()).contains("admins only"));
+    assert!(why(admin().setWork("talk".into(), 10_001).get()).contains("10000"));
+    admin().setWork("talk".into(), 1).get()?;
+    let initial = read(0, 0);
+    assert_eq!(initial["effort"], 256);
+    assert_eq!(initial["revision"], 1);
+    assert_eq!(initial["target"], 1);
+    assert_eq!(initial["end"], 0);
+    assert_eq!(number(&initial["owner"]), bob.value);
+    assert_eq!(number(&initial["window"]), number(&initial["now"]) / 420);
+    assert_eq!(initial["difficulty"], 18);
+    assert_eq!(initial["native"], false);
+    assert_eq!(initial["program"], serde_json::json!([]));
+    assert_eq!(initial["chain"].as_array().unwrap().len(), 32);
+    assert_eq!(initial["seed"].as_array().unwrap().len(), 32);
+    assert_eq!(initial["seed"], read(1, 1 << 31)["seed"]);
+    assert_eq!(refused(carol, 0), "Room work is for current members");
+    assert_eq!(card()["workSince"], initial["since"]);
+    let report = |i, n| admin().reportWork("talk".into(), i, n).get();
+    let refused_bucket = |i| assert!(why(report(i, 1)).contains("last complete"));
+    let first_bucket = now(&chain) / 30 + 1;
+    refused_bucket(first_bucket);
+    let pass_to_report = |i: u32| pass(&chain, i64::from((i + 1) * 30 + 1 - now(&chain)));
+    pass_to_report(first_bucket);
+    assert!(why(member().reportWork("talk".into(), first_bucket, 1).get()).contains("admins only"));
+    // A single burst followed by quiet has exactly the target five-minute mean.
+    report(first_bucket, 300)?;
+    refused_bucket(first_bucket);
+    for i in 1..10 {
+        pass_to_report(first_bucket + i);
+        report(first_bucket + i, 0)?;
+        assert_eq!(state().unwrap().effort, 256);
+    }
+    assert_eq!(card()["workRevision"], 1);
+    pass_to_report(first_bucket + 10);
+    report(first_bucket + 10, 600)?;
+    let revised = read(0, 0);
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(revised["effort"], 274);
+    assert_eq!(revised["since"], initial["since"]);
+    let old = read(1, number(&initial["window"]) as u32);
+    assert_eq!(old["seed"], initial["seed"]);
+    assert_eq!(old["end"], revised["start"]);
+    assert_eq!(old["effort"], 256);
+    assert_eq!(card()["workRevision"], 2);
+    pass_to_report(first_bucket + 12);
+    refused_bucket(first_bucket + 11);
+    report(first_bucket + 12, 0)?;
+    assert_eq!(state().unwrap().samples, vec![0]);
+    assert_eq!(state().unwrap().effort, 274);
+    for i in 13..22 {
+        pass_to_report(first_bucket + i);
+        report(first_bucket + i, 0)?;
+    }
+    assert_eq!(state().unwrap().effort, 256);
+    pass(&chain, 2);
+    admin().setWork("talk".into(), 2).get()?;
+    assert_eq!(refused(alice, 1), "Unknown or expired work revision");
+    assert_eq!(state().unwrap().samples.len(), 0);
+    pass(&chain, 2);
+    admin().setWork("talk".into(), 0).get()?;
+    assert_eq!(card()["workTarget"], 0);
+    assert_eq!(refused(alice, 0), "Room work is disabled");
+    assert!(why(report(first_bucket + 21, 1)).contains("disabled"));
+    admin().closeRoom("talk".into()).get()?;
+    assert_eq!(state(), None);
+    assert!(chain
+        .open::<WorkQuote, WorkQuoteTable>()
+        .get_index_pk()
+        .get(&("talk".into(), 1))
+        .is_none());
+    Ok(())
+}

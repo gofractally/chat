@@ -19,6 +19,13 @@ use psibase_client_plugin::{
 };
 use psio::graphql::prepared::Answer;
 use psio::{to_key, to_pssz, PsszPack, PsszUnpack, ToPsszSchema};
+mod mentions;
+pub use mentions::{room_badges, room_follow, room_follows, room_seen, room_unread};
+mod tangle;
+use tangle::{frontier, stamp};
+pub use tangle::{room_missing, room_tips};
+pub use work::{room_report_work, room_set_work, room_work, room_work_head};
+
 type Access = access::DataRoomAccess;
 
 fn read<T>(answer: std::result::Result<Answer<T>, &str>) -> Result<T> {
@@ -44,6 +51,7 @@ macro_rules! query {
         read($module::read(&host::query_as(host::PQL, request).await?))?
     }};
 }
+mod work;
 macro_rules! card {
     ($v:expr) => {{
         let c = $v;
@@ -63,6 +71,9 @@ macro_rules! card {
             banned: c.banned,
             images: c.images,
             slow: c.slow,
+            work_target: c.work_target,
+            work_since: c.work_since,
+            work_revision: c.work_revision,
         }
     }};
 }
@@ -198,7 +209,8 @@ pub async fn room_join(name: String) -> Result<()> {
     submit(name.clone(), "joinRoom", to_pssz(&(name,))).await
 }
 pub async fn room_leave(name: String) -> Result<()> {
-    submit(name.clone(), "leaveRoom", to_pssz(&(name,))).await
+    submit(name.clone(), "leaveRoom", to_pssz(&(name.clone(),))).await?;
+    mentions::leave(name).await
 }
 pub async fn room_policy(name: String, images: bool, slow: u32) -> Result<()> {
     submit(name.clone(), "setPolicy", to_pssz(&(name, images, slow))).await
@@ -221,7 +233,7 @@ struct Mutes {
     user: u64,
     accounts: Vec<String>,
 }
-pcp::table!(Mutes as "local/v1/RoomMutes",persistent,u64,|r|r.user);
+pcp::table!(Mutes as "local/v2/RoomMutes",persistent,u64,|r|r.user);
 fn user() -> u64 {
     with(|c| c.me)
 }
@@ -266,7 +278,7 @@ struct Meter {
     revision: u64,
     used: u32,
 }
-pcp::table!(Meter as "local/v1/RoomMeter",persistent,u64,|r|r.user);
+pcp::table!(Meter as "local/v2/RoomMeter",persistent,u64,|r|r.user);
 #[derive(PsszPack, PsszUnpack, ToPsszSchema)]
 struct Log {
     user: u64,
@@ -275,15 +287,19 @@ struct Log {
     id: Id,
     bytes: Vec<u8>,
 }
-pcp::table!(Log as "local/v1/RoomLog",persistent,(u64,String,u64,Id),|r|(r.user,r.room.clone(),r.ms,r.id));
+pcp::table!(Log as "local/v2/RoomLog",persistent,(u64,String,u64,Id),|r|(r.user,r.room.clone(),r.ms,r.id));
 #[derive(PsszPack, PsszUnpack, ToPsszSchema)]
 struct ById {
+    normal: bool,
+    author: u64,
+    generation: Option<u32>,
+    invalid: bool,
     user: u64,
     room: String,
     id: Id,
     ms: u64,
 }
-pcp::table!(ById as "local/v1/RoomId",persistent,(u64,String,Id),|r|(r.user,r.room.clone(),r.id));
+pcp::table!(ById as "local/v2/RoomId",persistent,(u64,String,Id),|r|(r.user,r.room.clone(),r.id));
 #[derive(PsszPack, PsszUnpack, ToPsszSchema)]
 struct Time {
     user: u64,
@@ -292,9 +308,11 @@ struct Time {
     ms: u64,
     id: Id,
 }
-pcp::table!(Time as "local/v1/RoomTime",persistent,(u64,String,u64,u64,Id),|r|(r.user,r.room.clone(),r.author,r.ms,r.id));
+pcp::table!(Time as "local/v2/RoomTime",persistent,(u64,String,u64,u64,Id),|r|(r.user,r.room.clone(),r.author,r.ms,r.id));
 #[derive(PsszPack, PsszUnpack, ToPsszSchema)]
 struct Age {
+    observed: u64,
+    spend: Option<(u32, Id)>,
     user: u64,
     room: String,
     author: u64,
@@ -303,7 +321,7 @@ struct Age {
     cid: Vec<u8>,
     cost: u32,
 }
-pcp::table!(Age as "local/v1/RoomAge",persistent,(u64,u64,Id,String),|r|(r.user,r.ms,r.id,r.room.clone()));
+pcp::table!(Age as "local/v2/RoomAge",persistent,(u64,u64,Id,String),|r|(r.user,r.ms,r.id,r.room.clone()));
 #[derive(PsszPack, PsszUnpack, ToPsszSchema)]
 struct Block {
     user: u64,
@@ -311,7 +329,7 @@ struct Block {
     refs: u32,
     bytes: Vec<u8>,
 }
-pcp::table!(Block as "local/v1/RoomBlock",persistent,(u64,Vec<u8>),|r|(r.user,r.cid.clone()));
+pcp::table!(Block as "local/v2/RoomBlock",persistent,(u64,Vec<u8>),|r|(r.user,r.cid.clone()));
 
 pub async fn room_usage() -> Result<u32> {
     Ok(Table::<Meter>::new()
@@ -342,7 +360,7 @@ fn check(post: &RoomLine, access: &Access, now: u64) -> Result<Id> {
     if !access.images && l.image.is_some() {
         return Err(Error::new("Images are disabled in this room"));
     }
-    if l.at_ms < u64::from(access.created) * 1000 || l.at_ms > now.saturating_add(120000) {
+    if l.observed_ms < u64::from(access.created) * 1000 || l.at_ms > now.saturating_add(120000) {
         return Err(Error::new("Invalid room post time"));
     }
     let key = PinnedKey {
@@ -357,13 +375,21 @@ fn check(post: &RoomLine, access: &Access, now: u64) -> Result<Id> {
     };
     clear::verified_room_id(post, &key).map_err(|_| malformed())
 }
-fn display(id: Id, post: RoomLine, bytes: Vec<u8>) -> RoomPost {
+fn display(id: Id, post: RoomLine, bytes: Vec<u8>, pending: bool) -> RoomPost {
     let l = post.line;
     RoomPost {
+        mentioned: mentions::mentioned(&l),
         room: l.room,
         id: hex(&id),
         author: name(l.author),
         at_ms: l.at_ms,
+        tick: l.tick,
+        observed_ms: l.observed_ms,
+        spent_at: l.spent_at,
+        reaction: l.reaction,
+        parents: l.parents.iter().map(|p| hex(p)).collect(),
+        pending,
+        receipt: l.receipt,
         text: l.text,
         reply_to: l.reply_to.map(|id| hex(&id)),
         image: l.image.map(|r| RoomImage {
@@ -381,7 +407,7 @@ fn id(bytes: Vec<u8>) -> Result<Id> {
 // header at the maximum room name length. The retention test measures both
 // keys and values, including the separate per-account meter.
 fn charge(bytes: usize, image: u32) -> u32 {
-    bytes as u32 + image + 640
+    bytes as u32 + image + 1280
 }
 // Test the entire exclusion interval, not just the latest entry. An older
 // backfill is subject to the same rule as the next live post.
@@ -394,7 +420,7 @@ async fn rate(user: u64, l: &wire::RoomLineSigned, slow: u32) -> Result<()> {
         user,
         l.room.clone(),
         l.author,
-        l.at_ms.saturating_sub(gap),
+        l.observed_ms.saturating_sub(gap),
         [u8::MAX; 16],
     );
     let page = Table::<Time>::new()
@@ -402,7 +428,10 @@ async fn rate(user: u64, l: &wire::RoomLineSigned, slow: u32) -> Result<()> {
         .await?;
     if page.edges.iter().any(|e| {
         let t = &e.node;
-        t.user == user && t.room == l.room && t.author == l.author && t.ms.abs_diff(l.at_ms) < gap
+        t.user == user
+            && t.room == l.room
+            && t.author == l.author
+            && t.ms.abs_diff(l.observed_ms) < gap
     }) {
         return Err(Error::new(format!(
             "Slow mode: allow {slow} seconds between posts"
@@ -430,16 +459,24 @@ async fn evict(meter: &Meter, need: u32) -> Result<()> {
     let mut freed = 0;
     let mut batch = Batch::new();
     let mut refs = std::collections::BTreeMap::<Vec<u8>, u32>::new();
+    let mut rooms = std::collections::BTreeMap::new();
     for row in rows.edges {
         let age = row.node;
         if age.user != user {
             break;
         }
+        batch = work::evict(batch, &age).await?;
         let name = age.room;
+        if !rooms.contains_key(&name) {
+            rooms.insert(name.clone(), frontier(&name).await?);
+        }
+        if let Some(f) = rooms.get_mut(&name) {
+            f.forget(age.id)
+        }
         batch = batch
             .erase::<Log>(&(user, name.clone(), age.ms, age.id))
             .erase::<ById>(&(user, name.clone(), age.id))
-            .erase::<Time>(&(user, name.clone(), age.author, age.ms, age.id))
+            .erase::<Time>(&(user, name.clone(), age.author, age.observed, age.id))
             .erase::<Age>(&(user, age.ms, age.id, name));
         if !age.cid.is_empty() {
             *refs.entry(age.cid).or_default() += 1;
@@ -458,6 +495,9 @@ async fn evict(meter: &Meter, need: u32) -> Result<()> {
             return Err(Error::new("Room cache index missing"));
         }
         return Ok(());
+    }
+    for f in rooms.values() {
+        batch = batch.put(f)
     }
     for (cid, n) in refs {
         let key = (user, cid);
@@ -479,7 +519,17 @@ async fn evict(meter: &Meter, need: u32) -> Result<()> {
     batch.put_if(&next, Some(meter)).commit().await?;
     Ok(())
 }
-async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result<RoomPost> {
+/// None requests a fresh local signature after a concurrent clock advance.
+/// No state or work reservation has been committed in that case.
+async fn admit(
+    room: String,
+    from: String,
+    bytes: Vec<u8>,
+    save: bool,
+    local: bool,
+    live: bool,
+    quote: Option<chat_client_api::RoomWork>,
+) -> Result<Option<RoomPost>> {
     let user = user();
     let post = unpack(&room, &bytes)?;
     let l = &post.line;
@@ -499,25 +549,41 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
         return Err(Error::new("Relay must belong to the room"));
     }
     let id = check(&post, &keys[0], pcp::now_ms())?;
+    let spend = work::validate(l, id, &keys[0], quote).await?;
     let cost = charge(bytes.len(), l.image.as_ref().map_or(0, |i| i.size));
     loop {
         let old = Table::<Meter>::new().get(&user).await?;
+        let mut f = frontier(&room).await?;
         if let Some(prev) = log(user, &room, id).await? {
             if prev.bytes != bytes {
                 return Err(Error::new("Conflicting room post id"));
             }
-            break;
+            return Ok(Some(display(id, post, bytes, f.pending(id))));
+        }
+        if local && stamp(l) <= f.clock {
+            return Ok(None);
         }
         rate(user, l, keys[0].slow).await?;
+        let (mut batch, loser) = match &spend {
+            Some(s) => s.record(local, Batch::new()).await?,
+            None => (Batch::new(), None),
+        };
+        let mut invalid = f.insert(l, id, spend.as_ref()).await?;
+        if let Some((loser, ms)) = loser {
+            f.forget(loser);
+            if !invalid.contains(&(loser, ms)) {
+                invalid.push((loser, ms));
+            }
+        }
         if !save {
-            break;
+            return Ok(Some(display(id, post, bytes, f.pending(id))));
         }
         let used = old.as_ref().map_or(0, |r| r.used);
         if used + cost > BUDGET {
             evict(old.as_ref().ok_or_else(malformed)?, used + cost - BUDGET).await?;
             continue;
         }
-        let ms = l.at_ms;
+        let ms = stamp(l);
         let author = l.author;
         let cid = l.image.as_ref().map_or_else(Vec::new, |i| i.cid.to_vec());
         let next = Meter {
@@ -525,7 +591,22 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
             used: used + cost,
             revision: old.as_ref().map_or(1, |r| r.revision + 1),
         };
-        let mut batch = Batch::new()
+        for &(bad, stamp) in &invalid {
+            // Keep the original Age entry for eviction and replay rejection.
+            // Clear the signed bytes so no path serves the invalid child.
+            if let Some(mut index) = Table::<ById>::new().get(&(user, room.clone(), bad)).await? {
+                index.invalid = true;
+                batch = batch.put(&index).put(&Log {
+                    user,
+                    room: room.clone(),
+                    ms: stamp,
+                    id: bad,
+                    bytes: vec![],
+                });
+            }
+        }
+        batch = batch
+            .put(&f)
             .put_if(&next, old.as_ref())
             .put(&Log {
                 user,
@@ -535,12 +616,18 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
                 bytes: bytes.clone(),
             })
             .put(&ById {
+                normal: l.reaction == 0,
+                author,
+                generation: spend.as_ref().map(|s| s.since),
+                invalid: false,
                 user,
                 room: room.clone(),
                 ms,
                 id,
             })
             .put(&Age {
+                observed: l.observed_ms,
+                spend: spend.as_ref().map(|s| (s.since, s.previous)),
                 user,
                 room: room.clone(),
                 author,
@@ -553,7 +640,7 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
                 user,
                 room: room.clone(),
                 author,
-                ms,
+                ms: l.observed_ms,
                 id,
             });
         if !cid.is_empty() {
@@ -569,11 +656,17 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
             block.refs += 1;
             batch = batch.put(&block);
         }
+        let (batch, notify) = mentions::record(batch, l, id, live, &invalid).await?;
         if batch.commit().await? {
-            break;
+            if notify {
+                emit().room_mention(room.clone(), hex(&id), name(l.author))
+            }
+            for (bad, _) in invalid {
+                emit().room_rejected(room.clone(), hex(&bad))
+            }
+            return Ok(Some(display(id, post, bytes, f.pending(id))));
         }
     }
-    Ok(display(id, post, bytes))
 }
 pub async fn room_post(
     room: String,
@@ -581,13 +674,47 @@ pub async fn room_post(
     reply_to: Option<String>,
     image: Option<RoomImage>,
 ) -> Result<RoomPost> {
+    room_post_reserved(room, text, reply_to, image, vec![]).await
+}
+pub async fn room_post_reserved(
+    room: String,
+    text: Vec<u8>,
+    reply_to: Option<String>,
+    image: Option<RoomImage>,
+    receipt: Vec<u8>,
+) -> Result<RoomPost> {
+    publish_post(room, text, reply_to, image, receipt, 0).await
+}
+pub async fn room_react(
+    room: String,
+    reply_to: String,
+    reaction: u8,
+    receipt: Vec<u8>,
+) -> Result<RoomPost> {
+    if !matches!(reaction,1..=6|129..=134) {
+        return Err(Error::new("Invalid room reaction"));
+    }
+    publish_post(room, vec![], Some(reply_to), None, receipt, reaction).await
+}
+async fn publish_post(
+    room: String,
+    text: Vec<u8>,
+    reply_to: Option<String>,
+    image: Option<RoomImage>,
+    receipt: Vec<u8>,
+    reaction: u8,
+) -> Result<RoomPost> {
     // Only the sender must already have the parent. The receiving peer
     // may still be on a newer page of history when this reply arrives.
     let reply_to = match reply_to {
         None => None,
         Some(parent) => {
             let id = id_of(&parent)?;
-            if parent != hex(&id) || room_get(room.clone(), id.to_vec()).await?.is_none() {
+            if parent != hex(&id)
+                || room_get(room.clone(), id.to_vec())
+                    .await?
+                    .is_none_or(|p| reaction != 0 && p.reaction != 0)
+            {
                 return Err(Error::new(
                     "Choose an available post in this room to reply to",
                 ));
@@ -609,34 +736,81 @@ pub async fn room_post(
             mime: i.mime,
         }),
     };
-    let post = clear::make_room_post(
-        &seed,
-        &room,
-        rand::bytes()?,
-        user,
-        version,
-        pcp::now_ms(),
-        text,
-        reply_to,
-        image,
-    )
-    .map_err(|_| malformed())?;
-    let bytes = schema::pack(&ChatWire::RoomLine(post)).map_err(|_| malformed())?;
-    admit(room, name(user), bytes, true).await
+    // A peer can commit between reading tips and storing our signed post.
+    // Refresh the tips, clock, and chain quote on that race only. Never
+    // retry policy refusals or sign a second spend after a successful CAS.
+    for _ in 0..4 {
+        let quote = if receipt.is_empty() {
+            None
+        } else {
+            Some(work::quote(&room, user, &receipt).await?)
+        };
+        let spent_at = quote.as_ref().map_or(0, |q| q.now);
+        let f = frontier(&room).await?;
+        let mut parents: Vec<_> = f
+            .eligible()
+            .await?
+            .into_iter()
+            .filter(|id| !f.pending(*id))
+            .take(2)
+            .collect();
+        parents.sort_unstable();
+        let observed_ms = pcp::now_ms();
+        let ms = f.send_clock(observed_ms)?;
+        let post = clear::sign_room_line(
+            &seed,
+            wire::RoomLineSigned {
+                room: room.clone(),
+                id: rand::bytes()?,
+                author: user,
+                author_version: version,
+                at_ms: ms >> 16,
+                tick: ms as u16,
+                observed_ms,
+                spent_at,
+                parents,
+                receipt: receipt.clone(),
+                text: text.into(),
+                reply_to,
+                reaction,
+                image: image.clone(),
+            },
+        )
+        .map_err(|_| malformed())?;
+        let bytes = schema::pack(&ChatWire::RoomLine(post)).map_err(|_| malformed())?;
+        if let Some(saved) =
+            admit(room.clone(), name(user), bytes, true, true, false, quote).await?
+        {
+            return Ok(saved);
+        }
+    }
+    Err(Error::new("Room advanced while signing, retry"))
 }
 pub async fn room_verify(room: String, from: String, bytes: Vec<u8>) -> Result<RoomPost> {
-    admit(room, from, bytes, false).await
+    admit(room, from, bytes, false, false, false, None)
+        .await?
+        .ok_or_else(malformed)
+}
+pub async fn room_remember_live(room: String, from: String, bytes: Vec<u8>) -> Result<RoomPost> {
+    admit(room, from, bytes, true, false, true, None)
+        .await?
+        .ok_or_else(malformed)
 }
 pub async fn room_remember(room: String, from: String, bytes: Vec<u8>) -> Result<RoomPost> {
-    admit(room, from, bytes, true).await
+    admit(room, from, bytes, true, false, false, None)
+        .await?
+        .ok_or_else(malformed)
 }
 async fn visible(room: &str, rows: Vec<Log>) -> Result<Vec<RoomPost>> {
     let muted = muted().await?;
     let mut items = Vec::new();
     let mut authors = Vec::new();
     for row in rows {
+        if row.bytes.is_empty() {
+            continue;
+        }
         let post = unpack(room, &row.bytes)?;
-        if row.ms != post.line.at_ms {
+        if row.ms != stamp(&post.line) {
             return Err(malformed());
         }
         let author = name(post.line.author);
@@ -655,12 +829,13 @@ async fn visible(room: &str, rows: Vec<Log>) -> Result<Vec<RoomPost>> {
         return Ok(vec![]);
     }
     let keys = access(room, authors).await?;
+    let f = frontier(room).await?;
     let now = pcp::now_ms();
     Ok(items
         .into_iter()
         .filter_map(|(id, post, bytes, index)| {
             let verified = check(&post, &keys[index], now).ok()?;
-            (verified == id).then(|| display(id, post, bytes))
+            (verified == id).then(|| display(id, post, bytes, f.pending(id)))
         })
         .collect())
 }
@@ -673,6 +848,7 @@ pub async fn room_get(room: String, bytes: Vec<u8>) -> Result<Option<RoomPost>> 
 pub async fn room_range(
     room: String,
     before_ms: u64,
+    before_tick: u16,
     before_id: Vec<u8>,
     limit: u32,
 ) -> Result<Vec<RoomPost>> {
@@ -680,7 +856,13 @@ pub async fn room_range(
     let mut before = (
         user,
         room.clone(),
-        if before_ms == 0 { u64::MAX } else { before_ms },
+        if before_ms == 0 {
+            u64::MAX
+        } else if before_ms > u64::MAX >> 16 {
+            return Err(malformed());
+        } else {
+            (before_ms << 16) | u64::from(before_tick)
+        },
         if before_id.is_empty() {
             [0; 16]
         } else {

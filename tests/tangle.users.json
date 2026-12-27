@@ -1,0 +1,310 @@
+{
+  "app": "chat",
+  "transport": "pssz",
+  "services": {
+    "chat": "server/chat.wasm",
+    "chat+1": "server/chat+1.wasm"
+  },
+  "plugin": "client/client-plugin.wasm",
+  "users": [
+    "alice",
+    "bob",
+    "carol"
+  ],
+  "frame": {
+    "entry": "tests/tangle.ts",
+    "schema": "site/message-schema",
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol"
+      ],
+      "carol": [
+        "bob"
+      ]
+    },
+    "supervisor": true,
+    "artifacts": [
+      "site/room-miner.wasm"
+    ]
+  },
+  "steps": [
+    {
+      "as": "alice",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "presented": true
+    },
+    {
+      "as": "alice",
+      "frame": "create",
+      "expect": {
+        "refused": true,
+        "spent": true,
+        "receipt": 41,
+        "target": 1
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "join",
+      "expect": {
+        "root": "root"
+      }
+    },
+    {
+      "as": "bob",
+      "online": false
+    },
+    {
+      "as": "alice",
+      "frame": "burst",
+      "expect": {
+        "isolated": true,
+        "linked": true,
+        "burst": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "burst",
+      "expect": {
+        "isolated": true,
+        "linked": true,
+        "burst": true
+      }
+    },
+    {
+      "as": "bob",
+      "online": true
+    },
+    {
+      "as": "bob",
+      "frame": "reconnect"
+    },
+    {
+      "as": "alice",
+      "frame": "recovered",
+      "expect": {
+        "twoTips": true,
+        "complete": true,
+        "batches": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "recovered",
+      "expect": {
+        "twoTips": true,
+        "complete": true,
+        "batches": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "merge",
+      "expect": {
+        "parents": true,
+        "reply": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "compare",
+      "expect": {
+        "unique": true,
+        "causal": true,
+        "single": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "compare",
+      "expect": {
+        "unique": true,
+        "causal": true,
+        "single": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "agree",
+      "expect": {
+        "same": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "agree",
+      "expect": {
+        "same": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "removeReaction"
+    },
+    {
+      "as": "alice",
+      "frame": "reaction",
+      "expect": {
+        "accounts": "alice",
+        "posts": 14
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "reaction",
+      "expect": {
+        "accounts": "alice",
+        "posts": 14
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "follow",
+      "expect": {
+        "following": true
+      }
+    },
+    {
+      "as": "bob",
+      "shown": false
+    },
+    {
+      "as": "bob",
+      "frame": "hideRoom"
+    },
+    {
+      "as": "alice",
+      "frame": "mention"
+    },
+    {
+      "as": "bob",
+      "frame": "badge",
+      "expect": {
+        "unread": 1,
+        "following": true
+      }
+    },
+    {
+      "as": "bob",
+      "background": {
+        "mentions": 1,
+        "retained": 1
+      }
+    },
+    {
+      "as": "alice",
+      "background": {
+        "mentions": 0
+      }
+    },
+    {
+      "as": "carol",
+      "background": {
+        "mentions": 0,
+        "retained": 0
+      }
+    },
+    {
+      "frame": "restoreHidden",
+      "as": "bob",
+      "expect": {
+        "followed": true,
+        "unread": 1
+      }
+    },
+    {
+      "as": "bob",
+      "shown": true
+    },
+    {
+      "as": "bob",
+      "frame": "readMention",
+      "expect": {
+        "unread": 0,
+        "highlighted": 1
+      }
+    },
+    {
+      "as": "bob",
+      "backgroundAllowed": false
+    },
+    {
+      "as": "bob",
+      "frame": "revoked",
+      "expect": {
+        "denied": true,
+        "following": false
+      }
+    },
+    {
+      "as": "bob",
+      "background": {
+        "mentions": 1,
+        "retained": 0
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "outsider",
+      "expect": {
+        "incoming": 0,
+        "denied": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "close"
+    },
+    {
+      "as": "bob",
+      "frame": "close"
+    },
+    {
+      "as": "carol",
+      "frame": "close"
+    }
+  ],
+  "background": {
+    "enabled": [
+      "alice",
+      "bob",
+      "carol"
+    ],
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol"
+      ],
+      "carol": [
+        "bob"
+      ]
+    }
+  }
+}

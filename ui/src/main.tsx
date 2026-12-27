@@ -29,9 +29,9 @@ const start = () => {
     void account.ready;
 
     // This page's own app's client plugin: nothing here names a service.
-    const plugin = clientPlugin<Methods, Events>();
+    const plugin = clientPlugin<Methods, Events>({ transport: "pssz" });
 
-    const rtc = supervisedRtc(plugin, supervisorPeer(), { ice: () => dock.peer.iceServers() });
+    const rtc = supervisedRtc(plugin, supervisorPeer(undefined, dock), { ice: () => dock.peer.iceServers() });
 
     const router = createBrowserRouter(routes);
     // The dock names a place in this app (its Back, a link from another app): the page goes there itself.
