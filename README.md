@@ -65,11 +65,11 @@ With a real account, sign in directly to the same chain on both devices, keep Va
 
 ## Check types and API documentation
 
-Use PsiDE's TypeScript check on the working files or run the command below with Node and the matching PsiDE SDK directory. The check uses the editor's strict compiler and pinned React and Common API declarations. It checks the application and browser tests together without installing packages. The [router](ui/vendor/router.d.mts) and [icon](ui/vendor/icons.d.mts) declarations describe the exports used by this app.
+Use PsiDE's TypeScript check on the working files or run the command below with Node 22.18+ or 24+ and the matching PsiDE SDK directory. The check uses the editor's strict compiler and pinned React and Common API declarations. It checks the application and browser tests together without installing packages. The [router](ui/vendor/router.d.mts) and [icon](ui/vendor/icons.d.mts) declarations describe the exports used by this app.
 
 ```sh
-node tools/check.mjs /path/to/PsiDE
-node tools/check.mjs /path/to/PsiDE /path/to/build-output
+node tools/check.mts /path/to/PsiDE
+node tools/check.mts /path/to/PsiDE /path/to/build-output
 ```
 
 For the second command, supply the build directory holding `schema/chat.json` and `schema/chat-rpc.json`. The script generates annotations in memory, checks each action, argument and named type and verifies the documentation hash against the exact schema bytes. The [API guide](docs/API.md) covers service actions, private reads, client plugin calls and current limitations.
@@ -82,7 +82,7 @@ For the second command, supply the build directory holding `schema/chat.json` an
 | [psibase.json](psibase.json) | Chat's runtime dependencies and what it uses them for |
 | [dependencies.lock](dependencies.lock), [deps](deps) | Required interface methods and pinned schema snapshots |
 | [rust](rust) | Contract, query, message formats, core library, plugin, API source and CLI |
-| [ui/src](ui/src), [site](site) | Home page, styles, settings bootstrap, CSP and published message schema |
+| [ui/src](ui/src), [settings bootstrap](ui/prepaint.ts), [site](site) | Home page, styles, settings bootstrap, CSP and published message schema |
 | [tests](tests), [core checks](rust/chat-core/src/checks) | Browser runner, UI fixtures and Rust cases |
 | [native](native/README.md) | Additional Cargo, chain and end-to-end coverage |
 

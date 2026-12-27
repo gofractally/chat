@@ -1,8 +1,8 @@
-// solo.mjs: A GROUP OF ONE, NOTES TO SELF, AND WRITING TO AN ACCOUNT THAT IS NOT IN CHAT YET, as brand-new accounts,
+// solo.mts: A GROUP OF ONE, NOTES TO SELF, AND WRITING TO AN ACCOUNT THAT IS NOT IN CHAT YET, as brand-new accounts,
 // in a headless Chromium through the Home dock, against the scratch chain
 // (made outside this repository; CHAT_LIB names its e2e library).
 //
-//   node native/e2e/solo.mjs
+//   node native/e2e/solo.mts
 //
 // WHAT IT PROVES (the owner, 2026-12-12: "I can't create a group with just me and add people later? It doesn't
 // recognize my account, nor other accounts like genesis.")
@@ -19,43 +19,50 @@
 //
 // Three NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
 // Pictures: SHOTS, or the system's temporary folder under chat-e2e/solo.
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import process from "node:process";
+import type { Browser, Locator } from "playwright-core";
+import type { ChatLibrary, Poll, Device } from "./fixtures";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 
 // The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
 const libPath = process.env.CHAT_LIB;
 if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
-const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } = await import(libPath);
+const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf }: ChatLibrary = await import(libPath);
 
 const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "solo");
 fs.mkdirSync(SHOTS, { recursive: true });
 
 let failed = 0;
-const say = (ok, what, detail = "") => {
+const say = (ok: unknown, what: string, detail = "") => {
     if (!ok) failed++;
     console.log(`${ok ? "PASS" : "FAIL"} ${what}${detail ? `  [${detail}]` : ""}`);
     return ok;
 };
-const note = (text) => console.log(`     ${text}`);
-const flat = (text) => text.replace(/\s+/g, " ").trim();
-const hold = (ok, text) => {
+const note = (text: string) => console.log(`     ${text}`);
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+function hold(ok: unknown, text: string): asserts ok {
     if (!ok) throw new Error(text);
+}
+const devices: Device[] = [];
+const shot = (d: Device, name: string) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
+const F = (d: Device) => {
+    const frame = appFrame(d, "chat");
+    if (!frame) throw Error("No Chat frame on " + d.label);
+    return frame;
 };
-const devices = [];
-const shot = (d, name) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
-const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
-const step = async (what, fn) => {
+const sheetOf = (d: Device) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
+const step = async (what: string, fn: () => Promise<unknown>) => {
     const t0 = Date.now();
     try {
         const detail = await fn();
         return say(true, what, `${detail ? `${detail}; ` : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
     } catch (e) {
-        say(false, what, String(e.message ?? e).split("\n")[0].slice(0, 600));
+        say(false, what, String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 600));
         for (const d of devices) {
             await shot(d, `fail-${failed}-${d.label}`);
-            const frame = F(d);
+            const frame = appFrame(d, "chat");
             const sheet = sheetOf(d);
             note(`${d.label} shows: ${frame ? flat(await frame.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 400) : "(no Chat frame)"}${sheet ? ` | sheet ${sheet.url()}: ${flat(await sheet.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 300)}` : ""}`);
         }
@@ -66,9 +73,9 @@ const step = async (what, fn) => {
 /**
  * For as long as the device is open, the questions other apps put over Chat on a first run (Files: may Chat keep
  * files; Profiles: may Chat show names) are answered as a person who agrees answers them: the sheet's own
- * "Allow ..." button. (Which questions a first run raises, and that each has a button, is first-run.mjs's proof.)
+ * "Allow ..." button. (Which questions a first run raises, and that each has a button, is first-run.mts's proof.)
  */
-const watch = (d) => {
+const watch = (d: Device) => {
     d.watching = (async () => {
         while (!d.closed) {
             await sleep(200);
@@ -83,27 +90,26 @@ const watch = (d) => {
         }
     })();
 };
-const device = async (browser, label) => {
-    const d = await newDevice(browser, { width: 393, height: 852, label });
+const device = async (browser: Browser, label: string) => {
+    const d: Device = Object.assign(await newDevice(browser, { width: 393, height: 852, label }), {closed: false, answers: {}, asked: []});
     devices.push(d);
-    d.closed = false;
     watch(d);
     return d;
 };
 
-const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
+const wait = <T,>(what: string, fn: Poll<T>, ms = 30000) => until(what, fn, ms, 200);
 /** Chat in the dock, at its list: through whatever the first open asks. */
-const openChat = async (d, at = "/") => {
+const openChat = async (d: Device, at = "/") => {
     await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
+    await until(`${d.account}'s Chat to show its list`, async () => ((await appFrame(d, "chat")?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
     return F(d);
 };
-const at = (d, id) => F(d).locator(`[data-testid="${id}"]`);
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
-const msg = (d, text) => F(d).locator('[data-testid="message"]', { hasText: text });
-const stateOf = (d, text) => msg(d, text).first().getAttribute("data-state");
+const at = (d: Device, id: string) => F(d).locator(`[data-testid="${id}"]`);
+const person = (d: Device, account: string) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const msg = (d: Device, text: string) => F(d).locator('[data-testid="message"]', { hasText: text });
+const stateOf = async (d: Device, text: string) => (await msg(d, text).first().getAttribute("data-state")) ?? "";
 /** Writes `text` and presses Send; waits until its bubble says one of `states`. Its state. */
-const write = async (d, text, states = ["sent", "delivered", "read"]) => {
+const write = async (d: Device, text: string, states = ["sent", "delivered", "read"]) => {
     const box = at(d, "composer-text");
     await wait("the composer", () => box.isVisible());
     await box.click();
@@ -114,25 +120,25 @@ const write = async (d, text, states = ["sent", "delivered", "read"]) => {
     return stateOf(d, text);
 };
 /** A press target is at least 44 px high at a phone's width. */
-const tall = async (locator, what) => {
+const tall = async (locator: Locator, what: string) => {
     const box = await locator.boundingBox();
     hold(box && box.height >= 44, `${what} is ${box?.height} px high`);
     return Math.round(box.height);
 };
-const typeName = async (d, name) => {
+const typeName = async (d: Device, name: string) => {
     await at(d, "people-filter").fill("");
     await at(d, "people-filter").pressSequentially(name, { delay: 25 });
 };
-const newMessage = async (d) => {
+const newMessage = async (d: Device) => {
     if (await at(d, "back").count()) await at(d, "back").click();
     await at(d, "nav-new").click();
     await wait("the picker", () => at(d, "people-filter").isVisible());
 };
-const rowOf = (d, title) => F(d).locator('[data-testid="conv-row"]', { hasText: title });
+const rowOf = (d: Device, title: string) => F(d).locator('[data-testid="conv-row"]', { hasText: title });
 
 // ------------------------------------------------------------------ the walk
 
-const CASE_2 = (name) => `@${name} has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.`;
+const CASE_2 = (name: string) => `@${name} has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.`;
 const [solo, second, third] = [process.argv[2] ?? testName("sosolo"), process.argv[3] ?? testName("sosecd"), process.argv[4] ?? testName("sothrd")];
 const group = `Lists ${Math.random().toString(36).slice(2, 6)}`;
 console.log(`accounts: ${solo} (alone at first), ${second} (added later), ${third} (never opened Chat until the end)   chain: ${originOf("home")}   pictures: ${SHOTS}`);
@@ -142,7 +148,7 @@ const B = await device(browser, "second");
 const T = await device(browser, "third");
 
 try {
-    for (const [d, name] of [[S, solo], [B, second], [T, third]]) if (!(await step(`${name} signs up (a new account, a browser context of its own)`, async () => void (await signUp(d, name))))) throw new Error("stopped");
+    for (const [d, name] of [[S, solo], [B, second], [T, third]] as const) if (!(await step(`${name} signs up (a new account, a browser context of its own)`, async () => void (await signUp(d, name))))) throw new Error("stopped");
     for (const d of [S, B]) {
         if (!(await step(`${d.account} opens Chat for the first time and reaches the empty list`, async () => {
             const f = await openChat(d);
@@ -319,7 +325,7 @@ try {
         return `at ${solo} the line now says ${await stateOf(S, "hello before you came")}`;
     });
 } catch (e) {
-    say(false, "the walk", String(e.message ?? e).split("\n")[0]);
+    say(false, "the walk", String(e instanceof Error ? e.message : e).split("\n")[0]);
 } finally {
     for (const d of devices) {
         d.closed = true;

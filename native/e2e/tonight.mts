@@ -1,4 +1,4 @@
-// tonight.mjs: TWO NEW PEOPLE EXCHANGE A MESSAGE IN CHAT, on a chain started as an operator starts one (Production:
+// tonight.mts: TWO NEW PEOPLE EXCHANGE A MESSAGE IN CHAT, on a chain started as an operator starts one (Production:
 // no test flag, no development secret), in Chromium or in Playwright's WebKit, at 1280x800 and at 390x844.
 //
 // Each person is a browser context of their own with a software passkey (Vault e2e/soft-passkey.mjs: it stands in
@@ -29,20 +29,24 @@
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node]
-//       node native/e2e/tonight.mjs <https-port>
+//       node native/e2e/tonight.mts <https-port>
 //
 // WHAT HAS BEEN RUN: in Chromium and in Playwright's WebKit (there on an lvh.me-shaped name, with WALK_PROXY), at
 // both sizes, on a production-mode chain made for the run (11 steps at each size). NOT RUN: in Safari itself. It
 // was written from the pages' sources and from the walks it is modelled on (Supervisor ui/e2e/two-accounts.mjs,
 // Home ui/e2e/safari-walk.mjs): where a page of Home or of the App Store is not what those sources say, the step
 // that meets it fails with what the page shows.
-import { fixture } from "./platform.mjs";
+import process from "node:process";
+import * as os from "node:os";
+import type { Browser, BrowserContext, Page, Locator } from "playwright-core";
+import type { Passkeys } from "./fixtures";
+import { fixture } from "./platform.mts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { createRequire } from "node:module";
-import tls from "node:tls";
+import * as tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 const { firstContact } = await fixture("Supervisor/ui/e2e/first-contact.mjs");
@@ -50,7 +54,7 @@ const { softPasskeys } = await fixture("Vault/e2e/soft-passkey.mjs");
 
 const port = process.argv[2];
 if (!port || !process.env.PSIBASE_HOST) {
-    console.log("usage: PSIBASE_HOST=<host> PSIBASE_CA=<dir> [WALK_BROWSER=webkit] [VIEW=WxH] node tonight.mjs <https-port>");
+    console.log("usage: PSIBASE_HOST=<host> PSIBASE_CA=<dir> [WALK_BROWSER=webkit] [VIEW=WxH] node tonight.mts <https-port>");
     process.exit(2);
 }
 // (No size named: each size is walked by a run of its own, one after the other.)
@@ -59,37 +63,43 @@ if (!process.env.VIEW) {
     for (const VIEW of ["1280x800", "390x844"]) bad += spawnSync(process.execPath, [fileURLToPath(import.meta.url), port], { stdio: "inherit", env: { ...process.env, VIEW } }).status === 0 ? 0 : 1;
     process.exit(bad ? 1 : 0);
 }
-const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+const pw: typeof import("playwright-core") = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
 const [W, H] = process.env.VIEW.split("x").map(Number);
 const VIEW = `${W}x${H}`;
 const host = process.env.PSIBASE_HOST;
 const ca = process.env.PSIBASE_CA;
+if (!ca) throw Error("Set PSIBASE_CA");
 const root = `${host}:${port}`;
 const T = 60000;
 const APP = "chat";
 const shots = process.env.SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
-const origin = (app) => `https://${app}.${root}`;
+const origin = (app: string) => `https://${app}.${root}`;
 const HOME = origin("home");
-const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
-const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+const words = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+const letters = (n: number) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 const tail = `${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const tag = `[${ENGINE} ${VIEW}]`;
 
 let failed = 0;
 let passed = 0;
-const reds = [];
-const check = (ok, what) => {
+const reds: string[] = [];
+function check(ok: unknown, what: string): asserts ok {
     if (!ok) throw new Error(what);
-};
-const red = (what) => {
+}
+const red = (what: string) => {
     reds.push(what);
     console.log(`     RED  ${what}`);
 };
-const people = [];
-let browser;
-const promptsOf = (p) => p.soft.asked.map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`);
+interface Person {
+    label: string; name: string; context: BrowserContext; soft: Passkeys; page: Page; opened?: Page;
+    questions: {key: string; app: string; words: string; pressed: string; during: string; bar: string}[];
+    pushes: { status: number; during: string }[];
+}
+const people: Person[] = [];
+let browser: Browser;
+const promptsOf = (p: Person) => p.soft.asked.map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`);
 const finish = async () => {
     for (const p of people) {
         console.log(`${tag} ${p.name}: ${p.soft.asked.length} passkey prompt(s): ${promptsOf(p).join(", ") || "none"}`);
@@ -106,7 +116,7 @@ const finish = async () => {
     process.exit(failed ? 1 : 0);
 };
 let doing = "";
-const step = async (label, fn) => {
+const step = async (label: string, fn: () => Promise<unknown>) => {
     doing = label.slice(0, 60);
     try {
         const said = await fn();
@@ -114,7 +124,7 @@ const step = async (label, fn) => {
         console.log(`ok   ${tag} ${label}${said ? ` — ${said}` : ""}`);
     } catch (e) {
         failed += 1;
-        console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 3000)}`);
+        console.log(`FAIL ${tag} ${label} — ${String(e instanceof Error ? e.message : e).slice(0, 3000)}`);
         for (const p of people) {
             let n = 0;
             for (const page of p.context.pages()) {
@@ -127,23 +137,25 @@ const step = async (label, fn) => {
         await finish();
     }
 };
-const shot = async (p, name) => {
+const shot = async (p: Person, name: string) => {
     if (shots) await p.page.screenshot({ path: `${shots}/${ENGINE}-${VIEW}-${p.label}-${name}.png` }).catch(() => {});
 };
 
 // ------------------------------------------------------------------ the browser, and a person
 if (ENGINE === "webkit") browser = await pw.webkit.launch({ headless: true });
 else {
-    const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
     // (The node's own certificate is pinned: the key the node itself presents, first CHECKED AGAINST THE CA here, as
-    // two-accounts.mjs has it. The CA's folder need not hold the host's certificate: a run that makes it elsewhere does.)
-    const der = await new Promise((resolve, reject) => {
+    // two-accounts.mts has it. The CA's folder need not hold the host's certificate: a run that makes it elsewhere does.)
+    const der = await new Promise<Uint8Array>((resolve, reject) => {
         const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${host}`, ca: fs.readFileSync(path.join(ca, "ca.pem")) }, () => {
-            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            const peer = socket.getPeerX509Certificate();
+            if (!peer) { socket.end(); reject(Error("No node certificate")); return; }
+            const key = peer.publicKey.export({ type: "spki", format: "der" });
             socket.end();
             resolve(key);
         });
-        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA in ${ca} for home.${host}: ${e.message}`)));
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA in ${ca} for home.${host}: ${e instanceof Error ? e.message : e}`)));
     });
     browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks"] });
 }
@@ -151,11 +163,11 @@ else {
 // takes the browser's connections to them to the node. The browser's own TLS goes through it untouched.)
 const proxied = process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {};
 /** A person: a browser profile of their own, their own passkey device, one tab. */
-const person = async (label, name) => {
+const person = async (label: string, name: string) => {
     const context = await browser.newContext(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, viewport: { width: W, height: H }, ...proxied } : { viewport: { width: W, height: H } });
     await firstContact(context, ENGINE);
     const soft = await softPasskeys(context, { prf: true });
-    const p = { label, name, context, soft, opened: undefined, page: undefined, questions: [], pushes: [] };
+    const p: Omit<Person, "page"> & { page?: Page } = { label, name, context, soft, questions: [], pushes: [] };
     context.on("page", (page) => {
         if (p.page && page !== p.page) p.opened = page;
     });
@@ -167,13 +179,13 @@ const person = async (label, name) => {
             // (Not an address.)
         }
     });
-    p.page = await context.newPage();
-    people.push(p);
-    return p;
+    const person = Object.assign(p, { page: await context.newPage() });
+    people.push(person);
+    return person;
 };
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
-const hostOf = (page) => {
+const hostOf = (page: Page) => {
     try {
         return new URL(page.url()).host;
     } catch {
@@ -182,7 +194,7 @@ const hostOf = (page) => {
 };
 /** An app's frame in Home's dock: a child of Home's page at the app's own host (not a sheet of its). */
 const SHEETS = ["/approve.html", "/ask.html"];
-const frameOf = (page, app) =>
+const frameOf = (page: Page, app: string) =>
     page.frames().find((f) => {
         try {
             const u = new URL(f.url() || "about:blank");
@@ -195,11 +207,12 @@ const frameOf = (page, app) =>
  * Presses `loc` (of `page` or of a frame of it) at its middle, with the mouse, after looking at it.
  * `list`: it is a row of a list, which a person scrolls to: being below the fold is then no RED.
  */
-const press = async (page, loc, what, { list = false } = {}) => {
+const press = async (page: Page, loc: Locator, what: string, { list = false } = {}) => {
     await loc.waitFor({ state: "visible", timeout: T });
     const label = words(await loc.innerText().catch(() => "")) || (await loc.getAttribute("aria-label").catch(() => "")) || "(no words)";
     const vp = page.viewportSize();
-    const outside = (box) => !box || box.y < 0 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width;
+    if (!vp) throw Error("No viewport");
+    const outside = (box: Awaited<ReturnType<Locator["boundingBox"]>>) => !box || box.y < 0 || box.y + box.height > vp.height || box.x < 0 || box.x + box.width > vp.width;
     let box = await loc.boundingBox();
     if (outside(box)) {
         if (!list) red(`NOT IN THE WINDOW without scrolling: ${what}: "${label}" — ${VIEW}: at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${vp.height}`);
@@ -220,11 +233,11 @@ const press = async (page, loc, what, { list = false } = {}) => {
     return label;
 };
 /** Writes `text` into a field as a person does: a press in it, then the keys. */
-const write = async (page, loc, text, what) => {
+const write = async (page: Page, loc: Locator, text: string, what: string) => {
     await press(page, loc, what);
     await page.keyboard.type(text, { delay: 15 });
 };
-const until = async (what, fn, ms = T, every = 300) => {
+const until = async <T,>(what: string, fn: () => T | Promise<T>, ms = T, every = 300) => {
     const end = Date.now() + ms;
     for (;;) {
         const got = await fn();
@@ -239,7 +252,7 @@ const until = async (what, fn, ms = T, every = 300) => {
  * person who agrees answers it, with the sheet's own button, once; written down with its words. Whether one was up.
  */
 const AGREE = /^(Allow|Approve|Continue|Yes|OK)/;
-const answer = async (p) => {
+const answer = async (p: Person) => {
     const page = p.page;
     for (const frame of page.frames()) {
         let u;
@@ -267,7 +280,7 @@ const answer = async (p) => {
     return false;
 };
 /** Waits for `fn`, answering what the person is asked meanwhile. */
-const through = (p, what, fn, ms = 90000) =>
+const through = <T,>(p: Person, what: string, fn: () => Promise<T>, ms = 90000) =>
     until(
         what,
         async () => {
@@ -279,10 +292,10 @@ const through = (p, what, fn, ms = 90000) =>
         ms,
     );
 
-// ------------------------------------------------------------------ the sign-up (as two-accounts.mjs walks it)
-const homeState = (page) => page.evaluate(() => ({ account: window.__home?.account ?? null, device: window.__home?.device ?? null })).catch(() => ({}));
+// ------------------------------------------------------------------ the sign-up (as two-accounts.mts walks it)
+const homeState = (page: Page) => page.evaluate(() => ({ account: window.__home?.account ?? null, device: window.__home?.device ?? null })).catch(() => ({account: null, device: null}));
 /** The vault's window, from the press of "Create passkey" to its end. */
-const throughVault = async (p, done, what, ms = 150000) => {
+const throughVault = async (p: Person, done: () => unknown, what: string, ms = 150000) => {
     const end = Date.now() + ms;
     let acted = "";
     for (;;) {
@@ -302,7 +315,7 @@ const throughVault = async (p, done, what, ms = 150000) => {
         await p.page.waitForTimeout(300);
     }
 };
-const signUp = async (p) => {
+const signUp = async (p: Person) => {
     let page = p.page;
     await page.goto(`${HOME}/`);
     await press(page, page.getByText("Sign up / Sign in", { exact: true }).first(), "Home, signed out");
@@ -314,7 +327,7 @@ const signUp = async (p) => {
     await write(page, page.locator("form #handle:not([disabled])").first(), p.name, "the invite's page: the name");
     await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), p.name, { timeout: T });
     await press(page, page.locator('form button[type="submit"]').first(), "the invite's page");
-    let home;
+    let home: Page | undefined;
     await throughVault(
         p,
         async () => {
@@ -323,6 +336,7 @@ const signUp = async (p) => {
         },
         `did not end in Home as ${p.name}`,
     );
+    check(home, "Missing Home after sign-up");
     const invite = page;
     p.page = page = home;
     if (invite !== home) await invite.close().catch(() => {});
@@ -335,19 +349,23 @@ const signUp = async (p) => {
 };
 
 // ------------------------------------------------------------------ Chat's page, in Home's dock
-const chatOf = (p) => frameOf(p.page, APP);
-const at = (p, id) => chatOf(p).locator(`[data-testid="${id}"]:visible`).first();
-const bubble = (p, text) => chatOf(p).locator('[data-testid="message"]', { hasText: text }).first();
-const stateOf = (p, text) =>
+const chatOf = (p: Person) => {
+    const frame = frameOf(p.page, APP);
+    check(frame, "Chat is not open");
+    return frame;
+};
+const at = (p: Person, id: string) => chatOf(p).locator(`[data-testid="${id}"]:visible`).first();
+const bubble = (p: Person, text: string) => chatOf(p).locator('[data-testid="message"]', { hasText: text }).first();
+const stateOf = (p: Person, text: string) =>
     bubble(p, text)
         .getAttribute("data-state")
         .catch(() => null);
 /** Writes `text` in the open conversation and presses Send; waits until its bubble says it was sent. Its state. */
-const send = async (p, text) => {
+const send = async (p: Person, text: string) => {
     await write(p.page, at(p, "composer-text"), text, "the message field");
     // (The button sends at every width; on a phone Enter makes a line.)
     await press(p.page, at(p, "send"), "Send");
-    return through(p, `${p.name}'s "${text}" to be sent`, async () => (["sent", "delivered", "read"].includes(await stateOf(p, text)) ? stateOf(p, text) : undefined), 60000);
+    return through(p, `${p.name}'s "${text}" to be sent`, async () => (["sent", "delivered", "read"].includes((await stateOf(p, text)) ?? "") ? stateOf(p, text) : undefined), 60000);
 };
 
 const A = await person("A", `a${tail}`);
@@ -367,7 +385,7 @@ for (const p of [A, B]) {
         const icon = page.locator('#track .slot[data-key="appstore"] .launch').first();
         // A NEW ACCOUNT'S FIRST SCREEN IS A WELCOME PAGE (Profile's: a name and a picture, or "Not now"). The person
         // answers it as it offers, "Not now", and each one after it the same way, until Home shows its own screen.
-        const welcomes = [];
+        const welcomes: string[] = [];
         await until(
             "Home's App Store list",
             async () => {
@@ -393,26 +411,36 @@ for (const p of [A, B]) {
             await press(page, all, "Home's App Store list: See all", { list: true });
             const card = () => storeFrame()?.locator(`[data-testid="app-card"][data-app="${APP}"]`).first();
             await until("Chat's card in the App Store", async () => (await card()?.isVisible().catch(() => false)) ?? false, T).catch(async () => check(false, `CHAT IS NOT LISTED in the App Store: its page shows "${words(await storeFrame()?.locator("body").innerText().catch(() => "")).slice(0, 300)}"`));
-            way = `the store's own page has it: "${await press(page, card(), "Chat's card in the App Store", { list: true })}"`;
+            const chatCard = card();
+            check(chatCard, "Chat card disappeared");
+            way = `the store's own page has it: "${await press(page, chatCard, "Chat's card in the App Store", { list: true })}"`;
         }
         // Chat's page in the store: the listing's own words, and the one button.
         const appPage = () => storeFrame()?.locator(`[data-testid="app-page"][data-app="${APP}"]`).first();
         await until("Chat's page in the App Store", async () => (await appPage()?.isVisible().catch(() => false)) ?? false, T);
-        const listing = words(await appPage().innerText());
+        const listingPage = appPage();
+        check(listingPage, "Chat listing disappeared");
+        const listing = words(await listingPage.innerText());
         check(/Chat/.test(listing) && /end-to-end encrypted/.test(listing), `Chat's page in the store does not say its listing's words: "${listing.slice(0, 300)}"`);
         await shot(p, "store-chat");
-        const add = storeFrame().locator('[data-testid="add-app"]').first();
+        const store = storeFrame();
+        check(store, "App Store is not open");
+        const add = store.locator('[data-testid="add-app"]').first();
         check((await add.innerText().catch(() => "")).trim().length > 0, "Chat's page in the store has no button that adds it");
         await press(page, add, "the App Store's page for Chat");
         // (Added AS THEM: a transaction of the store's, in Home. What Home asks for it is answered.)
-        await through(p, "the App Store to say Chat is in the dock", async () => (await storeFrame()?.locator('[data-testid="in-dock"]').first().isVisible().catch(() => false)) || !!chatOf(p), 90000);
+        await through(p, "the App Store to say Chat is in the dock", async () => (await storeFrame()?.locator('[data-testid="in-dock"]').first().isVisible().catch(() => false)) || !!frameOf(p.page, APP), 90000);
         return `${way}; its page says "${listing.slice(0, 120)}"`;
     });
 
     await step(`${p.name} opens Chat from there: "Set up Chat" is the first screen, and nothing was made before the press`, async () => {
         const page = p.page;
-        if (!chatOf(p)) await press(page, frameOf(page, "appstore").locator('[data-testid="open-app"]').first(), "the App Store's page for Chat: Open");
-        await until("Chat's frame in Home", () => !!chatOf(p), T);
+        if (!frameOf(page, APP)) {
+            const store = frameOf(page, "appstore");
+            check(store, "App Store is not open");
+            await press(page, store.locator('[data-testid="open-app"]').first(), "the App Store's page for Chat: Open");
+        }
+        await until("Chat's frame in Home", () => !!frameOf(p.page, APP), T);
         const pushed = p.pushes.length;
         const asked = p.questions.length;
         const setup = chatOf(p).locator('[data-testid="gate-setup"]');
@@ -426,7 +454,7 @@ for (const p of [A, B]) {
         await shot(p, "setup");
         await press(page, setup.locator("button").first(), "Chat's first screen");
         // What that press needs is asked now (Files: may Chat keep its file), and answered.
-        await through(p, `${p.name}'s Chat to show its list`, async () => (await chatOf(p)?.locator('[data-testid="list"]').first().isVisible().catch(() => false)) || undefined, 120000);
+        await through(p, `${p.name}'s Chat to show its list`, async () => (await frameOf(p.page, APP)?.locator('[data-testid="list"]').first().isVisible().catch(() => false)) || undefined, 120000);
         await shot(p, "list");
         return `one button ("${buttons[0]}"); then ${p.questions.length - asked} question(s) and ${p.pushes.length - pushed} transaction(s) to the list`;
     });
@@ -483,9 +511,9 @@ await step(`${A.name} sees the reply, and the first message is now "read"`, asyn
 await step(`${A.name} opens Chat's own address in a tab of its own: the visit leaves Chat's host, and Chat's page draws nothing of its own there, no content and no sign-in`, async () => {
     const tab = await A.context.newPage();
     const here = `chat.${root}`;
-    const went = [];
-    const drawn = [];
-    const supervisorFramed = [];
+    const went: string[] = [];
+    const drawn: string[] = [];
+    const supervisorFramed: string[] = [];
     tab.on("framenavigated", (f) => {
         if (f === tab.mainFrame()) went.push(f.url());
         else if (hostOf(tab) === here && f.url().includes(`//supervisor.${root}/`)) supervisorFramed.push(f.url());

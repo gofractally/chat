@@ -1,7 +1,7 @@
-// first-run.mjs: THE FIRST RUN OF CHAT, as brand-new accounts, in a headless Chromium through the Home dock, against
+// first-run.mts: THE FIRST RUN OF CHAT, as brand-new accounts, in a headless Chromium through the Home dock, against
 // the scratch chain (made outside this repository; CHAT_LIB names its e2e library).
 //
-//   node native/e2e/first-run.mjs
+//   node native/e2e/first-run.mts
 //
 // WHAT IT PROVES.
 //   - EVERY QUESTION a new account meets on the way to its first message is printed, in order: which app asks, its
@@ -16,44 +16,51 @@
 //
 // Three NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
 // Pictures: SHOTS, or the system's temporary folder under chat-e2e/first-run.
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import process from "node:process";
+import type { Browser, Frame, Locator } from "playwright-core";
+import type { ChatLibrary, Poll, Device } from "./fixtures";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 
 // The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
 const libPath = process.env.CHAT_LIB;
 if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
-const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } = await import(libPath);
+const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf }: ChatLibrary = await import(libPath);
 
 const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "first-run");
 fs.mkdirSync(SHOTS, { recursive: true });
 
 let failed = 0;
-const say = (ok, what, detail = "") => {
+const say = (ok: unknown, what: string, detail = "") => {
     if (!ok) failed++;
     console.log(`${ok ? "PASS" : "FAIL"} ${what}${detail ? `  [${detail}]` : ""}`);
     return ok;
 };
-const note = (text) => console.log(`     ${text}`);
-const flat = (text) => text.replace(/\s+/g, " ").trim();
-const hold = (ok, text) => {
+const note = (text: string) => console.log(`     ${text}`);
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+function hold(ok: unknown, text: string): asserts ok {
     if (!ok) throw new Error(text);
+}
+const devices: Device[] = [];
+const shot = (d: Device, name: string) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
+const F = (d: Device) => {
+    const frame = appFrame(d, "chat");
+    if (!frame) throw Error("No Chat frame on " + d.label);
+    return frame;
 };
-const devices = [];
-const shot = (d, name) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
-const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
-const step = async (what, fn) => {
+const sheetOf = (d: Device) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
+const step = async (what: string, fn: () => Promise<unknown>) => {
     const t0 = Date.now();
     for (const d of devices) d.doing = what;
     try {
         const detail = await fn();
         return say(true, what, `${detail ? `${detail}; ` : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
     } catch (e) {
-        say(false, what, String(e.message ?? e).split("\n")[0].slice(0, 600));
+        say(false, what, String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 600));
         for (const d of devices) {
             await shot(d, `fail-${failed}-${d.label}`);
-            const frame = F(d);
+            const frame = appFrame(d, "chat");
             const sheet = sheetOf(d);
             note(`${d.label} shows: ${frame ? flat(await frame.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 400) : "(no Chat frame)"}${sheet ? ` | sheet ${sheet.url()}: ${flat(await sheet.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 300)}` : ""}`);
         }
@@ -64,7 +71,7 @@ const step = async (what, fn) => {
 // ------------------------------------------------------------------ what a person is asked
 
 /** The words of the visible buttons under `scope` (a Frame or a Locator). */
-const buttonsOf = async (scope) => {
+const buttonsOf = async (scope: Frame | Locator) => {
     const all = scope.locator("button:visible");
     const words = [];
     for (let i = 0; i < (await all.count().catch(() => 0)); i++) words.push(flat(await all.nth(i).innerText().catch(() => "")));
@@ -78,9 +85,7 @@ const buttonsOf = async (scope) => {
  * names none for the app, the sheet is left to the step that expects it. A sheet with no button of its own is put
  * off with the dock's "Not now", and written down as a dead end.
  */
-const watch = (d) => {
-    d.asked = [];
-    d.answers = {};
+const watch = (d: Device) => {
     const seenSheets = new Set();
     const seenGates = new Set();
     d.watching = (async () => {
@@ -89,9 +94,9 @@ const watch = (d) => {
             await sleep(150);
             try {
                 if (!d.account) continue;
-                const gate = F(d)?.locator('[data-testid^="gate-"]').first();
+                const gate = appFrame(d, "chat")?.locator('[data-testid^="gate-"]').first();
                 const id = gate ? await gate.getAttribute("data-testid", { timeout: 300 }).catch(() => null) : null;
-                if (id && id !== "gate-starting" && !seenGates.has(id)) {
+                if (gate && id && id !== "gate-starting" && !seenGates.has(id)) {
                     seenGates.add(id);
                     d.asked.push({ app: "chat", where: "Chat's own page", id, text: flat(await gate.innerText()), buttons: await buttonsOf(gate), during: d.doing ?? "" });
                 }
@@ -125,15 +130,14 @@ const watch = (d) => {
         }
     })();
 };
-const device = async (browser, label) => {
-    const d = await newDevice(browser, { width: 393, height: 852, label });
+const device = async (browser: Browser, label: string) => {
+    const d: Device = Object.assign(await newDevice(browser, { width: 393, height: 852, label }), {closed: false, answers: {}, asked: []});
     devices.push(d);
-    d.closed = false;
     watch(d);
     return d;
 };
-const sheetsOf = (d, app) => d.asked.filter((q) => q.where.startsWith("a sheet") && (!app || q.app === app));
-const printAsked = (d, from = 0) => {
+const sheetsOf = (d: Device, app?: string) => d.asked.filter((q) => q.where.startsWith("a sheet") && (!app || q.app === app));
+const printAsked = (d: Device, from = 0) => {
     d.asked.slice(from).forEach((q, i) => {
         note(`${from + i + 1}. ${q.app === "chat" ? "Chat itself" : `"${q.app}"`} (${q.where}; during: ${q.during})`);
         if (q.dock) note(`     the dock's bar: "${q.dock}"`);
@@ -144,30 +148,30 @@ const printAsked = (d, from = 0) => {
 };
 
 /** Chat in the dock, at its list: through whatever the first open asks. */
-const openChat = async (d, at = "/") => {
+const openChat = async (d: Device, at = "/") => {
     await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
+    await until(`${d.account}'s Chat to show its list`, async () => ((await appFrame(d, "chat")?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
     return F(d);
 };
-const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
-const quiet = async (d, app, ms, what) => {
+const wait = <T,>(what: string, fn: Poll<T>, ms = 30000) => until(what, fn, ms, 200);
+const quiet = async (d: Device, app: string | undefined, ms: number, what: string) => {
     const before = sheetsOf(d, app).length;
     await sleep(ms);
     // (`app`: only that app's sheets count; none named: no sheet at all may be up.)
     hold((app || !sheetOf(d)) && sheetsOf(d, app).length === before, `${what}: a sheet came up (${sheetOf(d)?.url() ?? sheetsOf(d, app).at(-1)?.id})`);
 };
-const filterBox = (d) => F(d).locator('[data-testid="people-filter"]');
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
-const search = (d) => F(d).locator('[data-testid="contacts-search"]');
-const msg = (d, text) => F(d).locator('[data-testid="message"]', { hasText: text });
-const send = async (d, text) => {
+const filterBox = (d: Device) => F(d).locator('[data-testid="people-filter"]');
+const person = (d: Device, account: string) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const search = (d: Device) => F(d).locator('[data-testid="contacts-search"]');
+const msg = (d: Device, text: string) => F(d).locator('[data-testid="message"]', { hasText: text });
+const send = async (d: Device, text: string) => {
     const box = F(d).locator('[data-testid="composer-text"]');
     await wait("the composer", () => box.isVisible());
     await box.click();
     await box.pressSequentially(text, { delay: 5 });
     // (A phone's width: Enter makes a line, the button sends.)
     await F(d).locator('[data-testid="send"]').click();
-    await wait("the bubble to say Sent", async () => ["sent", "delivered", "read"].includes(await msg(d, text).first().getAttribute("data-state")), 40000);
+    await wait("the bubble to say Sent", async () => ["sent", "delivered", "read"].includes((await msg(d, text).first().getAttribute("data-state")) ?? ""), 40000);
 };
 
 // ------------------------------------------------------------------ the walk
@@ -183,7 +187,7 @@ const N = await device(browser, "refuses");
 for (const d of [P, A, N]) d.answers = { ipfs: /^Allow/, files: /^Allow/, profiles: /^Allow/ };
 
 try {
-    for (const [d, name] of [[P, peer], [A, allows], [N, refuses]]) if (!(await step(`${name} signs up (a new account, a browser context of its own)`, async () => void (await signUp(d, name))))) throw new Error("stopped");
+    for (const [d, name] of [[P, peer], [A, allows], [N, refuses]] as const) if (!(await step(`${name} signs up (a new account, a browser context of its own)`, async () => void (await signUp(d, name))))) throw new Error("stopped");
 
     // ============================================================ the first open
     for (const d of [P, A, N]) {
@@ -221,6 +225,7 @@ try {
         hold((await person(A, peer).count()) === 0, `${peer} is listed before Contacts was asked`);
         await wait("the button", () => search(A).isVisible(), 5000);
         const box = await search(A).boundingBox();
+        hold(box, "No button on screen");
         hold(box.height >= 44, `the button is ${box.height} px high`);
         return `the button says "${flat(await search(A).innerText())}" (${Math.round(box.height)} px high)`;
     });
@@ -237,6 +242,7 @@ try {
         hold(sheet, "the sheet is not up");
         for (const button of ["Allow", "Not now"]) {
             const box = await sheet.locator("button:visible", { hasText: new RegExp(`^${button}$`) }).boundingBox();
+            hold(box, "No button on screen");
             hold(box.height >= 44, `${button} is ${box.height} px high`);
         }
         await sheet.locator("button:visible", { hasText: /^Allow$/ }).click();
@@ -274,7 +280,9 @@ try {
         hold(q.buttons.includes("Allow") && q.buttons.includes("Not now"), `its buttons: ${q.buttons.join(", ") || "none"}`);
     });
     await step(`${refuses} presses Contacts' own Not now: the sheet goes, and Chat says what that means`, async () => {
-        await sheetOf(N).locator("button:visible", { hasText: /^Not now$/ }).click();
+        const sheet = sheetOf(N);
+        hold(sheet, "Missing authorization sheet");
+        await sheet.locator("button:visible", { hasText: /^Not now$/ }).click();
         await wait("the sheet to go", () => !sheetOf(N), 10000);
         const said = F(N).locator('[data-testid="contacts-refused"]');
         await wait("Chat's words", () => said.isVisible(), 10000);
@@ -309,7 +317,7 @@ try {
     printAsked(N, N.told);
     // (Profiles asks once, later: when Chat first lists the people the account talks to, which is after there is a conversation.)
     for (const d of [A, N]) {
-        const before = d.asked.slice(0, d.atFirstMessage ?? d.asked.length).filter((q) => q.app === "profiles" && /^@chat\b/.test(q.dock));
+        const before = d.asked.slice(0, d.atFirstMessage ?? d.asked.length).filter((q) => q.app === "profiles" && /^@chat\b/.test(q.dock ?? ""));
         say(d.atFirstMessage !== undefined && before.length === 0, `${d.account}: Profiles asked nothing for Chat before the first message was sent`, before.map((q) => q.during).join(" | "));
     }
     say(sheetsOf(N, "contacts").length === 1, `${refuses}: Contacts asked once in the session, after a press that said so`, `${sheetsOf(N, "contacts").length} time(s)`);
@@ -326,7 +334,7 @@ try {
     console.log(`WHAT ${peer} WAS ASKED, all of the walk (in order):`);
     printAsked(P);
 } catch (e) {
-    say(false, "the walk", String(e.message ?? e).split("\n")[0]);
+    say(false, "the walk", String(e instanceof Error ? e.message : e).split("\n")[0]);
 } finally {
     for (const d of devices) {
         d.closed = true;

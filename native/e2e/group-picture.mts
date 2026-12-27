@@ -1,7 +1,7 @@
-// group-picture.mjs: THE NEW GROUP FORM AND A GROUP'S PICTURE, as brand-new accounts, in a headless Chromium
+// group-picture.mts: THE NEW GROUP FORM AND A GROUP'S PICTURE, as brand-new accounts, in a headless Chromium
 // through the Home dock, against the scratch chain (made outside this repository; CHAT_LIB names its e2e library).
 //
-//   node native/e2e/group-picture.mjs
+//   node native/e2e/group-picture.mts
 //
 // WHAT IT PROVES (the owner, 2026-12-12: "We don't need a 'group with only me' button, it should just pre-populate
 // the group with me, and have a + button... also, where do I set the group icon?")
@@ -18,44 +18,52 @@
 //
 // Two NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
 // Pictures: SHOTS, or the system's temporary folder under chat-e2e/group-picture.
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import zlib from "node:zlib";
+import process from "node:process";
+import { Buffer } from "node:buffer";
+import type { Browser, Locator } from "playwright-core";
+import type { ChatLibrary, Poll, Device } from "./fixtures";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as zlib from "node:zlib";
 
 // The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
 const libPath = process.env.CHAT_LIB;
 if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
-const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } = await import(libPath);
+const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf }: ChatLibrary = await import(libPath);
 
 const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "group-picture");
 fs.mkdirSync(SHOTS, { recursive: true });
 
 let failed = 0;
-const say = (ok, what, detail = "") => {
+const say = (ok: unknown, what: string, detail = "") => {
     if (!ok) failed++;
     console.log(`${ok ? "PASS" : "FAIL"} ${what}${detail ? `  [${detail}]` : ""}`);
     return ok;
 };
-const note = (text) => console.log(`     ${text}`);
-const flat = (text) => text.replace(/\s+/g, " ").trim();
-const hold = (ok, text) => {
+const note = (text: string) => console.log(`     ${text}`);
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+function hold(ok: unknown, text: string): asserts ok {
     if (!ok) throw new Error(text);
+}
+const devices: Device[] = [];
+const shot = (d: Device, name: string) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
+const F = (d: Device) => {
+    const frame = appFrame(d, "chat");
+    if (!frame) throw Error("No Chat frame on " + d.label);
+    return frame;
 };
-const devices = [];
-const shot = (d, name) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
-const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
-const step = async (what, fn) => {
+const sheetOf = (d: Device) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
+const step = async (what: string, fn: () => Promise<unknown>) => {
     const t0 = Date.now();
     try {
         const detail = await fn();
         return say(true, what, `${detail ? `${detail}; ` : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
     } catch (e) {
-        say(false, what, String(e.message ?? e).split("\n")[0].slice(0, 600));
+        say(false, what, String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 600));
         for (const d of devices) {
             await shot(d, `fail-${failed}-${d.label}`);
-            const frame = F(d);
+            const frame = appFrame(d, "chat");
             const sheet = sheetOf(d);
             note(`${d.label} shows: ${frame ? flat(await frame.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 400) : "(no Chat frame)"}${sheet ? ` | sheet ${sheet.url()}: ${flat(await sheet.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 300)}` : ""}`);
         }
@@ -66,9 +74,9 @@ const step = async (what, fn) => {
 /**
  * For as long as the device is open, the questions other apps put over Chat on a first run (Files: may Chat keep
  * files; Profiles: may Chat show names) are answered as a person who agrees answers them: the sheet's own
- * "Allow ..." button. (Which questions a first run raises, and that each has a button, is first-run.mjs's proof.)
+ * "Allow ..." button. (Which questions a first run raises, and that each has a button, is first-run.mts's proof.)
  */
-const watch = (d) => {
+const watch = (d: Device) => {
     d.watching = (async () => {
         while (!d.closed) {
             await sleep(200);
@@ -83,27 +91,26 @@ const watch = (d) => {
         }
     })();
 };
-const device = async (browser, label) => {
-    const d = await newDevice(browser, { width: 393, height: 852, label });
+const device = async (browser: Browser, label: string) => {
+    const d: Device = Object.assign(await newDevice(browser, { width: 393, height: 852, label }), {closed: false, answers: {}, asked: []});
     devices.push(d);
-    d.closed = false;
     watch(d);
     return d;
 };
 
-const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
+const wait = <T,>(what: string, fn: Poll<T>, ms = 30000) => until(what, fn, ms, 200);
 /** Chat in the dock, at its list: through whatever the first open asks. */
-const openChat = async (d, at = "/") => {
+const openChat = async (d: Device, at = "/") => {
     await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
+    await until(`${d.account}'s Chat to show its list`, async () => ((await appFrame(d, "chat")?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
     return F(d);
 };
-const at = (d, id) => F(d).locator(`[data-testid="${id}"]`);
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
-const msg = (d, text) => F(d).locator('[data-testid="message"]', { hasText: text });
-const stateOf = (d, text) => msg(d, text).first().getAttribute("data-state");
+const at = (d: Device, id: string) => F(d).locator(`[data-testid="${id}"]`);
+const person = (d: Device, account: string) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const msg = (d: Device, text: string) => F(d).locator('[data-testid="message"]', { hasText: text });
+const stateOf = async (d: Device, text: string) => (await msg(d, text).first().getAttribute("data-state")) ?? "";
 /** Writes `text` and presses Send; waits until its bubble says one of `states`. Its state. */
-const write = async (d, text, states = ["sent", "delivered", "read"]) => {
+const write = async (d: Device, text: string, states = ["sent", "delivered", "read"]) => {
     const box = at(d, "composer-text");
     await wait("the composer", () => box.isVisible());
     await box.click();
@@ -114,30 +121,30 @@ const write = async (d, text, states = ["sent", "delivered", "read"]) => {
     return stateOf(d, text);
 };
 /** A press target is at least 44 px high at a phone's width. */
-const tall = async (locator, what) => {
+const tall = async (locator: Locator, what: string) => {
     const box = await locator.boundingBox();
     hold(box && box.height >= 44, `${what} is ${box?.height} px high`);
     return Math.round(box.height);
 };
-const typeName = async (d, name) => {
+const typeName = async (d: Device, name: string) => {
     await at(d, "people-filter").fill("");
     await at(d, "people-filter").pressSequentially(name, { delay: 25 });
 };
-const newMessage = async (d) => {
+const newMessage = async (d: Device) => {
     if (await at(d, "back").count()) await at(d, "back").click();
     await at(d, "nav-new").click();
     await wait("the picker", () => at(d, "people-filter").isVisible());
 };
-const rowOf = (d, title) => F(d).locator('[data-testid="conv-row"]', { hasText: title });
+const rowOf = (d: Device, title: string) => F(d).locator('[data-testid="conv-row"]', { hasText: title });
 
 // ------------------------------------------------------------------ a PNG
 
 /** A PNG of `side` x `side` pixels, each coloured by `paint(x, y) -> [r, g, b]`: made here, no file and no library. */
-const png = (side, paint) => {
+const png = (side: number, paint: (x:number,y:number) => number[]) => {
     const raw = Buffer.alloc(side * (1 + 3 * side));
     for (let y = 0; y < side; y++)
         for (let x = 0; x < side; x++) raw.set(paint(x, y), y * (1 + 3 * side) + 1 + 3 * x);
-    const chunk = (type, data) => {
+    const chunk = (type: string, data: Uint8Array) => {
         const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
         const out = Buffer.alloc(8 + body.length);
         out.writeUInt32BE(data.length, 0);
@@ -152,8 +159,8 @@ const png = (side, paint) => {
     return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", zlib.deflateSync(raw, { level: 0 })), chunk("IEND", Buffer.alloc(0))]);
 };
 /** (Noise does not compress: the first is far over the cap as a file, so the page's making-small is what is proved.) */
-const noisy = (seed) => png(400, (x, y) => [(x * 7 + y * 13 + seed * 31) & 255, (x * y + seed * 17) & 255, (Math.imul(x + 1, y + seed + 1) >> 3) & 255]);
-const plain = (rgb) => png(64, (x, y) => (x < 32 === y < 32 ? rgb : [255 - rgb[0], 255 - rgb[1], 255 - rgb[2]]));
+const noisy = (seed: number) => png(400, (x, y) => [(x * 7 + y * 13 + seed * 31) & 255, (x * y + seed * 17) & 255, (Math.imul(x + 1, y + seed + 1) >> 3) & 255]);
+const plain = (rgb: number[]) => png(64, (x, y) => (x < 32 === y < 32 ? rgb : [255 - rgb[0], 255 - rgb[1], 255 - rgb[2]]));
 
 /**
  * What an <img> of a group's picture is: its decoded size, the hash the plugin reported for its bytes (`data-hash`:
@@ -161,14 +168,16 @@ const plain = (rgb) => png(64, (x, y) => (x < 32 === y < 32 ? rgb : [255 - rgb[0
  * and the SHA-256 of ITS DECODED PIXELS, taken here on a canvas (the page may not `fetch` its own blob: the site's
  * `connect-src` is 'self'), so that two devices can be held to showing the same picture, pixel for pixel.
  */
-const drawnOf = (locator) =>
+const drawnOf = (locator: Locator) =>
     locator.first().evaluate(async (img) => {
+        if (!(img instanceof HTMLImageElement)) throw Error("Expected a group picture");
         await img.decode().catch(() => undefined);
         if (!img.complete || !img.naturalWidth) return { complete: false, width: 0, height: 0, said: "", pixels: "" };
         const canvas = document.createElement("canvas");
         canvas.width = img.naturalWidth;
         canvas.height = img.naturalHeight;
         const context = canvas.getContext("2d");
+        if (!context) throw Error("Canvas unavailable");
         context.drawImage(img, 0, 0);
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", context.getImageData(0, 0, canvas.width, canvas.height).data));
         return {
@@ -182,7 +191,7 @@ const drawnOf = (locator) =>
     });
 const CAP = 8192;
 /** The picture of `locator`, once it decodes (and, with `not`, once it is another than that one); held to what every group picture is. */
-const picture = async (what, locator, not = "") => {
+const picture = async (what: string, locator: Locator, not = "") => {
     const drawn = await wait(what, async () => {
         if (!(await locator.count())) return undefined;
         const d = await drawnOf(locator).catch(() => undefined);
@@ -193,8 +202,8 @@ const picture = async (what, locator, not = "") => {
     hold(drawn.said === "" || /^[0-9a-f]{64}$/.test(drawn.said), `${what}: the plugin's hash is "${drawn.said}"`);
     return drawn;
 };
-const words = (d) => `${d.width}x${d.height}${d.said ? `, the plugin's sha-256 ${d.said.slice(0, 12)}…` : ""}, pixels ${d.pixels.slice(0, 12)}…`;
-const sysLines = async (d) => (await at(d, "system-line").allInnerTexts()).map((t) => flat(t).replace(/ \d\d:\d\d$/, ""));
+const words = (d: Awaited<ReturnType<typeof drawnOf>>) => `${d.width}x${d.height}${d.said ? `, the plugin's sha-256 ${d.said.slice(0, 12)}…` : ""}, pixels ${d.pixels.slice(0, 12)}…`;
+const sysLines = async (d: Device) => (await at(d, "system-line").allInnerTexts()).map((t) => flat(t).replace(/ \d\d:\d\d$/, ""));
 
 // ------------------------------------------------------------------ the walk
 
@@ -204,11 +213,11 @@ console.log(`accounts: ${maker} (makes the group), ${joiner} (added later)   cha
 const browser = await launch();
 const A = await device(browser, "maker");
 const B = await device(browser, "joiner");
-const row = (d) => rowOf(d, group);
-let first, second;
+const row = (d: Device) => rowOf(d, group);
+let first: Awaited<ReturnType<typeof drawnOf>>, second: typeof first;
 
 try {
-    for (const [d, name] of [[A, maker], [B, joiner]]) if (!(await step(`${name} signs up (a new account, a browser context of its own)`, async () => void (await signUp(d, name))))) throw new Error("stopped");
+    for (const [d, name] of [[A, maker], [B, joiner]] as const) if (!(await step(`${name} signs up (a new account, a browser context of its own)`, async () => void (await signUp(d, name))))) throw new Error("stopped");
     for (const d of [A, B]) {
         if (!(await step(`${d.account} opens Chat for the first time and reaches the empty list`, async () => {
             const f = await openChat(d);
@@ -254,6 +263,7 @@ try {
         const file = noisy(1);
         hold(file.length > 10 * CAP, `the file is only ${file.length} bytes`);
         const round = await at(A, "picture-pick").boundingBox();
+        hold(round, "Missing picture");
         hold(round.width >= 44 && round.height >= 44 && Math.abs(round.width - round.height) < 1, `the round picture is ${round.width}x${round.height}`);
         hold((await at(A, "picture-input").getAttribute("accept")) === "image/*", "the file input does not ask for pictures");
         const said = flat(await at(A, "picture-cap").innerText());
@@ -357,7 +367,7 @@ try {
         hold(inList.said === second.said && inList.pixels === second.pixels, `after the reload the list shows ${inList.said}`);
     });
 } catch (e) {
-    say(false, "the walk", String(e.message ?? e).split("\n")[0]);
+    say(false, "the walk", String(e instanceof Error ? e.message : e).split("\n")[0]);
 } finally {
     for (const d of devices) {
         d.closed = true;

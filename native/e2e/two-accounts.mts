@@ -1,4 +1,4 @@
-// two-accounts.mjs: TWO ACCOUNTS USE CHAT ON ONE DEVICE, ONE AFTER THE OTHER (gofractally/psibase#2828), on a chain
+// two-accounts.mts: TWO ACCOUNTS USE CHAT ON ONE DEVICE, ONE AFTER THE OTHER (gofractally/psibase#2828), on a chain
 // started as an operator starts one (Production: no test flag), in Chromium or in Playwright's WebKit.
 //
 // THE DEVICE is ONE browser profile on disk, with one passkey device (Vault e2e/soft-passkey.mjs: a stand-in, in both
@@ -81,14 +81,17 @@
 //   [VIEW=390x844] [A_LEAVES=home] [KEEP=1] [SHOTS=<dir>] [PLAYWRIGHT_CORE=<a directory that holds
 //   node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node]
-//       node native/e2e/two-accounts.mjs <https-port>
-import { fixture } from "./platform.mjs";
+//       node native/e2e/two-accounts.mts <https-port>
+import process from "node:process";
+import type { BrowserContext, Page, Locator, Frame } from "playwright-core";
+import type { Passkeys } from "./fixtures";
+import { fixture } from "./platform.mts";
 import { createHash } from "node:crypto";
-import fs from "node:fs";
+import * as fs from "node:fs";
 import { createRequire } from "node:module";
-import os from "node:os";
-import path from "node:path";
-import tls from "node:tls";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as tls from "node:tls";
 
 const { firstContact } = await fixture("Supervisor/ui/e2e/first-contact.mjs");
 const { hashedName, kindOf, numberText, readableName } = await fixture("Tokens/ui/e2e/names.mjs");
@@ -96,10 +99,10 @@ const { softPasskeys } = await fixture("Vault/e2e/soft-passkey.mjs");
 
 const port = process.argv[2];
 if (!/^\d+$/.test(port ?? "") || !process.env.PSIBASE_HOST || !process.env.PSIBASE_CA || !fs.existsSync(path.join(process.env.PSIBASE_CA, "ca.pem"))) {
-    console.log("usage: PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit] [VIEW=WxH] [A_LEAVES=home] [KEEP=1] node two-accounts.mjs <https-port>");
+    console.log("usage: PSIBASE_HOST=<host> PSIBASE_CA=<the directory that holds ca.pem> [HASHED_USER=1] [WALK_BROWSER=webkit] [VIEW=WxH] [A_LEAVES=home] [KEEP=1] node two-accounts.mts <https-port>");
     process.exit(2);
 }
-const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+const pw: typeof import("playwright-core") = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
 const [W, H] = (process.env.VIEW ?? "1280x800").split("x").map(Number);
 const VIEW = `${W}x${H}`;
@@ -113,11 +116,11 @@ const root = `${host}:${port}`;
 const T = 60000;
 const shots = process.env.SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
-const origin = (app) => `https://${app}.${root}`;
+const origin = (app: string) => `https://${app}.${root}`;
 const HOME = origin("home");
-const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
-const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-const clock = (ms) => new Date(ms).toISOString().slice(11, 23);
+const words = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+const letters = (n: number) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23);
 const tag = `[${ENGINE} ${VIEW} ${HASHED ? "hashed" : "readable"}]`;
 
 // THE THREE NAMES, each of the kind it is drawn for: a letter, this run's two digits (a free name has a digit) and six
@@ -126,9 +129,9 @@ const digits = `${Math.floor(Math.random() * 90) + 10}`;
 const drawn = HASHED ? hashedName : readableName;
 const NAMES = { A: drawn(`a${digits}`), B: readableName(`b${digits}`), C: drawn(`c${digits}`) };
 /** The two texts of an account: its name, and the text of its number (the same text for a readable account). */
-const textsOf = (name) => [...new Set([name, numberText(name)])];
+const textsOf = (name: string) => [...new Set([name, numberText(name)])];
 /** Whether `shown` is the account `name`, under either of its texts: accounts are compared by number. */
-const is = (shown, name) => typeof shown === "string" && textsOf(name).includes(shown);
+const is = (shown: unknown, name: string) => typeof shown === "string" && textsOf(name).includes(shown);
 console.log(`${tag} A: ${kindOf(NAMES.A)}; B: ${kindOf(NAMES.B)}; C: ${kindOf(NAMES.C)}; A and C drawn ${HASHED ? "hashed on purpose (HASHED_USER=1)" : "readable"}; A signs out ${FROM_HOME ? "from Home's home screen (A_LEAVES=home)" : "with Chat in front"}`);
 
 // What is written: words nothing else on the network says, so that finding them anywhere is finding the line.
@@ -140,7 +143,38 @@ const LINE_C = `another line ${letters(5)}${letters(5)}`;
  * WHAT IS WHOSE, for the device's ears: `of` is the account a thing belongs to. B's answer is in A's conversation, so
  * it is A's. (The ids of the two conversations are added when they are made: `alsoTheirs`.)
  */
-const MARKS = [
+type Choice = "A" | "C";
+interface Mark { id: string; text: string; of: string; place?: boolean }
+interface Turn { who: Choice; before: Choice; pressed: number; from: number }
+interface Reading {
+    way: "sent" | "asked" | "home" | "screen" | "gone";
+    account?: string | null; doc?: string; known?: boolean;
+    from?: string; kind?: string; name?: string; user?: string | null; size?: number; near?: string;
+    id?: number | null; ok?: boolean | null; channel?: string; method?: string; action?: string;
+    has?: string[]; address?: string[]; text?: string; path?: string; gate?: string; list?: boolean;
+    rows?: number; requests?: number; knocks?: string;
+}
+type Note = Reading & {at: number; during: string};
+interface Profile {
+    label: string; context: BrowserContext; page: Page; soft: Passkeys;
+    said: string[]; pushed: string[]; notes: Note[]; atSignIn: number[]; judged: number;
+    went: {at:number;page:Page;where:string}[]; opened: {at:number;page:Page}[];
+}
+interface Person {
+    label: string; name: string; f: Profile; presses: number;
+    questions: {to: string;app: string;words: string;pressed: string;during:string;bar:string}[];
+    prompts: [number, number | undefined]; pushes: [number, number | undefined];
+}
+interface Own {
+    who: string; conv: string; mine: string[]; theirs: string[]; how: string; others?: string;
+}
+declare global {
+    interface Window {
+        __walkNote: (text: string) => Promise<void>;
+        __walkMore?: Mark[];
+    }
+}
+const MARKS: Mark[] = [
     ...textsOf(NAMES.A).map((text, i) => ({ id: i ? "the text of A's number" : "A's name", text, of: "A" })),
     { id: "A's line", text: LINE_A, of: "A" },
     { id: "B's answer to A", text: ANSWER_B, of: "A" },
@@ -153,12 +187,12 @@ const MARKS = [
 let failed = 0,
     passed = 0,
     invitations = 0;
-const reds = [];
+const reds: string[] = [];
 let doing = "";
-const check = (ok, what) => {
+function check(ok: unknown, what: string): asserts ok {
     if (!ok) throw new Error(what);
-};
-const red = (what) => {
+}
+const red = (what: string) => {
     reds.push(what);
     console.log(`     RED  ${what}`);
 };
@@ -174,30 +208,32 @@ const removeRun = () => {
         // (The browsers were ended before this: what they still write as they go is met by the tries.)
         fs.rmSync(RUN, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     } catch (e) {
-        console.log(`${tag} THE RUN FOLDER WAS NOT REMOVED: ${RUN}: ${e.message}`);
+        console.log(`${tag} THE RUN FOLDER WAS NOT REMOVED: ${RUN}: ${e instanceof Error ? e.message : e}`);
     }
 };
 
 // ------------------------------------------------------------------ the browser: one profile on disk for each of the two
-// THE NODE IS THIS MACHINE, and no name is looked up (as Mail e2e/tonight.mjs has it). Chromium is told the public key
+// THE NODE IS THIS MACHINE, and no name is looked up (as Mail e2e/tonight.mts has it). Chromium is told the public key
 // of the node's own certificate, which is first CHECKED AGAINST THE CA here, and that the network's names are this
 // machine and no other name is anywhere. WebKit cannot be told a key: its pages accept the node's certificate, and
 // the names are looked up as the machine does; or, with WALK_PROXY, are asked of that proxy on this machine, which
 // takes the browser's connections to the chain's names to the node (the browser's own TLS goes through it untouched).
 const WEBKIT = { headless: true, ...(process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {}) };
-let nodeKey;
-const launch = async (dir) => {
+let nodeKey: Uint8Array | undefined;
+const launch = async (dir: string) => {
     fs.mkdirSync(dir);
     if (ENGINE === "webkit") return pw.webkit.launchPersistentContext(dir, { ...WEBKIT, ignoreHTTPSErrors: true, viewport: { width: W, height: H } });
-    nodeKey ??= await new Promise((resolve, reject) => {
+    nodeKey ??= await new Promise<Uint8Array>((resolve, reject) => {
         const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${host}`, ca: caPem }, () => {
-            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            const peer = socket.getPeerX509Certificate();
+            if (!peer) { socket.end(); reject(Error("No node certificate")); return; }
+            const key = peer.publicKey.export({ type: "spki", format: "der" });
             socket.end();
             resolve(key);
         });
-        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA in ${process.env.PSIBASE_CA} for home.${host}: ${e.message}`)));
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA in ${process.env.PSIBASE_CA} for home.${host}: ${e instanceof Error ? e.message : e}`)));
     });
-    const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
     return pw.chromium.launchPersistentContext(dir, {
         executablePath: exe,
         headless: true,
@@ -205,7 +241,7 @@ const launch = async (dir) => {
         args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(nodeKey).digest("base64")}`, `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`, "--disable-features=LocalNetworkAccessChecks"],
     });
 };
-const hostOf = (pageOrFrame) => {
+const hostOf = (pageOrFrame: Page | Frame) => {
     try {
         return new URL(pageOrFrame.url()).host;
     } catch {
@@ -219,30 +255,30 @@ const hostOf = (pageOrFrame) => {
  * message it is sent and the whole document at every change of it. A note says which of the things in `marks` (and
  * of those added later, `__walkMore`) it holds, never the whole of what was heard.
  */
-const ears = ({ marks }) => {
+const ears = ({ marks }: { marks: Mark[] }) => {
     let app;
     try {
         app = location.host.split(".")[0];
     } catch {
         return;
     }
-    const say = (note) => {
+    const say = (note: Reading) => {
         try {
             window.__walkNote(JSON.stringify({ at: Date.now(), ...note }));
         } catch {
             // The walk is gone.
         }
     };
-    const hex = (text) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join("");
+    const hex = (text: string) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join("");
     const all = () => [...marks, ...(window.__walkMore ?? [])];
-    const held = (text) => all().filter((m) => text.includes(m.text) || text.includes(hex(m.text))).map((m) => m.id);
-    const around = (text, ids) => {
+    const held = (text: string) => all().filter((m) => text.includes(m.text) || text.includes(hex(m.text))).map((m) => m.id);
+    const around = (text: string, ids: string[]) => {
         const first = all().find((m) => m.id === ids[0]);
         const at = first ? Math.max(text.indexOf(first.text), text.indexOf(hex(first.text))) : -1;
         return text.slice(Math.max(0, at - 160), at + 240);
     };
     /** Anything a message carries, as text: bytes as the characters they are, so that words in them are found. */
-    const textOf = (value) => {
+    const textOf = (value: unknown) => {
         const seen = new WeakSet();
         try {
             return (
@@ -266,7 +302,7 @@ const ears = ({ marks }) => {
             return String(value);
         }
     };
-    const appOf = (address) => {
+    const appOf = (address: string) => {
         try {
             return new URL(address).host.split(".")[0];
         } catch {
@@ -287,7 +323,7 @@ const ears = ({ marks }) => {
     // WHOSE HOME SAYS IT IS (the dock's own page, at the top of the tab), at every change of it: the moment the
     // device is another account's where the account is changed with no sign-out.
     if (app === "home" && window.top === window) {
-        let was;
+        let was: string | null | undefined;
         const whose = () => {
             const now = window.__home ? (window.__home.account ?? null) : undefined;
             if (now === was) return;
@@ -353,7 +389,7 @@ const ears = ({ marks }) => {
     new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
     // (What a field holds is no change of the markup: looked at with each picture the frame draws.)
     const eachPicture = () => {
-        const now = Array.from(document.querySelectorAll("input, textarea"), (field) => field.value).join("\n");
+        const now = Array.from(document.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>("input, textarea"), (field) => field.value).join("\n");
         if (now !== fields) {
             fields = now;
             look();
@@ -364,14 +400,15 @@ const ears = ({ marks }) => {
     requestAnimationFrame(eachPicture);
 };
 
-const profiles = [];
+type OpeningProfile = Omit<Profile, "page" | "soft">;
+const profiles: OpeningProfile[] = [];
 /** A browser profile of its own on disk, with a passkey device of its own and one tab. `hears`: the device's ears. */
-const profile = async (label, hears = false) => {
+const profile = async (label: string, hears = false) => {
     const context = await launch(path.join(RUN, label));
-    const f = { label, context, soft: undefined, page: undefined, pushed: [], said: [], notes: [], judged: 0, atSignIn: [], went: [], opened: [] };
+    const f: OpeningProfile = { label, context, pushed: [], said: [], notes: [], judged: 0, atSignIn: [], went: [], opened: [] };
     profiles.push(f);
     await firstContact(context, ENGINE);
-    f.soft = await softPasskeys(context, { prf: true });
+    const soft = await softPasskeys(context, { prf: true });
     if (hears) {
         await context.exposeBinding("__walkNote", (_source, text) => {
             try {
@@ -389,7 +426,7 @@ const profile = async (label, hears = false) => {
             // Not an address.
         }
     });
-    const listen = (page) => {
+    const listen = (page: Page) => {
         page.on("console", (m) => (m.type() === "error" || m.type() === "warning") && f.said.push(`${clock(Date.now())} ${m.type()}: ${m.text().slice(0, 200)}`));
         page.on("pageerror", (e) => f.said.push(`${clock(Date.now())} pageerror: ${e.message.slice(0, 200)}`));
         // (When the tab arrives at the sign-in page: the borders between one account's time on the device and the next's.)
@@ -408,48 +445,51 @@ const profile = async (label, hears = false) => {
     context.on("page", (page) => f.opened.push({ at: Date.now(), page }));
     context.on("page", listen);
     context.pages().forEach(listen);
-    f.page = context.pages()[0] ?? (await context.newPage());
-    return f;
+    return Object.assign(f, { soft, page: context.pages()[0] ?? (await context.newPage()) });
 };
 
 // ------------------------------------------------------------------ a person at a profile, and what is counted for them
-const people = [];
+const people: Person[] = [];
 /** A person's stretch at a profile: from here to `leaves`. */
-const seat = (label, name, f) => {
-    const p = { label, name, f, presses: 0, questions: [], prompts: [f.soft.asked.length, undefined], pushes: [f.pushed.length, undefined] };
+const seat = (label: string, name: string, f: Profile) => {
+    const p: Person = { label, name, f, presses: 0, questions: [], prompts: [f.soft.asked.length, undefined], pushes: [f.pushed.length, undefined] };
     people.push(p);
     return p;
 };
-const leaves = (p) => {
+const leaves = (p: Person) => {
     p.prompts[1] = p.f.soft.asked.length;
     p.pushes[1] = p.f.pushed.length;
 };
-const promptsOf = (p) => p.f.soft.asked.slice(...p.prompts).map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`);
-const pushesOf = (p) => p.f.pushed.slice(...p.pushes).length;
+const promptsOf = (p: Person) => p.f.soft.asked.slice(...p.prompts).map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`);
+const pushesOf = (p: Person) => p.f.pushed.slice(...p.pushes).length;
 
 // ------------------------------------------------------------------ whose a thing is, by when it was there
-let dev;
+let dev: Profile;
 /** The device's clock at: A's tab arriving at the sign-in page after A signed out; C beginning to type B's name; C's tab arriving there after C signed out. */
-const border = { afterA: undefined, cKnowsB: undefined, afterC: undefined };
+const border: {afterA?:number; cKnowsB?:number; afterC?:number} = {};
 /**
  * THE TURNS OF THE DEVICE after the first seven steps: an account changed WITH NO SIGN-OUT. `who`: "A" or "C";
  * `pressed`: the device's clock at the press that asked for the change; `from`: when Home's own page said it is that
  * account's (Infinity until it does).
  */
-const turns = [];
-const firstOf = (doc) => dev.notes.find((n) => n.doc === doc)?.at ?? Infinity;
+const turns: Turn[] = [];
+// PsiDE targets ES2022. Search newest-first without copying the event log.
+function latest<T>(rows: readonly T[], match: (row: T) => boolean): T | undefined {
+    for (let i = rows.length - 1; i >= 0; --i) if (match(rows[i])) return rows[i];
+}
+const firstOf = (doc: string | undefined) => dev.notes.find((n) => n.doc === doc)?.at ?? Infinity;
 /** When a document of Chat's was first told that it runs as `who`. */
-const toldAs = (doc, who) => dev.notes.find((n) => n.doc === doc && n.way === "sent" && (n.kind === "state" || n.kind === "session") && is(n.user, NAMES[who]))?.at ?? Infinity;
+const toldAs = (doc: string, who: Choice) => dev.notes.find((n) => n.doc === doc && n.way === "sent" && (n.kind === "state" || n.kind === "session") && is(n.user, NAMES[who]))?.at ?? Infinity;
 /** The document of Chat's a note is of: its own, or (what the page asked, heard in the dock's page) the one the answers on that channel went to. */
-const docOf = (n) => n.doc ?? (n.way === "asked" ? dev.notes.find((m) => m.way === "sent" && m.channel && m.channel === n.channel)?.doc : undefined);
+const docOf = (n: Note) => n.doc ?? (n.way === "asked" ? dev.notes.find((m) => m.way === "sent" && m.channel && m.channel === n.channel)?.doc : undefined);
 /**
  * WHOSE THE DEVICE IS for a note. In the first seven steps by the clock alone: the tab's arrivals at the sign-in page
  * are the borders, and no document lives across one. At a change with no sign-out: a document of Chat's LOADED AFTER
  * THE PRESS is the new account's from its first moment; one that stood before the press is the old account's until
  * Home says the new account (or the page itself is told it runs as it, if that is sooner), and the new one's after.
  */
-const ownerOf = (n) => {
-    const turn = turns.findLast((t) => t.pressed <= n.at);
+const ownerOf = (n: Note) => {
+    const turn = latest(turns, (t) => t.pressed <= n.at);
     if (turn) {
         if (n.at >= turn.from) return turn.who;
         const doc = n.way === "home" ? undefined : docOf(n);
@@ -459,17 +499,17 @@ const ownerOf = (n) => {
     return border.afterA === undefined || n.at < border.afterA ? "A" : border.afterC === undefined || n.at < border.afterC ? "C" : "A";
 };
 /** Whose things may NOT be in Chat's page on the device for that note. */
-const notTheirsFor = (n) => (ownerOf(n) === "A" ? ["C"] : border.cKnowsB !== undefined && n.at >= border.cKnowsB ? ["A"] : ["A", "B"]);
-const markOf = (id) => [...MARKS, ...more].find((m) => m.id === id);
-const more = [];
+const notTheirsFor = (n: Note) => (ownerOf(n) === "A" ? ["C"] : border.cKnowsB !== undefined && n.at >= border.cKnowsB ? ["A"] : ["A", "B"]);
+const markOf = (id: string) => [...MARKS, ...more].find((m) => m.id === id);
+const more: Mark[] = [];
 /** One more thing that is somebody's, from now on: for the documents loaded after this. */
-const alsoTheirs = async (mark) => {
+const alsoTheirs = async (mark: Mark) => {
     more.push(mark);
     await dev.context.addInitScript((one) => void (window.__walkMore ??= []).push(one), mark);
 };
 /** What the page had asked when a message came: `channel:id` -> the method. */
-const askedBy = (note) => dev.notes.find((n) => n.way === "asked" && n.action === "call" && n.channel === note.channel && n.id === note.id && n.at <= note.at)?.method;
-const whereOf = (n) =>
+const askedBy = (note: Note) => dev.notes.find((n) => n.way === "asked" && n.action === "call" && n.channel === note.channel && n.id === note.id && n.at <= note.at)?.method;
+const whereOf = (n: Note) =>
     n.way === "screen"
         ? `IN CHAT'S PAGE (at ${n.path}; a screen of ${n.rows} conversation(s), ${n.requests} request(s)${n.gate ? `, ${n.gate}` : ""})`
         : n.way === "asked"
@@ -488,12 +528,12 @@ const judge = () => {
         // with it and in an answer that says it back is SAID, once for a document, and is no find. Whatever else of
         // that account's the page then draws or is answered (a name, a line, a draft) is a find like any other.
         const carried = dev.notes.filter((m) => m.way === "screen" && m.doc === doc && doc !== undefined && m.at <= n.at).flatMap((m) => m.address ?? []);
-        const placed = (n.address ?? []).filter((id) => no.includes(markOf(id)?.of));
+        const placed = (n.address ?? []).filter((id) => no.includes(markOf(id)?.of ?? ""));
         if (placed.length && !saidPlaced.has(n.doc)) {
             saidPlaced.add(n.doc);
             console.log(`     SAID the dock opened Chat's page for ${ownerOf(n)} at ${n.path}: ${placed.join(", ")} is in the address the dock gave it (during "${n.during}")`);
         }
-        const theirs = (n.has ?? []).filter((id) => no.includes(markOf(id)?.of) && !(markOf(id)?.place && carried.includes(id)));
+        const theirs = (n.has ?? []).filter((id) => no.includes(markOf(id)?.of ?? "") && !(markOf(id)?.place && carried.includes(id)));
         if (!theirs.length) continue;
         lines.push(`NOT THEIRS at ${clock(n.at)}, in the time of ${ownerOf(n)}, during "${n.during}": ${theirs.join(", ")} ${whereOf(n)}: "${words(n.way === "screen" ? n.near : n.text).slice(0, 400)}"${n.way === "screen" ? `; the screen read "${n.text}"` : ""}`);
     }
@@ -505,17 +545,17 @@ const heardAll = async () => {
     if (!dev) return;
     for (const page of dev.context.pages()) for (const frame of page.frames()) await Promise.race([frame.evaluate(() => 0).catch(() => 0), new Promise((r) => setTimeout(r, 1000))]);
 };
-const since = (from, to = Infinity) => dev.notes.filter((n) => n.at >= from && n.at < to);
+const since = (from: number, to = Infinity) => dev.notes.filter((n) => n.at >= from && n.at < to);
 /** What the device heard in a stretch, in a line. */
-const heardWords = (notes) => {
+const heardWords = (notes: Note[]) => {
     const sent = notes.filter((n) => n.way === "sent");
-    const count = (kind) => sent.filter((n) => n.kind === kind).length;
-    return `${notes.filter((n) => n.way === "asked" && n.action === "call").length} calls asked, ${count("reply")} answers, ${count("event")} events, ${count("state")} states and ${sent.filter((n) => n.kind.startsWith("the dock's")).length} of the dock's messages heard, ${notes.filter((n) => n.way === "screen").length} screens looked at`;
+    const count = (kind: string) => sent.filter((n) => n.kind === kind).length;
+    return `${notes.filter((n) => n.way === "asked" && n.action === "call").length} calls asked, ${count("reply")} answers, ${count("event")} events, ${count("state")} states and ${sent.filter((n) => n.kind?.startsWith("the dock's")).length} of the dock's messages heard, ${notes.filter((n) => n.way === "screen").length} screens looked at`;
 };
 /** The screens of Chat's own that stood before the list, in order (its "Opening Chat…" is none). */
-const gatesOf = (notes) => notes.filter((n) => n.way === "screen" && n.gate && n.gate !== "gate-starting").map((n) => n.gate).filter((g, i, all) => g !== all[i - 1]);
-const toldOf = (notes) => [...new Set(notes.filter((n) => n.way === "sent" && (n.kind === "state" || n.kind === "session") && n.user).map((n) => n.user))];
-const callsOf = (notes) => notes.filter((n) => n.way === "asked" && n.action === "call").map((n) => n.method);
+const gatesOf = (notes: Note[]) => notes.filter((n) => n.way === "screen" && n.gate && n.gate !== "gate-starting").map((n) => n.gate).filter((g, i, all) => g !== all[i - 1]);
+const toldOf = (notes: Note[]) => [...new Set(notes.filter((n) => n.way === "sent" && (n.kind === "state" || n.kind === "session") && n.user).map((n) => n.user))];
+const callsOf = (notes: Note[]) => notes.filter((n) => n.way === "asked" && n.action === "call").map((n) => n.method);
 
 // ------------------------------------------------------------------ a step, and the end
 const summary = () => {
@@ -538,7 +578,7 @@ const finish = async () => {
 };
 const SHEETS = ["/approve.html", "/ask.html"];
 /** An app's frame in Home's dock: a child of Home's page at the app's own host (not a sheet of its). */
-const frameOf = (page, app) =>
+const frameOf = (page: Page, app: string) =>
     page.frames().find((frame) => {
         try {
             const u = new URL(frame.url() || "about:blank");
@@ -547,8 +587,8 @@ const frameOf = (page, app) =>
             return false;
         }
     });
-const chatMaybe = (p) => frameOf(p.f.page, "chat");
-const chat = (p) => {
+const chatMaybe = (p: Person) => frameOf(p.f.page, "chat");
+const chat = (p: Person) => {
     const frame = chatMaybe(p);
     check(frame, `Chat's page is not in ${p.name}'s Home`);
     return frame;
@@ -570,7 +610,7 @@ const dump = async () => {
  * C's request), after which THE WALK GOES ON, so that one run says every hold that failed. What the device's ears
  * found of another account's fails the step it was found in, and the walk goes on as well.
  */
-const step = async (label, fn, { fatal = true } = {}) => {
+const step = async (label: string, fn: () => Promise<unknown>, { fatal = true } = {}) => {
     doing = label.slice(0, 70);
     let said, threw;
     try {
@@ -586,7 +626,7 @@ const step = async (label, fn, { fatal = true } = {}) => {
         return true;
     }
     failed += 1;
-    console.log(`FAIL ${tag} ${label} — ${[threw ? String(threw?.message ?? threw).slice(0, 3000) : "", theirs.length ? `${theirs.length} time(s) Chat's page on the device held, asked with or was sent what is another account's` : ""].filter(Boolean).join("; AND ")}`);
+    console.log(`FAIL ${tag} ${label} — ${[threw ? String(threw instanceof Error ? threw.message : threw).slice(0, 3000) : "", theirs.length ? `${theirs.length} time(s) Chat's page on the device held, asked with or was sent what is another account's` : ""].filter(Boolean).join("; AND ")}`);
     for (const line of theirs.slice(0, 16)) console.log(`     ${line}`);
     if (theirs.length) {
         const from = border.afterC ?? border.afterA ?? 0;
@@ -615,7 +655,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
 
 // ------------------------------------------------------------------ looking, then pressing what is drawn
 /** Where a thing is once it has stopped moving: the same box on two pictures in a row, 3 s at the most. */
-const atRest = async (page, loc) => {
+const atRest = async (page: Page, loc: Locator) => {
     let box = await loc.boundingBox();
     for (const end = Date.now() + 3000; Date.now() < end; ) {
         await page.evaluate(() => new Promise((shown) => requestAnimationFrame(() => requestAnimationFrame(shown)))).catch(() => {});
@@ -633,7 +673,7 @@ const answered = new WeakSet();
  * A QUESTION PUT TO THE PERSON over the app (Home's sheet, with the asking app's own page in it): answered as a
  * person who agrees answers it, with the sheet's own button, once; written down with its words. Whether one was up.
  */
-const answer = async (p) => {
+const answer = async (p: Person) => {
     const page = p.f.page;
     for (const frame of page.frames()) {
         let u;
@@ -664,7 +704,7 @@ const answer = async (p) => {
  * window without scrolling: a RED (`list`: a row of a list, which a person scrolls to). A question that stands over
  * the page is answered first, as a person must.
  */
-const press = async (p, loc, what, { on = p.f.page, list = false, sheet = false } = {}) => {
+const press = async (p: Person, loc: Locator, what: string, { on = p.f.page, list = false, sheet = false } = {}) => {
     if (!sheet && on === p.f.page) await answer(p).catch(() => false);
     loc = loc.first();
     await loc.waitFor({ state: "visible", timeout: T });
@@ -689,11 +729,11 @@ const press = async (p, loc, what, { on = p.f.page, list = false, sheet = false 
     return label;
 };
 /** Writes `text` into a field as a person does: a press in it, then the keys. */
-const type = async (p, loc, text, what, { on = p.f.page } = {}) => {
+const type = async (p: Person, loc: Locator, text: string, what: string, { on = p.f.page } = {}) => {
     await press(p, loc, what, { on });
     await on.keyboard.type(text, { delay: 15 });
 };
-const until = async (what, done, ms = T, between = async () => {}) => {
+const until = async <T,>(what: string, done: () => T | Promise<T>, ms = T, between: () => Promise<unknown> = async () => {}) => {
     for (const end = Date.now() + ms; ; ) {
         const got = await done();
         if (got) return got;
@@ -703,22 +743,22 @@ const until = async (what, done, ms = T, between = async () => {}) => {
     }
 };
 /** Waits for `done`, answering what the person is asked meanwhile. */
-const through = (p, what, done, ms = 90000) => until(what, done, ms, () => answer(p).catch(() => false));
+const through = <T,>(p: Person, what: string, done: () => Promise<T>, ms = 90000) => until(what, done, ms, () => answer(p).catch(() => false));
 
 // ------------------------------------------------------------------ Home: who it is, its home screen, the sign-in page
-const homeAccount = (page) => page.evaluate(() => window.__home?.account ?? null).catch(() => undefined);
+const homeAccount = (page: Page) => page.evaluate(() => window.__home?.account ?? null).catch(() => undefined);
 /** The tab of the profile in which Home is `name`'s (under either text of the account), if any. */
-const homeAs = async (f, name) => {
+const homeAs = async (f: Profile, name: string) => {
     for (const page of f.context.pages()) {
         if (page.isClosed() || hostOf(page) !== `home.${root}` || new URL(page.url()).pathname.startsWith("/common/enter")) continue;
         if (is(await homeAccount(page), name)) return page;
     }
     return undefined;
 };
-const signedOutHome = async (page) => hostOf(page) === `home.${root}` && (await homeAccount(page)) === null && (await page.getByText("Sign up / Sign in", { exact: true }).first().isVisible().catch(() => false));
-const atSignInPage = async (page) => hostOf(page) === `supervisor.${root}` && (await page.locator("#view-welcome:not([hidden]) #start-providers button, #acct-list:not([hidden]) [data-signup], button.si-btn:visible").first().isVisible().catch(() => false));
+const signedOutHome = async (page: Page) => hostOf(page) === `home.${root}` && (await homeAccount(page)) === null && (await page.getByText("Sign up / Sign in", { exact: true }).first().isVisible().catch(() => false));
+const atSignInPage = async (page: Page) => hostOf(page) === `supervisor.${root}` && (await page.locator("#view-welcome:not([hidden]) #start-providers button, #acct-list:not([hidden]) [data-signup], button.si-btn:visible").first().isVisible().catch(() => false));
 /** The vault's page, wherever it is (a window of its own, or the tab), from the press that opens it until `done()`. */
-const throughVault = (p, done, what, ms = 150000) => {
+const throughVault = <T,>(p: Person, done: () => Promise<T>, what: string, ms = 150000) => {
     let acted = "";
     return until(what, done, ms, async () => {
         for (const v of p.f.context.pages()) {
@@ -742,7 +782,7 @@ const throughVault = (p, done, what, ms = 150000) => {
  * THE SIGN-IN PAGE, IN THE TAB. Where the dock has taken the tab there by itself nothing is pressed; where Home is
  * nobody's and offers it, Home's own "Sign up / Sign in". How it was reached.
  */
-const toSignInPage = async (p) => {
+const toSignInPage = async (p: Person) => {
     const page = p.f.page;
     if (await atSignInPage(page)) return "the tab was at the sign-in page already";
     if (hostOf(page) !== `home.${root}`) await page.goto(`${HOME}/`);
@@ -751,9 +791,9 @@ const toSignInPage = async (p) => {
     return 'by Home\'s "Sign up / Sign in"';
 };
 /** What the sign-in page offers to press. */
-const offersOf = async (page) => (await page.locator("button.si-btn:visible").allInnerTexts().catch(() => [])).map(words);
+const offersOf = async (page: Page) => (await page.locator("button.si-btn:visible").allInnerTexts().catch(() => [])).map(words);
 /** A NEW ACCOUNT by the host's sign-up, from the sign-in page (as Supervisor ui/e2e/two-accounts.mjs walks it): ends in Home as `p.name`. */
-const signUp = async (p) => {
+const signUp = async (p: Person) => {
     const page = p.f.page;
     const from = promptsOf(p).length;
     // (A browser that lists an account: the way to a new one is a row under the accounts.)
@@ -773,11 +813,11 @@ const signUp = async (p) => {
     return `in Home as ${await homeAccount(home)}; the passkey was asked: ${prompts.join(", ")}`;
 };
 /** Home has settled as `p.name`: the store said the account's apps, and whether a welcome applies is decided. */
-const settled = (p) =>
+const settled = (p: Person) =>
     until(`Home did not settle as ${p.name} (the store's word of the account's apps, and whether a welcome applies)`, () =>
-        p.f.page.evaluate((texts) => texts.includes(window.__home?.account) && window.__home?.store?.read === true && window.__home?.welcomeKnown === "decided", textsOf(p.name)).catch(() => false),
+        p.f.page.evaluate((texts) => texts.includes(window.__home?.account ?? "") && window.__home?.store?.read === true && window.__home?.welcomeKnown === "decided", textsOf(p.name)).catch(() => false),
     );
-const homeScreenUp = (page) =>
+const homeScreenUp = (page: Page) =>
     page
         .evaluate(() => {
             const track = document.querySelector("#launcher-root:not([hidden]) #track");
@@ -785,11 +825,11 @@ const homeScreenUp = (page) =>
         })
         .catch(() => false);
 /**
- * HOME'S HOME SCREEN IN FRONT, as a person gets there (as Mail e2e/tonight.mjs has it): from the store's list by its
+ * HOME'S HOME SCREEN IN FRONT, as a person gets there (as Mail e2e/tonight.mts has it): from the store's list by its
  * "‹ Home"; with an app's page in front by the network's button, the bar's first, and its row "Home". Where it is in
  * front already nothing is pressed.
  */
-const homeScreen = async (p) => {
+const homeScreen = async (p: Person) => {
     const page = p.f.page;
     if (await homeScreenUp(page)) return;
     if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page.locator("#store-back"), 'the store\'s list: "‹ Home"');
@@ -800,7 +840,7 @@ const homeScreen = async (p) => {
     await until("Home's home screen did not come to the front", () => homeScreenUp(page));
 };
 /** CHAT, ADDED AS A PERSON ADDS AN APP: the App Store's icon on the home screen, "Chat" in the list's search, the row's "Add". What the row said. */
-const addChat = async (p) => {
+const addChat = async (p: Person) => {
     const page = p.f.page;
     await homeScreen(p);
     await press(p, page.locator('#track .slot[data-key="appstore"] .launch'), "the home screen: the App Store's icon");
@@ -819,9 +859,9 @@ const addChat = async (p) => {
     return said;
 };
 /** Chat in front in Home, with a page of its own there. */
-const chatInFront = async (p) => (await p.f.page.evaluate(() => window.__home?.active).catch(() => null)) === "chat" && !!chatMaybe(p);
+const chatInFront = async (p: Person) => (await p.f.page.evaluate(() => window.__home?.active).catch(() => null)) === "chat" && !!chatMaybe(p);
 /** CHAT, OPENED BY ITS ICON on Home's home screen. */
-const openByIcon = async (p) => {
+const openByIcon = async (p: Person) => {
     await homeScreen(p);
     await press(p, p.f.page.locator('#track .slot[data-key="chat"] .launch'), "the home screen: Chat's icon");
     await until(`Chat did not come up in Home for ${p.name}`, () => chatInFront(p), 90000);
@@ -829,25 +869,25 @@ const openByIcon = async (p) => {
 };
 
 // ------------------------------------------------------------------ Chat's page, in Home's dock
-const at = (p, id) => chat(p).locator(`[data-testid="${id}"]:visible`).first();
-const shows = (p, selector) => async () => (await chatMaybe(p)?.locator(selector).first().isVisible().catch(() => false)) || undefined;
-const bubble = (p, text) => chat(p).locator('[data-testid="message"]', { hasText: text }).first();
-const stateOf = (p, text) =>
+const at = (p: Person, id: string) => chat(p).locator(`[data-testid="${id}"]:visible`).first();
+const shows = (p: Person, selector: string) => async () => (await chatMaybe(p)?.locator(selector).first().isVisible().catch(() => false)) || undefined;
+const bubble = (p: Person, text: string) => chat(p).locator('[data-testid="message"]', { hasText: text }).first();
+const stateOf = (p: Person, text: string) =>
     bubble(p, text)
         .getAttribute("data-state")
         .catch(() => null);
-const requestOf = (p, text) => chat(p).locator('[data-testid="request-row"]', { hasText: text }).first();
+const requestOf = (p: Person, text: string) => chat(p).locator('[data-testid="request-row"]', { hasText: text }).first();
 /**
  * The account a row of the list (a conversation or a request) is with, as the page wrote it: the account it names
  * (`@name`), or, where the row has only a title, the title's words (a hashed account's row is titled with the text of
  * its number). Compared under either text of the account (`is`).
  */
-const accountOf = (row) => row.evaluate((el) => el.querySelector("[data-account]")?.getAttribute("data-account") ?? (el.querySelector(".row-title")?.textContent ?? "").trim(), undefined, { timeout: T });
+const accountOf = (row: Locator) => row.evaluate((el) => el.querySelector("[data-account]")?.getAttribute("data-account") ?? (el.querySelector(".row-title")?.textContent ?? "").trim(), undefined, { timeout: T });
 /**
  * THE FIRST USE: "Set up Chat" is the one screen and has one button; the press; what is asked then (Files: may Chat
  * keep its file) is answered; the list, which is empty.
  */
-const firstUse = async (p) => {
+const firstUse = async (p: Person) => {
     await until(`Chat's first screen ("Set up Chat") did not come for ${p.name}`, shows(p, '[data-testid="gate-setup"]'), T);
     const buttons = await chat(p).locator('[data-testid="gate-setup"] button:visible').allInnerTexts();
     check(buttons.length === 1, `the first screen has ${buttons.length} buttons: ${buttons.join(" / ")}`);
@@ -865,7 +905,7 @@ const firstUse = async (p) => {
     return `one button ("${words(buttons[0])}"); asked then: ${p.questions.slice(before.questions).map((q) => `${q.app}: "${q.words.slice(0, 120)}" [${q.pressed}]`).join(" | ") || "nothing"}; ${p.f.pushed.length - before.pushed} transaction(s); ${missing ? `Chat said "${missing}" of the address it was opened at; ` : ""}the list: "${empty}"`;
 };
 /** "New message", the account's name typed, its row: the conversation, and its id. */
-const startWith = async (p, peer) => {
+const startWith = async (p: Person, peer: string) => {
     await press(p, at(p, "nav-new"), "Chat: New message");
     if (p === C) border.cKnowsB = Date.now();
     await type(p, at(p, "people-filter"), peer, "New message: the search");
@@ -874,21 +914,23 @@ const startWith = async (p, peer) => {
     const state = await found.getAttribute("data-state");
     await press(p, found, `New message: ${peer}`, { list: true });
     await until("the conversation did not open", shows(p, '[data-testid="conversation"]'), T);
-    return { conv: await chat(p).locator('[data-testid="conversation"]').first().getAttribute("data-conv"), state };
+    const conv = await chat(p).locator('[data-testid="conversation"]').first().getAttribute("data-conv");
+    check(conv, "Missing conversation ID");
+    return { conv, state };
 };
 /** Writes `text` in the open conversation and presses Send; waits until its bubble says it was sent. Its state. */
-const send = async (p, text) => {
+const send = async (p: Person, text: string) => {
     await type(p, at(p, "composer-text"), text, "the message field");
     // (The button sends at every width; on a phone Enter makes a line.)
     await press(p, at(p, "send"), "Send");
-    return through(p, `${p.name}'s "${text}" was not sent (its bubble says "${await stateOf(p, text)}")`, async () => (["sent", "delivered", "read"].includes(await stateOf(p, text)) ? stateOf(p, text) : undefined), 60000);
+    return through(p, `${p.name}'s "${text}" was not sent (its bubble says "${await stateOf(p, text)}")`, async () => (["sent", "delivered", "read"].includes((await stateOf(p, text)) ?? "") ? stateOf(p, text) : undefined), 60000);
 };
 /**
  * "SIGN OUT", in the account's menu of Home's bar: with what is in front as it is, or (`fromHome`) from Home's home
  * screen. Where the tab rests then: at the sign-in page ("sign-in": the dock sent it there, or that page asked and
  * was answered) or in Home as nobody ("home"). The device's clock at the press.
  */
-const signOut = async (p, { fromHome }) => {
+const signOut = async (p: Person, { fromHome }: {fromHome:boolean}) => {
     const page = p.f.page;
     if (fromHome) await homeScreen(p);
     await press(p, page.locator("#me"), "Home's bar: the account's button");
@@ -920,7 +962,7 @@ const signOut = async (p, { fromHome }) => {
  * WHERE THE PERSON IS once Home has stopped changing what is in front: in Chat (a screen of Chat's own is drawn), or
  * elsewhere; with Home's own word of where.
  */
-const landed = async (p) => {
+const landed = async (p: Person) => {
     const page = p.f.page;
     const state = () => page.evaluate(() => ({ path: location.pathname, active: window.__home?.active ?? null, carried: window.__home?.carried ?? null, stray: window.__home?.stray ?? null, open: window.__home?.open ?? [], frames: window.__home?.frames ?? [] })).catch(() => ({}));
     let was = "",
@@ -939,7 +981,7 @@ const landed = async (p) => {
  * not open already, it holds the lines `mine` as the account's own and `theirs` as the other's. What the message
  * field holds is read, for the caller.
  */
-const ownChat = async (p, { who, conv, mine, theirs, how, others }) => {
+const ownChat = async (p: Person, { who, conv, mine, theirs, how, others }: Own) => {
     await through(p, `${who}'s Chat did not come to its own screens`, shows(p, '[data-testid="shell"]'), 120000);
     const open = async () => (await shows(p, `[data-testid="conversation"][data-conv="${conv}"]`)()) === true;
     await until(`${who}'s Chat drew neither its list nor a conversation`, async () => (await shows(p, '[data-testid="list"]')()) || (await shows(p, '[data-testid="conversation"], [data-testid="conversation-missing"]')()), T);
@@ -980,22 +1022,22 @@ const ownChat = async (p, { who, conv, mine, theirs, how, others }) => {
     const draft = await at(p, "composer-text").inputValue().catch(() => "(the field could not be read)");
     return { withB, wasOpen, draft, missing };
 };
-const shot = async (p, name) => {
+const shot = async (p: Person, name: string) => {
     if (shots) await p.f.page.screenshot({ path: `${shots}/${ENGINE}-${VIEW}-${p.label.replace(/\s+/g, "-")}-${name}.png` }).catch(() => {});
 };
 
 // ------------------------------------------------------------------ the walk
-let A, B, C, A2;
-let convAB, convBA, convCB;
+let A: Person, B: Person, C: Person, A2: Person;
+let convAB: string, convBA: string | null, convCB: string;
 /** The device's clock when A's "Sign out" was pressed, and when C's was. */
-let outA, outC;
+let outA: number, outC: number;
 try {
     const other = await profile("b");
     dev = await profile("device", true);
     B = seat("B", NAMES.B, other);
     A = seat("A", NAMES.A, dev);
 } catch (e) {
-    console.log(`FAIL ${tag} the browsers did not start — ${String(e?.message ?? e).slice(0, 600)}`);
+    console.log(`FAIL ${tag} the browsers did not start — ${String(e instanceof Error ? e.message : e).slice(0, 600)}`);
     for (const f of profiles) await f.context.close().catch(() => {});
     removeRun();
     process.exit(1);
@@ -1040,13 +1082,13 @@ await step(`A sees the answer, and types a draft that is not sent ("${DRAFT_A}")
     await through(A, `B's answer did not come to A's screen`, async () => (await bubble(A, ANSWER_B).isVisible().catch(() => false)) || undefined, 90000);
     await type(A, at(A, "composer-text"), DRAFT_A, "the message field (a draft)");
     // (The draft is the plugin's once the page has given it: heard, not waited a fixed time for.)
-    const given = await until(`the page did not give the draft to its plugin (set_draft with the draft's words was not heard: are the walk's ears on?)`, () => dev.notes.find((n) => n.way === "asked" && n.method === "set_draft" && n.has.includes("A's draft")), 30000);
+    const given = await until(`the page did not give the draft to its plugin (set_draft with the draft's words was not heard: are the walk's ears on?)`, () => dev.notes.find((n) => n.way === "asked" && n.method === "set_draft" && n.has?.includes("A's draft")), 30000);
     await until("the plugin did not answer set_draft", () => dev.notes.some((n) => n.way === "sent" && n.kind === "reply" && n.channel === given.channel && n.id === given.id && n.ok), 30000);
     await heardAll();
     const mine = since(0);
     // (What the rest of the walk leans on: the ears heard A's own things where they are A's to see.)
-    check(mine.some((n) => n.way === "screen" && n.has.includes("A's line") && n.has.includes("B's answer to A")), "the walk's ears did not see A's own conversation on A's screen: they are not on");
-    check(mine.some((n) => n.way === "sent" && n.kind === "reply" && n.has.includes("A's line")), "the walk's ears did not hear an answer with A's own line in it: they are not on");
+    check(mine.some((n) => n.way === "screen" && n.has?.includes("A's line") && n.has?.includes("B's answer to A")), "the walk's ears did not see A's own conversation on A's screen: they are not on");
+    check(mine.some((n) => n.way === "sent" && n.kind === "reply" && n.has?.includes("A's line")), "the walk's ears did not hear an answer with A's own line in it: they are not on");
     await shot(A, "draft");
     return `the draft is the plugin's; the device heard, in A's time: ${heardWords(mine)}; the page was told it runs as ${toldOf(mine).join(", ") || "nobody"}`;
 });
@@ -1059,18 +1101,18 @@ await step(`A signs out ${FROM_HOME ? "from Home's home screen" : "WITH CHAT IN 
     // it and still holds A's things. Looked at directly, now: a page that did not change made no note.
     const page = A.f.page;
     const offered = out.rests === "sign-in" ? await offersOf(page) : [];
-    const home = out.rests === "home" ? await page.evaluate(() => ({ path: location.pathname, active: window.__home?.active ?? null, open: window.__home?.open ?? [] })).catch(() => ({})) : undefined;
+    const home = out.rests === "home" ? await page.evaluate(() => ({ path: location.pathname, active: window.__home?.active ?? null, open: window.__home?.open ?? [] })).catch(() => undefined) : undefined;
     const still = out.rests === "home" ? chatMaybe(A) : undefined;
     const markup = still ? await still.content().catch(() => "") : "";
     const holds = MARKS.concat(more).filter((m) => m.of === "A" && markup.includes(m.text)).map((m) => m.id);
     const shown = still ? await still.locator("body").isVisible().catch(() => false) : false;
     const after = since(outA).filter((n) => n.way === "screen");
-    const lastOfAs = after.filter((n) => n.has.some((id) => markOf(id)?.of === "A")).at(-1);
+    const lastOfAs = after.filter((n) => n.has?.some((id) => markOf(id)?.of === "A")).at(-1);
     await shot(A, "signed-out");
     return `the menu had ${out.menu.length} rows (${out.menu.join(" / ")}); the tab rests ${
         out.rests === "sign-in"
             ? `AT THE SIGN-IN PAGE (${out.asks ? `which asked "Log out?" ${out.asks} time(s)` : "taken there by the dock, nothing asked"}), which offers ${JSON.stringify(offered)}`
-            : `IN HOME AS NOBODY: at ${home.path}, in front ${home.active ?? "Home's own page"}, open: ${JSON.stringify(home.open)}; Home reads "${words(await page.locator("body").innerText().catch(() => "")).slice(0, 200)}"; ${still ? `A PAGE OF CHAT'S IS STILL IN THE TAB (${shown ? "drawn" : "not drawn"}), and its markup holds ${holds.join(", ") || "nothing of A's"}; it reads "${words(await still.locator("body").innerText().catch(() => "")).slice(0, 200)}"` : "no page of Chat's is in the tab any more"}`
+            : `IN HOME AS NOBODY: at ${home?.path}, in front ${home?.active ?? "Home's own page"}, open: ${JSON.stringify(home?.open)}; Home reads "${words(await page.locator("body").innerText().catch(() => "")).slice(0, 200)}"; ${still ? `A PAGE OF CHAT'S IS STILL IN THE TAB (${shown ? "drawn" : "not drawn"}), and its markup holds ${holds.join(", ") || "nothing of A's"}; it reads "${words(await still.locator("body").innerText().catch(() => "")).slice(0, 200)}"` : "no page of Chat's is in the tab any more"}`
     }; after the press Chat's page changed ${after.length} time(s) while it was there${lastOfAs ? `, and still held A's things ${lastOfAs.at - outA} ms after the press` : ""}`;
 });
 
@@ -1087,7 +1129,7 @@ await step(`C (${C.name}) signs up IN THE SAME PROFILE, in the round the tab is 
     landedInChat = now.inChat;
     const page = C.f.page;
     await shot(C, "landed");
-    return `the sign-in page (${how}) offered ${JSON.stringify(offered)}; ${said}; C LANDED ${landedInChat ? "IN CHAT" : "NOT IN CHAT"}: Home's address ${now.path}, in front ${now.active ?? "Home's own page"}, kept for an app not added: ${JSON.stringify(now.carried)}, stray: ${JSON.stringify(now.stray)}, open: ${JSON.stringify(now.open)}; Home reads "${words(await page.locator("body").innerText().catch(() => "")).slice(0, 240)}"${chatMaybe(C) ? `; Chat's page reads "${words(await chatMaybe(C).locator("body").innerText().catch(() => "")).slice(0, 200)}"` : ""}`;
+    return `the sign-in page (${how}) offered ${JSON.stringify(offered)}; ${said}; C LANDED ${landedInChat ? "IN CHAT" : "NOT IN CHAT"}: Home's address ${now.path}, in front ${now.active ?? "Home's own page"}, kept for an app not added: ${JSON.stringify(now.carried)}, stray: ${JSON.stringify(now.stray)}, open: ${JSON.stringify(now.open)}; Home reads "${words(await page.locator("body").innerText().catch(() => "")).slice(0, 240)}"${chatMaybe(C) ? `; Chat's page reads "${words(await chat(C).locator("body").innerText().catch(() => "")).slice(0, 200)}"` : ""}`;
 });
 await step(`C ${landedInChat ? "is in Chat" : "adds Chat and opens it by its icon"}: A FIRST USE OF ITS OWN ("Set up Chat", its own question of Files, an EMPTY list), and nothing of A's or B's in Chat's page or sent to it`, async () => {
     const row = landedInChat ? "" : await addChat(C);
@@ -1095,13 +1137,14 @@ await step(`C ${landedInChat ? "is in Chat" : "adds Chat and opens it by its ico
     const first = await firstUse(C);
     await shot(C, "first-use");
     await heardAll();
+    check(border.afterA !== undefined, "Missing account transition");
     const mine = since(border.afterA);
     const screens = mine.filter((n) => n.way === "screen");
     const gates = gatesOf(mine);
     const told = toldOf(mine);
     const lacks = [
         gates[0] !== "gate-setup" ? `the first screen of Chat's that C met is ${gates[0] ?? "none"}, not "Set up Chat"` : "",
-        screens.some((n) => n.rows + n.requests > 0) ? `C's Chat drew ${Math.max(...screens.map((n) => n.rows))} conversation(s) and ${Math.max(...screens.map((n) => n.requests))} request(s) before C had any: "${screens.find((n) => n.rows + n.requests > 0).text}"` : "",
+        screens.some((n) => (n.rows ?? 0) + (n.requests ?? 0) > 0) ? `C's Chat drew ${Math.max(...screens.map((n) => n.rows ?? 0))} conversation(s) and ${Math.max(...screens.map((n) => n.requests ?? 0))} request(s) before C had any: "${screens.find((n) => (n.rows ?? 0) + (n.requests ?? 0) > 0)?.text}"` : "",
         screens.some((n) => n.knocks) ? `a knock was drawn on C's page: ${[...new Set(screens.map((n) => n.knocks).filter(Boolean))].join(" | ")}` : "",
         told.some((user) => !is(user, C.name)) ? `Chat's page was told it runs as ${told.join(", ")}: looked for ${textsOf(C.name).join(" or ")} only` : "",
         screens.length < 3 || !mine.some((n) => n.way === "sent" && n.kind === "reply") ? `the walk's ears heard too little of C's Chat to say anything (${heardWords(mine)})` : "",
@@ -1163,6 +1206,7 @@ await step(`A opens Chat: what A is asked is said; A's conversation with ${B.nam
     const { withB, wasOpen, draft } = await ownChat(A2, { who: "A", conv: convAB, mine: [LINE_A], theirs: [ANSWER_B], how: "after A came back" });
     await shot(A2, "back");
     await heardAll();
+    check(border.afterC !== undefined, "Missing account transition");
     const now = since(border.afterC);
     const told = toldOf(now);
     check(told.every((user) => is(user, A.name)), `Chat's page was told it runs as ${told.join(", ")}: looked for ${textsOf(A.name).join(" or ")} only`);
@@ -1174,12 +1218,12 @@ leaves(A2);
 
 // ------------------------------------------------------------------ 8 to 10: the account is changed WITH NO SIGN-OUT
 /** The rows of the account's menu that are ways to an account, as the open menu reads. */
-const waysOf = (page) =>
+const waysOf = (page: Page) =>
     page.evaluate(() =>
         [...document.querySelectorAll('#panel-me.open .head, #panel-me.open [data-switch], #panel-me.open [data-do="switch"], #panel-me.open [data-do="make-account"], #panel-me.open #me-new-account, #panel-me.open [data-do="sign-out"]')].map((el) => `${el.matches("[data-switch]") ? "(an account) " : ""}${(el.textContent ?? "").replace(/\s+/g, " ").trim()}`),
     );
 /** Home's own page said that it is the new account's: the turn's border. */
-const homeSays = async (turn) => {
+const homeSays = async (turn: Turn) => {
     const said = await until(`Home's own page did not say that it is ${NAMES[turn.who]}'s`, async () => {
         await heardAll();
         return dev.notes.find((n) => n.way === "home" && n.at >= turn.pressed && is(n.account, NAMES[turn.who]));
@@ -1191,11 +1235,11 @@ const homeSays = async (turn) => {
  * opened, whether Home's own page stayed, and what became of Chat's page (kept: the same document, told that it runs
  * as the new account; replaced: a new document), with every screen of Chat's own that was drawn meanwhile.
  */
-const howChanged = (turn, tab) => {
-    const of = (n) => n.way === "screen" || n.way === "sent";
+const howChanged = (turn: Turn, tab: Page) => {
+    const of = (n: Note) => n.way === "screen" || n.way === "sent";
     const after = since(turn.pressed);
-    const oldChat = dev.notes.findLast((n) => of(n) && n.at < turn.pressed)?.doc;
-    const oldHome = dev.notes.findLast((n) => n.way === "home" && n.at < turn.pressed)?.doc;
+    const oldChat = latest(dev.notes, (n) => of(n) && n.at < turn.pressed)?.doc;
+    const oldHome = latest(dev.notes, (n) => n.way === "home" && n.at < turn.pressed)?.doc;
     const fresh = [...new Set(after.filter(of).map((n) => n.doc))].filter((doc) => firstOf(doc) >= turn.pressed);
     const oldAfter = after.filter((n) => of(n) && n.doc === oldChat);
     const gone = dev.notes.find((n) => n.way === "gone" && n.doc === oldChat)?.at;
@@ -1212,17 +1256,17 @@ const howChanged = (turn, tab) => {
             told < Infinity
                 ? `WAS KEPT (the same document, told that it runs as the new account ${told - turn.pressed} ms after the press)${fresh.length ? `, and ${fresh.length} new document(s) came` : ""}`
                 : fresh.length
-                  ? `WAS REPLACED: ${fresh.length} new document(s), the first ${firstOf(fresh[0]) - turn.pressed} ms after the press; the old one was heard of ${oldAfter.length} more time(s) after the press${oldAfter.length ? ` (the last ${oldAfter.at(-1).at - turn.pressed} ms after it)` : ""} and ${gone === undefined ? "its end was not heard" : `ended ${gone - turn.pressed} ms after the press`}`
+                  ? `WAS REPLACED: ${fresh.length} new document(s), the first ${firstOf(fresh[0]) - turn.pressed} ms after the press; the old one was heard of ${oldAfter.length} more time(s) after the press${oldAfter.length ? ` (the last ${oldAfter[oldAfter.length - 1].at - turn.pressed} ms after it)` : ""} and ${gone === undefined ? "its end was not heard" : `ended ${gone - turn.pressed} ms after the press`}`
                   : "DID NOT COME AGAIN (no document of Chat's since the press)"
         }`,
         `the screens of Chat's own drawn since the press: ${gates.join(", ") || "none"}`,
     ].join("; ");
 };
 /** The things the caller reads of the documents of Chat's that are the new account's (loaded after the press, or told so). */
-const ofTurn = (turn) => since(turn.pressed).filter((n) => n.way !== "home" && ownerOf(n) === turn.who);
+const ofTurn = (turn: Turn) => since(turn.pressed).filter((n) => n.way !== "home" && ownerOf(n) === turn.who);
 
 const beside = seat("C, logged in beside A", NAMES.C, dev);
-let whose = "A";
+let whose: Choice = "A";
 await step(`A, WITH CHAT IN FRONT, logs in to C's account as well, with NO SIGN-OUT (the account's menu: "Log in to another account"; the sign-in page: "Log in as ${C.name}"; C's passkey): whose the tab is then is said; as C, C's own conversation and nothing of A's`, async () => {
     const p = beside;
     const page = p.f.page;
@@ -1231,7 +1275,7 @@ await step(`A, WITH CHAT IN FRONT, logs in to C's account as well, with NO SIGN-
     const ways = await waysOf(page);
     const way = page.locator('#panel-me.open [data-do="switch"]:visible');
     check(await way.count(), `THE ACCOUNT'S MENU HAS NO WAY TO ANOTHER ACCOUNT: it offers ${JSON.stringify(ways)}`);
-    const turn = { who: "C", before: "A", pressed: Date.now(), from: Infinity };
+    const turn: Turn = { who: "C", before: "A", pressed: Date.now(), from: Infinity };
     turns.push(turn);
     const said = await press(p, way, "the account's menu: another account");
     await until("the sign-in page did not come", () => atSignInPage(page));
@@ -1286,7 +1330,7 @@ leaves(beside);
  * account's own conversation, and nothing of the other's, from the first document of Chat's that is the new
  * account's. What the device did at the change is said.
  */
-const bySwitch = async (p, to, own) => {
+const bySwitch = async (p: Person, to: Choice, own: Own) => {
     const page = p.f.page;
     const name = NAMES[to];
     check(await chatInFront(p), `Chat is not in front in ${whose}'s Home`);
@@ -1294,12 +1338,12 @@ const bySwitch = async (p, to, own) => {
     const ways = await waysOf(page);
     const row = page.locator(textsOf(name).map((text) => `#panel-me.open [data-switch="${text}"]`).join(", "));
     check(await row.count(), `THE ACCOUNT'S MENU HAS NO ROW TO SWITCH TO ${name}: it offers ${JSON.stringify(ways)}`);
-    const turn = { who: to, before: whose, pressed: Date.now(), from: Infinity };
+    const turn: Turn = { who: to, before: whose, pressed: Date.now(), from: Infinity };
     turns.push(turn);
     const opened = dev.opened.length;
     const before = { prompts: promptsOf(p).length, questions: p.questions.length, pushed: p.f.pushed.length };
     await press(p, row, `the account's menu: "Switch account", ${name}`);
-    const asked = [];
+    const asked: Array<{question:string;pressed:string;where:string}> = [];
     const home = await throughVault(
         p,
         async () => {
@@ -1337,12 +1381,13 @@ const bySwitch = async (p, to, own) => {
         said: `the menu offered ${JSON.stringify(ways)}; THE SWITCHING PAGE ${asked.length ? `ASKED ${asked[0].where}: "${asked[0].question.slice(0, 200)}" ["${asked[0].pressed}"${asked.length > 1 ? `, PRESSED ${asked.length} TIMES: it did not take ${asked.length - 1}` : ""}]` : "asked nothing"}; passkey prompts: ${promptsOf(p).slice(before.prompts).join(", ") || "none"}; questions of apps: ${p.questions.length - before.questions}; transactions: ${p.f.pushed.length - before.pushed}; ${home !== page ? "Home came in ANOTHER tab; " : ""}${now.inChat ? `Chat is in front (Home's address ${now.path})` : `NOT in Chat (Home's address ${now.path}, in front ${now.active ?? "Home's own page"}): Chat was opened by its icon`}; ${howChanged(turn, page)}; ${got.missing ? `Chat said "${got.missing}" of the address it was opened at; ` : ""}the device heard, as ${to}: ${heardWords(mine)}`,
     };
 };
-const OWN = {
+const OWN: Record<Choice,Pick<Own,"who" | "mine" | "theirs">> = {
     A: { who: "A", mine: [LINE_A], theirs: [ANSWER_B] },
     C: { who: "C", mine: [LINE_C], theirs: [] },
 };
 // (Each way once: to the account the tab is not, and back. After step 8 the tab is C's, unless the step said otherwise.)
-for (const to of whose === "C" ? ["A", "C"] : ["C", "A"]) {
+const sequence = (current: Choice): Choice[] => current === "C" ? ["A", "C"] : ["C", "A"];
+for (const to of sequence(whose)) {
     const p = seat(`${to}, by "Switch account"`, NAMES[to], dev);
     await step(
         to === "A"

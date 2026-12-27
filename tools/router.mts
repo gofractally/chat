@@ -1,4 +1,5 @@
 // Regenerate the offline router and icons. React is supplied once by PsiDE.
+import process from "node:process";
 import {build} from "esbuild";
 import {readFile,writeFile} from "node:fs/promises";
 const file = "../ui/vendor/router.mjs";

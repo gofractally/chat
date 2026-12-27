@@ -1,8 +1,8 @@
-// group-info.mjs: THE GROUP'S SHEET AND THE PEOPLE SEARCH, as they are drawn: wide and narrow, light and dark, in a
+// group-info.mts: THE GROUP'S SHEET AND THE PEOPLE SEARCH, as they are drawn: wide and narrow, light and dark, in a
 // headless Chromium through the Home dock against the scratch chain, AND THE SAME MARKUP AND STYLESHEET IN A
 // HEADLESS WEBKIT (the engine of Safari), where the search row once came apart.
 //
-//   TAG=after node native/e2e/group-info.mjs
+//   TAG=after node native/e2e/group-info.mts
 //
 // WHAT IT PROVES
 //   - The search row is ONE row in both engines: the magnifier left of the field, at the same height, and the
@@ -17,15 +17,18 @@
 // it draws; it does not run the page. Only a WebKit build that is already on this machine is used.
 //
 // Two NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import process from "node:process";
+import type { Browser, Frame, Page } from "playwright-core";
+import type { ChatLibrary, Poll, Viewport, Device } from "./fixtures";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { createRequire } from "node:module";
 
 // The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
 const libPath = process.env.CHAT_LIB;
 if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
-const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } = await import(libPath);
+const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf }: ChatLibrary = await import(libPath);
 // (Asked before anything runs: the WebKit half at the end needs it.)
 if (!process.env.PLAYWRIGHT_CORE) throw new Error("PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core");
 
@@ -34,35 +37,39 @@ const TAG = process.env.TAG ?? "after";
 fs.mkdirSync(SHOTS, { recursive: true });
 
 let failed = 0;
-const say = (ok, what, detail = "") => {
+const say = (ok: unknown, what: string, detail = "") => {
     if (!ok) failed++;
     console.log(`${ok ? "PASS" : "FAIL"} ${what}${detail ? `  [${detail}]` : ""}`);
     return ok;
 };
-const note = (text) => console.log(`     ${text}`);
-const flat = (text) => text.replace(/\s+/g, " ").trim();
-const hold = (ok, text) => {
+const note = (text: string) => console.log(`     ${text}`);
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+function hold(ok: unknown, text: string): asserts ok {
     if (!ok) throw new Error(text);
+}
+const devices: Device[] = [];
+const F = (d: Device) => {
+    const frame = appFrame(d, "chat");
+    if (!frame) throw Error("No Chat frame on " + d.label);
+    return frame;
 };
-const devices = [];
-const F = (d) => appFrame(d, "chat");
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
-const step = async (what, fn) => {
+const sheetOf = (d: Device) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
+const step = async (what: string, fn: () => Promise<unknown>) => {
     const t0 = Date.now();
     try {
         const detail = await fn();
         return say(true, what, `${detail ? `${detail}; ` : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
     } catch (e) {
-        say(false, what, String(e.message ?? e).split("\n")[0].slice(0, 600));
+        say(false, what, String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 600));
         for (const d of devices) {
             await d.page.screenshot({ path: path.join(SHOTS, `${TAG}-fail-${failed}-${d.label}.png`) }).catch(() => undefined);
-            const frame = F(d);
+            const frame = appFrame(d, "chat");
             note(`${d.label} shows: ${frame ? flat(await frame.locator("body").innerText({ timeout: 3000 }).catch(() => "?")).slice(0, 400) : "(no Chat frame)"}`);
         }
         return false;
     }
 };
-const watch = (d) => {
+const watch = (d: Device) => {
     d.watching = (async () => {
         while (!d.closed) {
             await sleep(200);
@@ -77,39 +84,39 @@ const watch = (d) => {
         }
     })();
 };
-const device = async (browser, label, size) => {
-    const d = await newDevice(browser, { ...size, label });
+const device = async (browser: Browser, label: string, size: Viewport) => {
+    const d: Device = Object.assign(await newDevice(browser, { ...size, label }), {closed: false, answers: {}, asked: []});
     devices.push(d);
-    d.closed = false;
     watch(d);
     return d;
 };
-const wait = (what, fn, ms = 30000) => until(what, fn, ms, 200);
-const openChat = async (d, at = "/") => {
+const wait = <T,>(what: string, fn: Poll<T>, ms = 30000) => until(what, fn, ms, 200);
+const openChat = async (d: Device, at = "/") => {
     await openApp(d, "chat", { path: at });
-    await until(`${d.account}'s Chat to show its list`, async () => ((await F(d)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
+    await until(`${d.account}'s Chat to show its list`, async () => ((await appFrame(d, "chat")?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
     return F(d);
 };
-const at = (d, id) => F(d).locator(`[data-testid="${id}"]`);
-const person = (d, account) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
+const at = (d: Device, id: string) => F(d).locator(`[data-testid="${id}"]`);
+const person = (d: Device, account: string) => F(d).locator(`[data-testid="person"][data-person="${account}"]`);
 
 const WIDE = { width: 1280, height: 860 };
 const NARROW = { width: 393, height: 852 };
 
 /** Where the magnifier and the field of the search row are, in the frame `f` (a Frame, or a Page of WebKit). */
-const searchRow = (f) =>
+const searchRow = (f: Frame | Page) =>
     f.evaluate(() => {
         const field = document.querySelector('[data-testid="people-filter"]');
         if (!field) return null;
         const row = field.closest("label, .search, [data-search-row]") ?? field.parentElement;
+        if (!row) return null;
         const icon = row.querySelector("svg");
-        const box = (el) => (el ? (({ x, y, width, height }) => ({ x, y, width, height }))(el.getBoundingClientRect()) : null);
+        const box = (el: Element | null) => (el ? (({ x, y, width, height }) => ({ x, y, width, height }))(el.getBoundingClientRect()) : null);
         return { row: box(row), icon: box(icon), field: box(field), direction: getComputedStyle(row).flexDirection };
     });
 /** THE ROW IS ONE ROW: the magnifier left of the field, their middles at one height, the field most of the row. */
-const oneRow = (r) => {
+const oneRow = (r: Awaited<ReturnType<typeof searchRow>>) => {
     hold(r && r.icon && r.field && r.row, "there is no search row with a magnifier and a field");
-    const middle = (b) => b.y + b.height / 2;
+    const middle = (b: {y:number;height:number}) => b.y + b.height / 2;
     hold(r.icon.x + r.icon.width <= r.field.x + 1, `the magnifier (x ${r.icon.x.toFixed(0)}..${(r.icon.x + r.icon.width).toFixed(0)}) is not left of the field (x ${r.field.x.toFixed(0)})`);
     hold(Math.abs(middle(r.icon) - middle(r.field)) <= 3, `the magnifier's middle is at ${middle(r.icon).toFixed(0)}, the field's at ${middle(r.field).toFixed(0)}`);
     hold(r.field.width >= r.row.width * 0.7, `the field is ${r.field.width.toFixed(0)} px of a row of ${r.row.width.toFixed(0)}`);
@@ -117,14 +124,15 @@ const oneRow = (r) => {
 };
 
 /** The frame's document for another engine: its markup without scripts, and the stylesheets it has, as text. */
-const snapshot = (f) =>
+const snapshot = (f: Frame) =>
     f.evaluate(async () => {
-        const sheets = await Promise.all([...document.querySelectorAll('link[rel="stylesheet"]')].map((link) => fetch(link.href).then((r) => r.text())));
+        const sheets = await Promise.all([...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].map((link) => fetch(link.href).then((r) => r.text())));
         const copy = document.documentElement.cloneNode(true);
+        if (!(copy instanceof HTMLElement)) throw Error("Missing document root");
         copy.querySelectorAll("script, link").forEach((el) => el.remove());
         // (What is typed is a property, not markup: it is written into the copy.)
-        const typed = [...document.querySelectorAll("input, textarea")].map((el) => el.value);
-        [...copy.querySelectorAll("input, textarea")].forEach((el, i) => (el.tagName === "TEXTAREA" ? (el.textContent = typed[i]) : el.setAttribute("value", typed[i] ?? "")));
+        const typed = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")].map((el) => el.value);
+        [...copy.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")].forEach((el, i) => (el.tagName === "TEXTAREA" ? (el.textContent = typed[i]) : el.setAttribute("value", typed[i] ?? "")));
         // (Pictures by an address only this page has are not another engine's to draw.)
         copy.querySelectorAll('img[src^="blob:"]').forEach((el) => el.removeAttribute("src"));
         return { html: copy.outerHTML, css: sheets.join("\n"), root: document.documentElement.className };
@@ -137,10 +145,10 @@ const browser = await launch();
 const A = await device(browser, "maker", WIDE);
 const B = await device(browser, "joiner", NARROW);
 /** What WebKit is given to draw: { name, size, scheme, html, css }. */
-const forWebkit = [];
+const forWebkit: (Awaited<ReturnType<typeof snapshot>> & { name: string; size: Viewport; scheme: "light" | "dark"; search?: boolean })[] = [];
 
 try {
-    for (const [d, name] of [[A, maker], [B, joiner]]) if (!(await step(`${name} signs up`, async () => void (await signUp(d, name))))) throw new Error("stopped");
+    for (const [d, name] of [[A, maker], [B, joiner]] as const) if (!(await step(`${name} signs up`, async () => void (await signUp(d, name))))) throw new Error("stopped");
     for (const d of [A, B]) {
         if (!(await step(`${d.account} opens Chat for the first time`, async () => {
             const f = await openChat(d);
@@ -162,8 +170,8 @@ try {
         await wait("two members", async () => (await at(A, "member").count()) === 2);
     }))) throw new Error("stopped");
 
-    for (const [size, sizeName] of [[WIDE, "wide"], [NARROW, "narrow"]]) {
-        for (const scheme of ["light", "dark"]) {
+    for (const [size, sizeName] of [[WIDE, "wide"], [NARROW, "narrow"]] as const) {
+        for (const scheme of ["light", "dark"] as const) {
             await step(`the group's sheet, ${sizeName} and ${scheme}: drawn, and with "Add people" open the search row is one row`, async () => {
                 await A.page.setViewportSize(size);
                 await A.page.emulateMedia({ colorScheme: scheme });
@@ -210,7 +218,7 @@ try {
         return row;
     });
 } catch (e) {
-    say(false, "the walk", String(e.message ?? e).split("\n")[0]);
+    say(false, "the walk", String(e instanceof Error ? e.message : e).split("\n")[0]);
 } finally {
     for (const d of devices) {
         d.closed = true;
@@ -221,8 +229,9 @@ try {
 
 // ------------------------------------------------------------------ the same, drawn by WebKit
 // playwright-core is found from PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core.
+if (!process.env.PLAYWRIGHT_CORE) throw Error("Set PLAYWRIGHT_CORE");
 const require = createRequire(path.join(process.env.PLAYWRIGHT_CORE, "node_modules") + path.sep);
-const { webkit } = require("playwright-core");
+const { webkit }: typeof import("playwright-core") = require("playwright-core");
 const there = (() => {
     try {
         return fs.existsSync(webkit.executablePath());

@@ -500,7 +500,7 @@ group operation signed at a key version this device never saw and the chain no l
 
 1. Contacts approval dead end (no button for `resolve`); Chat asks only on an explicit name search; first-run prompt list.
 2. (A) A group may be created with only its creator, members added later; "Notes to self" (1:1 with one's own account).
-   BUILT (core tests, plugin tests `tests/solo.rs`, page tests, `e2e/solo.mjs`).
+   BUILT (core tests, plugin tests `tests/solo.rs`, page tests, `native/e2e/solo.mts`).
    (B1) Any EXISTING account is recognised in the picker: no such account / exists but cannot receive sealed
    messages yet (say what happens) / ready; one's own account is listed. BUILT: the query `accountsOf`, the
    picker's three cases, and the message to an account with no key held until it has one (above).
@@ -511,7 +511,7 @@ group operation signed at a key version this device never saw and the chain no l
    button... also, where do I set the group icon?" BUILT: the New group form starts with its maker in the member
    list ("You", not removable), "+" opens the same picker, Create needs only a name, the cap is said only when
    reached; a group has a picture (above, "A group's picture"), chosen in the form and changed or removed by any
-   member on the group's sheet (core tests, plugin tests `tests/pictures.rs`, page tests, `e2e/group-picture.mjs`).
+   member on the group's sheet (core tests, plugin tests `tests/pictures.rs`, page tests, `native/e2e/group-picture.mts`).
 3. Stage C (direct channels over the dock's introducer, typing, receipts, own-device convergence), stage E (calls).
 4. Stage G, public rooms: registry on chain (name, title, description, branding, creator, admins, bans, keeper),
    landing page "Rooms" with the person's conversations one press away, a room page, lines signed and checked

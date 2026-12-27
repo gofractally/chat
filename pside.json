@@ -150,6 +150,7 @@
   ],
   "web": {
     "workers": {
+      "preferences.js": "ui/prepaint.ts",
       "room-miner.js": "ui/src/rooms/work/worker.ts"
     }
   },

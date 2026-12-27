@@ -2,7 +2,7 @@
   "name": "chat-source-tools",
   "version": "1.0.0",
   "private": true,
-  "scripts": {"vendor":"node router.mjs"},
+  "scripts": {"vendor":"node router.mts"},
   "devDependencies": {
     "lucide-react": "0.475.0",
     "esbuild": "0.28.2",

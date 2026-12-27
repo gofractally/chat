@@ -17,7 +17,7 @@ import { supervisedRtc } from "./rtc/supervised";
 import "./chat.css";
 
 // (The person's Dark / Auto / Light is applied by common-lib's `preferences`, from the page's first script on
-// (`/common/preferences.js` in index.html) and whenever it changes: the scheme's class on the root, which chat.css
+// (`/preferences.js` in index.html) and whenever it changes: the scheme's class on the root, which chat.css
 // has both palettes for. Nothing here chooses a scheme or keeps one.)
 
 // CHAT IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one hand-over every app makes): at

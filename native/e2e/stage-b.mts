@@ -1,10 +1,10 @@
-// stage-b.mjs: Chat's stages A and B (and D as far as the mailbox carries it) in a headless Chromium, through
+// stage-b.mts: Chat's stages A and B (and D as far as the mailbox carries it) in a headless Chromium, through
 // the Home dock, against the scratch chain (made outside this repository; CHAT_LIB names its e2e library).
 //
-//   node native/e2e/stage-b.mjs
+//   node native/e2e/stage-b.mts
 //
 // Three NEW accounts each run. Everything is pressed and typed in the app's frame and read from what the frame
-// shows; the chain is asked directly where a step says so (pql-cli.mjs). PASS / FAIL / SKIP lines; exit 1 on FAIL.
+// shows; the chain is asked directly where a step says so (pql-cli.mts). PASS / FAIL / SKIP lines; exit 1 on FAIL.
 //
 // WHAT THE COSTS HERE ARE OF. Since stage C two devices whose pages are both open in the dock connect directly
 // once a request is accepted, and what they then say to each other costs no transaction: every step from B3 on
@@ -12,17 +12,21 @@
 // costs are measured in one step (B3m) with the other side AWAY each time, which is when the mailbox is used:
 // those lines say MAILBOX, and the step fails if no transaction was counted.
 // Pictures: SHOTS, or the system's temporary folder under chat-e2e/stage-b.
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import zlib from "node:zlib";
-import { fixture } from "./platform.mjs";
+import process from "node:process";
+import { Buffer } from "node:buffer";
+import type { Browser } from "playwright-core";
+import type { ChatLibrary, Poll, MeteredDevice as Device, QueryData, ResourceResponse, PushResponse, Sheet } from "./fixtures";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as zlib from "node:zlib";
+import { fixture } from "./platform.mts";
 import { execFileSync } from "node:child_process";
 
 // The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
 const libPath = process.env.CHAT_LIB;
 if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
-const { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } = await import(libPath);
+const { launch, newDevice, signUp, signIn, openApp, appFrame, testName, until, sleep, originOf }: ChatLibrary = await import(libPath);
 const { openSettingsAt, leaveSettings } = await fixture("Home/ui/e2e/settings-steps.mjs");
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -31,21 +35,21 @@ fs.mkdirSync(SHOTS, { recursive: true });
 const UPTO = Number(process.env.UPTO ?? 99);
 
 let failed = 0;
-const say = (ok, what, detail = "") => {
+const say = (ok: unknown, what: string, detail = "") => {
     if (!ok) failed++;
     console.log(`${ok ? "PASS" : "FAIL"} ${what}${detail ? `  [${detail}]` : ""}`);
     return ok;
 };
-const skip = (what, why) => console.log(`SKIP ${what}: ${why}`);
-const note = (text) => console.log(`     ${text}`);
-const step = async (what, fn) => {
+const skip = (what: string, why: string) => console.log(`SKIP ${what}: ${why}`);
+const note = (text: string) => console.log(`     ${text}`);
+const step = async (what: string, fn: () => Promise<unknown>) => {
     const t0 = Date.now();
     for (const d of devices) d.doing = what.slice(0, 70);
     try {
         const detail = await fn();
         return say(true, what, `${detail ? `${detail}; ` : ""}${((Date.now() - t0) / 1000).toFixed(1)} s`);
     } catch (e) {
-        say(false, what, String(e.message ?? e).split("\n")[0].slice(0, 600));
+        say(false, what, String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 600));
         // What each device shows when a step fails: a picture, and the words of the app's frame and of a sheet.
         for (const d of devices) {
             await d.page.screenshot({ path: path.join(SHOTS, `fail-${failed}-${d.label}.png`) }).catch(() => undefined);
@@ -61,32 +65,32 @@ const step = async (what, fn) => {
     }
 };
 /** Every device of the walk (for the pictures of a failure). */
-const devices = [];
-const hold = (ok, text) => {
+const devices: Device[] = [];
+function hold(ok: unknown, text: string): asserts ok {
     if (!ok) throw new Error(text);
-};
-const flat = (text) => text.replace(/\s+/g, " ").trim();
+}
+const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
 // ------------------------------------------------------------------ the chain, asked directly
 
 /** One query of Chat's query service (pql only), as `token`'s account or as nobody. */
-const chat = (query, token) => {
-    const out = execFileSync(process.execPath, ["--experimental-transform-types", "--no-warnings", path.join(HERE, "pql-cli.mjs"), originOf("chat"), query, ...(token ? [token] : [])], { encoding: "utf8" });
-    const answer = JSON.parse(out);
+const chat = (query: string, token?: string) => {
+    const out = execFileSync(process.execPath, ["--experimental-transform-types", "--no-warnings", path.join(HERE, "pql-cli.mts"), originOf("chat"), query, ...(token ? [token] : [])], { encoding: "utf8" });
+    const answer: { data: QueryData; errors?: {message:string}[] } = JSON.parse(out);
     if (answer.errors?.length) throw new Error(`chat's query service: ${answer.errors[0].message}`);
     return answer.data;
 };
-const isKey = (key) => Array.isArray(key) && key.length === 33 && [2, 3].includes(key[0]) && key.every(b => Number.isInteger(b) && b >= 0 && b <= 255);
-const keysOf = (account) => chat(`{ keys(account: "${account}") { account version encKey signKey setAt } }`).keys;
+const isKey = (key: unknown) => Array.isArray(key) && key.length === 33 && [2, 3].includes(key[0]) && key.every(b => Number.isInteger(b) && b >= 0 && b <= 255);
+const keysOf = (account: string) => chat(`{ keys(account: "${account}") { account version encKey signKey setAt } }`).keys;
 /**
  * The mails in the account's inbox on the chain, asked AS THE ACCOUNT: with a token the device's own host sent the
  * node (the host's requests for chat are made in its worker, which this walk cannot watch, so the tokens seen for
  * the network's other apps are tried, the newest first, and the one chat takes is kept).
  */
-const inboxOf = (device) => {
+const inboxOf = (device: Device) => {
     const query = `{ inbox(user: "${device.account}", first: 50) { edges { node { id from size expires } } } }`;
     let last;
-    for (const token of [device.chatToken, ...[...device.seenTokens].reverse()].filter(Boolean)) {
+    for (const token of [device.chatToken, ...[...device.seenTokens].reverse()].filter((t): t is string => !!t)) {
         try {
             const rows = chat(query, token).inbox.edges.map((e) => e.node);
             device.chatToken = token;
@@ -98,15 +102,15 @@ const inboxOf = (device) => {
     throw last ?? new Error("no token of the account's was seen");
 };
 /** The account's resources as `vserver` says them to the account itself (a token of the device's host, as above). */
-const resources = async (device) => {
+const resources = async (device: Device) => {
     let last = "no token of the account's was seen";
-    for (const token of [device.vserverToken, ...[...device.seenTokens].reverse()].filter(Boolean)) {
+    for (const token of [device.vserverToken, ...[...device.seenTokens].reverse()].filter((t): t is string => !!t)) {
         const r = await fetch(`${originOf("vserver")}/graphql`, {
             method: "POST",
             headers: { "Content-Type": "application/graphql", Authorization: token },
             body: `{ userResources(account: "${device.account}") { balance balanceUnits billingEvents } }`,
         });
-        const j = await r.json().catch(() => null);
+        const j: ResourceResponse | null = await r.json().catch(() => null);
         if (j?.data?.userResources) {
             device.vserverToken = token;
             return j.data.userResources;
@@ -119,10 +123,10 @@ const resources = async (device) => {
 };
 
 /** A small valid PNG (RGB, random dots, so that it is a few hundred bytes whatever the compression). */
-const tinyPng = (width, height) => {
+const tinyPng = (width: number, height: number) => {
     const raw = Buffer.alloc((width * 3 + 1) * height);
     for (let y = 0; y < height; y++) for (let x = 0; x < width * 3; x++) raw[y * (width * 3 + 1) + 1 + x] = Math.floor(Math.random() * 256);
-    const chunk = (type, data) => {
+    const chunk = (type: string, data: Uint8Array) => {
         const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
         const head = Buffer.alloc(4);
         head.writeUInt32BE(data.length);
@@ -140,14 +144,12 @@ const tinyPng = (width, height) => {
 // ------------------------------------------------------------------ a device
 
 /** A device, with what this walk watches: the tokens its host uses, the transactions it pushes, errors. */
-const device = async (browser, options) => {
-    const d = await newDevice(browser, options);
-    d.tokens = {};
-    d.seenTokens = new Set();
-    d.pushed = [];
-    d.posts = new Map();
+const device = async (browser: Browser, options: {label: string}) => {
+    const d: Device = Object.assign(await newDevice(browser, options), {
+        tokens: {}, seenTokens: new Set<string>(), pushed: [], posts: new Map<string,number>(),
+        notApplied: [], did: [], closed: false, opened: 0,
+    });
     devices.push(d);
-    d.closed = false;
     const close = d.close;
     d.close = async () => ((d.closed = true), await d.answering, close());
     answerSheets(d);
@@ -167,37 +169,36 @@ const device = async (browser, options) => {
         }
     });
     // What the node answered each pushed transaction (packages/system/Transact/PUSH-LEVELS.md): kept where it is not "ok".
-    d.notApplied = [];
     d.context.on("response", async (r) => {
         if (!new URL(r.url()).pathname.endsWith("/push_transaction")) return;
         const text = await r.text().catch(() => "");
-        let reply = null;
+        let reply: PushResponse | null = null;
         try {
             reply = JSON.parse(text);
         } catch {
             // (not JSON: said as it is)
         }
         if (r.status() !== 200 || reply?.outcome !== "ok") {
-            const actions = (reply?.trace?.actionTraces?.[0]?.innerTraces ?? []).map((t) => t?.inner?.ActionTrace?.action).filter((a) => a && a.service !== "transact").map((a) => `${a.service}.${a.method}`);
+            const actions = (reply?.trace?.actionTraces?.[0]?.innerTraces ?? []).map((t) => t?.inner?.ActionTrace?.action).filter((a): a is NonNullable<typeof a> => !!a && a.service !== "transact").map((a) => `${a.service}.${a.method}`);
             const errors = [...text.matchAll(/"error":"((?:[^"\\]|\\.)+)"/g)].map((m) => m[1]);
             d.notApplied.push(`at ${new Date().toISOString().slice(11, 23)}, during "${d.doing ?? ""}": HTTP ${r.status()} level ${reply?.level} outcome ${reply?.outcome}${actions.length ? `, actions ${[...new Set(actions)].join(" ")}` : ""}; error: ${errors.at(-1) ?? text.replace(/\s+/g, " ").slice(0, 300)}`);
         }
     });
     return d;
 };
-const shot = (d, name) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
+const shot = (d: Device, name: string) => d.page.screenshot({ path: path.join(SHOTS, `${name}.png`) }).catch(() => undefined);
 /** The errors the device's pages said (console errors, uncaught errors, HTTP 4xx/5xx) since `from`. */
-const errorsOf = (d, from = 0) => d.log.slice(from).filter((l) => /^\[(console\.error|pageerror|http )/.test(l));
+const errorsOf = (d: Device, from = 0) => d.log.slice(from).filter((l) => /^\[(console\.error|pageerror|http )/.test(l));
 
 /** A sheet of another app that the dock shows (its `approve.html`), if one is up. */
-const sheetOf = (d) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
+const sheetOf = (d: Device) => d.page.frames().find((f) => f.url().includes("/approve.html") && !f.isDetached());
 /**
  * WHAT A PERSON IS ASKED. For as long as the device is open, every sheet another app puts up over Chat is read,
  * kept in `asked[account]`, and answered as a person who agrees answers: its "Allow ..." button; where the sheet
  * offers no answer, the dock's own "Not now".
  */
-const asked = {};
-const answerSheets = (d) => {
+const asked: Record<string, Sheet[]> = {};
+const answerSheets = (d: Device) => {
     const answered = new Set();
     let seen = { url: "", text: "", at: 0 };
     d.answering = (async () => {
@@ -232,26 +233,30 @@ const answerSheets = (d) => {
                 if (gone && d.putOff) (d.putOff--, answered.delete(sheet.url()));
             } catch (e) {
                 // (The page went on meanwhile: looked at again.)
-                if (process.env.DEBUG) console.log(`     (sheet of ${d.label}: ${String(e.message).split("\n")[0]})`);
+                if (process.env.DEBUG) console.log(`     (sheet of ${d.label}: ${String(e instanceof Error ? e.message : e).split("\n")[0]})`);
             }
         }
     })();
 };
-const saidAsked = (name, from = 0) => {
+const saidAsked = (name: string, from = 0) => {
     for (const q of (asked[name] ?? []).slice(from)) note(`${name} was asked by "${q.app}"${q.during ? ` (during ${q.during})` : ""}: "${q.text}"  -> pressed "${q.button}"`);
     return (asked[name] ?? []).length;
 };
 
 /** Chat in the dock, at its list: through whatever the first open asks. Returns the frame. */
-const openChat = async (d, at = "/") => {
+const openChat = async (d: Device, at = "/") => {
     const t0 = Date.now();
     await openApp(d, "chat", { path: at });
     await until(`${d.account}'s Chat to show its list`, async () => ((await appFrame(d, "chat")?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000, 250);
     d.opened = Date.now() - t0;
-    return appFrame(d, "chat");
+    return F(d);
 };
-const F = (d) => appFrame(d, "chat");
-const gateOf = async (d) => (await F(d)?.locator('[data-testid^="gate-"]').first().getAttribute("data-testid").catch(() => null)) ?? null;
+const F = (d: Device) => {
+    const frame = appFrame(d, "chat");
+    if (!frame) throw Error("No Chat frame on " + d.label);
+    return frame;
+};
+const gateOf = async (d: Device) => (await appFrame(d, "chat")?.locator('[data-testid^="gate-"]').first().getAttribute("data-testid").catch(() => null)) ?? null;
 
 // ------------------------------------------------------------------ the walk
 
@@ -260,8 +265,8 @@ console.log(`accounts: ${alice}, ${bob}, ${carol}   chain: ${originOf("home")}  
 const browser = await launch();
 const A = await device(browser, { label: "alice" });
 let B = await device(browser, { label: "bob" });
-const told = {};
-const who = [
+const told: Record<string, number> = {};
+const who: [Device, string][] = [
     [A, alice],
     [B, bob],
 ];
@@ -296,7 +301,7 @@ try {
 
     // ================================================================ STAGE B
     // What each account's device pushed and what it cost, around one thing done.
-    const meter = async (devices) => {
+    const meter = async (devices: Device[]) => {
         const before = await Promise.all(devices.map(async (d) => ({ d, pushed: d.pushed.length, res: await resources(d) })));
         return async () =>
             (await Promise.all(
@@ -308,25 +313,31 @@ try {
             ));
     };
     /** How it travelled, from what was counted: nothing by the chain is the direct channel. */
-    const travelled = (rows) => (!rows ? "not measured" : rows.every((r) => r.transactions === 0) ? "DIRECT, over the channel: no transaction" : "MAILBOX, by the chain");
-    const costWords = (rows) => rows.map((r) => `${r.account}: ${r.transactions} transaction(s), ${r.cost === null ? "fuel ?" : `${r.cost.toFixed(4)} psi of fuel`}`).join("; ");
-    const measured = {};
+    type Costs = Awaited<ReturnType<Awaited<ReturnType<typeof meter>>>>;
+    interface Measurements {
+        send: Costs; send2: Costs; accept: Costs; delivered: Costs; read: Costs; picture: Costs; group: Costs;
+        mailSend: Costs; mailReceived: Costs; mailRead: Costs; mailAcks: Costs;
+        sendMs: number; shownMs: number; shown2Ms: number; deliveredMs: number; readMs: number; reopenMs: number;
+    }
+    const travelled = (rows?: Costs) => (!rows ? "not measured" : rows.every((r) => r.transactions === 0) ? "DIRECT, over the channel: no transaction" : "MAILBOX, by the chain");
+    const costWords = (rows: Costs) => rows.map((r) => `${r.account}: ${r.transactions} transaction(s), ${r.cost === null ? "fuel ?" : `${r.cost.toFixed(4)} psi of fuel`}`).join("; ");
+    const measured: Partial<Measurements> = {};
 
-    const wait = (d, what, fn, ms = 60000) => until(what, fn, ms, 200);
-    const msg = (d, text) => F(d).locator('[data-testid="message"]', { hasText: text });
-    const stateOf = (d, text) => msg(d, text).first().getAttribute("data-state");
-    const type = async (d, text) => {
+    const wait = <T,>(d: Device, what: string, fn: Poll<T>, ms = 60000) => until(what, fn, ms, 200);
+    const msg = (d: Device, text: string) => F(d).locator('[data-testid="message"]', { hasText: text });
+    const stateOf = async (d: Device, text: string) => (await msg(d, text).first().getAttribute("data-state")) ?? "";
+    const type = async (d: Device, text: string) => {
         const box = F(d).locator('[data-testid="composer-text"]');
         await box.click();
         await box.pressSequentially(text, { delay: 5 });
     };
-    const sendText = async (d, text) => {
+    const sendText = async (d: Device, text: string) => {
         await type(d, text);
         await F(d).locator('[data-testid="composer-text"]').press("Enter");
         return Date.now();
     };
 
-    let conv, sentAt;
+    let conv: string | null, sentAt: number;
     await step(`B1: ${alice} opens New message, types ${bob}'s exact name, sends "hello bob": her bubble says Sent`, async () => {
         const done = await meter([A]);
         await F(A).locator('[data-testid="nav-new"]').click();
@@ -367,7 +378,7 @@ try {
         const before = await stateOf(A, "hello bob");
         await F(B).locator('[data-testid="request-row"] button', { hasText: /^Accept$/ }).click();
         await wait(B, "the message in the conversation", () => msg(B, "hello bob").isVisible(), 30000);
-        const seen = [];
+        const seen: string[] = [];
         await wait(A, "Read", async () => {
             const s = await stateOf(A, "hello bob");
             if (seen.at(-1) !== s) seen.push(s);
@@ -431,11 +442,11 @@ try {
     });
     await step(`B3: ${bob}'s inbox on the chain is empty again, and so is ${alice}'s (every mail and receipt was acknowledged)`, async () => {
         let last = "";
-        const look = (d) => {
+        const look = (d: Device) => {
             try {
                 return inboxOf(d);
             } catch (e) {
-                return [{ error: String(e.message).slice(0, 200) }];
+                return [{ error: String(e instanceof Error ? e.message : e).slice(0, 200) }];
             }
         };
         await until("both inboxes empty", () => {
@@ -447,7 +458,7 @@ try {
         });
     });
     await step(`B3m: THE MAILBOX'S OWN COSTS, measured with the other side AWAY each time (with both pages open the devices are connected directly and the chain is not used)`, async () => {
-        const row = (d) => F(d).locator(`[data-testid="conv-row"][data-conv="${conv}"]`);
+        const row = (d: Device) => F(d).locator(`[data-testid="conv-row"][data-conv="${conv}"]`);
         await sleep(2500);
         // ---- bob away: the send.
         await B.page.goto("about:blank");
@@ -484,14 +495,14 @@ try {
         await until(`${alice}'s inbox to be empty`, () => (inboxOf(A).length === 0 ? true : undefined), 60000, 1000);
         await sleep(3000);
         measured.mailAcks = await done();
-        for (const [what, rows] of [["the send", measured.mailSend], ["the receiver's ack and Delivered receipt", measured.mailReceived], ["the Read receipt", measured.mailRead], ["the sender's ack of the receipts", measured.mailAcks]])
+        for (const [what, rows] of [["the send", measured.mailSend], ["the receiver's ack and Delivered receipt", measured.mailReceived], ["the Read receipt", measured.mailRead], ["the sender's ack of the receipts", measured.mailAcks]] as const)
             hold(rows.every((r) => r.transactions >= 1), `${what} made no transaction: ${costWords(rows)}`);
         return `the send: ${costWords(measured.mailSend)}. The receiver comes back (ack + Delivered receipt): ${costWords(measured.mailReceived)}. He opens it (Read receipt): ${costWords(measured.mailRead)}. The sender comes back (ack of ${receipts.length} receipt(s): ${receipts.map((r) => `${r.size} bytes`).join(", ")}): ${costWords(measured.mailAcks)}`;
     });
     if (UPTO < 4) throw new Error("stopped (UPTO)");
 
     // ---------------------------------------------------------------- 4: offline
-    const texts = async (d) => (await F(d).locator('[data-testid="message"] p.text').allInnerTexts()).map(flat);
+    const texts = async (d: Device) => (await F(d).locator('[data-testid="message"] p.text').allInnerTexts()).map(flat);
     await step(`B4a: ${bob}'s page is gone (same device); ${alice} sends two: Sent, not Delivered; the chain holds both for ${bob}`, async () => {
         await B.page.goto("about:blank");
         await sendText(A, "offline one");
@@ -502,7 +513,7 @@ try {
         hold((await stateOf(A, "offline one")) === "sent" && (await stateOf(A, "offline two")) === "sent", "a message to somebody offline went past Sent");
         const rows = inboxOf(B);
         hold(rows.length === 2 && rows.every((r) => r.from === alice), `the inbox of ${bob}: ${JSON.stringify(rows)}`);
-        return `inbox of ${bob} on the chain: ${rows.map((r) => `mail ${r.id} from ${r.from}, ${r.size} bytes, expires ${new Date(r.expires * 1000).toISOString().slice(0, 10)}`).join("; ")}`;
+        return `inbox of ${bob} on the chain: ${rows.map((r) => `mail ${r.id} from ${r.from}, ${r.size} bytes, expires ${new Date(Number(r.expires) * 1000).toISOString().slice(0, 10)}`).join("; ")}`;
     });
     await step(`B4a: ${bob} opens Chat again on that device: both are there, in order; ${alice} sees Delivered; the chain's rows are gone`, async () => {
         await openChat(B);
@@ -514,7 +525,7 @@ try {
         await until("the inbox to be empty", () => (inboxOf(B).length === 0 ? true : undefined), 30000, 1000);
         return `${bob}'s thread: ${seen.join(" | ")}; opening Chat again took ${(B.opened / 1000).toFixed(1)} s`;
     });
-    let before4b;
+    let before4b: {token?: string; keys: QueryData["keys"]};
     await step(`B4b: ${bob}'s browser context is closed entirely; ${alice} sends two more: Sent, not Delivered; the chain holds both`, async () => {
         before4b = { token: B.chatToken, keys: keysOf(bob) };
         await wait(A, "Read", async () => (await stateOf(A, "offline two")) === "read", 30000);
@@ -539,6 +550,7 @@ try {
         const gate = await gateOf(B);
         hold(!gate, `Chat stands at ${gate}`);
         const now = keysOf(bob);
+        hold(now && before4b.keys, "Missing published keys");
         hold(now.version === before4b.keys.version && Buffer.from(now.encKey).equals(Buffer.from(before4b.keys.encKey)) && Buffer.from(now.signKey).equals(Buffer.from(before4b.keys.signKey)) && now.setAt === before4b.keys.setAt, `the key row changed: ${JSON.stringify(before4b.keys)} -> ${JSON.stringify(now)}`);
         const transactions = B.pushed.length;
         const q = (asked[bob] ?? []).slice(from);
@@ -562,14 +574,14 @@ try {
     if (UPTO < 5) throw new Error("stopped (UPTO)");
 
     // ---------------------------------------------------------------- 5: reload
-    const picture = async (d) => (await F(d).locator('[data-testid="message"]').evaluateAll((rows) => rows.map((r) => `${r.querySelector("p.text")?.textContent ?? ""}${r.dataset.state ? ` [${r.dataset.state}]` : ""}`))).join(" | ");
+    const picture = async (d: Device) => (await F(d).locator('[data-testid="message"]').evaluateAll((rows) => rows.map((r) => `${r.querySelector("p.text")?.textContent ?? ""}${r.dataset.state ? ` [${r.dataset.state}]` : ""}`))).join(" | ");
     await step(`B5: ${alice} reloads the page: the conversation, the messages, their states and a typed, unsent draft are there`, async () => {
         await type(A, "a draft not sent");
         await sleep(1200);
         const before = await picture(A);
         const t0 = Date.now();
         await A.page.reload();
-        await wait(A, "Chat after the reload", async () => ((await F(A)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000);
+        await wait(A, "Chat after the reload", async () => ((await appFrame(A, "chat")?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000);
         measured.reopenMs = Date.now() - t0;
         const row = F(A).locator(`[data-testid="conv-row"][data-conv="${conv}"]`);
         await wait(A, "the conversation in the list", () => row.isVisible(), 30000);
@@ -582,7 +594,7 @@ try {
         const draft = await F(A).locator('[data-testid="composer-text"]').inputValue();
         hold(draft === "a draft not sent", `the composer says "${draft}"`);
         await shot(A, "b5-alice-reloaded");
-        return `after the reload the page opened at ${at}, Chat was up again after ${(measured.reopenMs / 1000).toFixed(1)} s; thread: ${after}; draft: "${draft}"`;
+        return `after the reload the page opened at ${at}, Chat was up again after ${((measured.reopenMs ?? NaN) / 1000).toFixed(1)} s; thread: ${after}; draft: "${draft}"`;
     });
     if (UPTO < 6) throw new Error("stopped (UPTO)");
 
@@ -594,7 +606,7 @@ try {
         await line.locator('[data-testid="message-actions"] button', { hasText: "Delete it on my devices" }).click();
         await wait(A, "the message to go", async () => (await msg(A, "offline one").count()) === 0, 15000);
         await A.page.reload();
-        await wait(A, "Chat after the reload", async () => ((await F(A)?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000);
+        await wait(A, "Chat after the reload", async () => ((await appFrame(A, "chat")?.locator('[data-testid="shell"]').count().catch(() => 0)) ? true : undefined), 90000);
         if (!(await F(A).locator(`[data-testid="conversation"][data-conv="${conv}"]`).count())) await F(A).locator(`[data-testid="conv-row"][data-conv="${conv}"]`).click();
         await wait(A, "the messages", async () => (await msg(A, "offline two").count()) > 0, 30000);
         hold((await msg(A, "offline one").count()) === 0, "it is back after the reload");
@@ -615,12 +627,15 @@ try {
         await F(A).locator('[data-testid="send"]').click();
         const mine = F(A).locator('[data-testid="message"] [data-testid="attachment-picture"]');
         await wait(A, "her own thumbnail", () => mine.isVisible(), 30000);
-        await wait(A, "Sent", async () => ["sent", "delivered", "read"].includes(await F(A).locator('[data-testid="message"]:has([data-testid="attachment-picture"])').first().getAttribute("data-state")), 30000);
+        await wait(A, "Sent", async () => ["sent", "delivered", "read"].includes(await F(A).locator('[data-testid="message"]:has([data-testid="attachment-picture"])').first().getAttribute("data-state") ?? ""), 30000);
         measured.picture = await done();
         const theirs = F(B).locator('[data-testid="message"] [data-testid="attachment-picture"]');
         await wait(B, "the thumbnail", () => theirs.isVisible(), 60000);
         const drawn = await wait(B, "the picture to decode", async () => {
-            const d = await theirs.first().evaluate((img) => ({ src: img.src.slice(0, 5), width: img.naturalWidth, height: img.naturalHeight, complete: img.complete }));
+            const d = await theirs.first().evaluate((img) => {
+                if (!(img instanceof HTMLImageElement)) throw Error("Expected image");
+                return { src: img.src.slice(0, 5), width: img.naturalWidth, height: img.naturalHeight, complete: img.complete };
+            });
             return d.complete && d.width > 0 ? d : undefined;
         }, 20000);
         hold(drawn.src === "blob:" && drawn.width === 12 && drawn.height === 12, JSON.stringify(drawn));
@@ -648,9 +663,9 @@ try {
         return `put off, Chat says: "${said}"; asked again and allowed, the list is shown and her keys are on the chain`;
     });
     told[carol] = saidAsked(carol);
-    const sysLines = async (d) => (await F(d).locator('[data-testid="system-line"]').allInnerTexts()).map((t) => flat(t).replace(/ \d\d:\d\d$/, ""));
+    const sysLines = async (d: Device) => (await F(d).locator('[data-testid="system-line"]').allInnerTexts()).map((t) => flat(t).replace(/ \d\d:\d\d$/, ""));
     let group;
-    const openGroup = async (d) => {
+    const openGroup = async (d: Device) => {
         const request = F(d).locator('[data-testid="request-row"]', { hasText: "trio" });
         const known = F(d).locator('[data-testid="conv-row"]', { hasText: "trio" });
         const how = await wait(d, "the group", async () => ((await request.first().isVisible()) ? "a request" : (await known.first().isVisible()) ? "a conversation" : undefined), 60000);
@@ -680,7 +695,7 @@ try {
         await sendText(A, "hello trio");
         await wait(A, "Sent", async () => ["sent", "delivered", "read"].includes(await stateOf(A, "hello trio")), 30000);
         measured.group = await done();
-        const how = {};
+        const how: Record<string,string> = {};
         for (const d of [B, C]) {
             how[d.account] = await openGroup(d);
             await wait(d, "the message", () => msg(d, "hello trio").isVisible(), 30000);
@@ -724,7 +739,7 @@ try {
     if (UPTO < 9) throw new Error("stopped (UPTO)");
 
     // ---------------------------------------------------------------- 10: dark and light (before the phone: the dock's panel as on a desk)
-    const look = async (d, choice) => {
+    const look = async (d: Device, choice: string) => {
         const { page } = d;
         // (Appearance is in the dock's Settings > General, a page of its own on the stage; Back returns to Chat.)
         await openSettingsAt(page, "general");
@@ -732,12 +747,12 @@ try {
         await page.locator(`#settings [data-do="look-${choice}"][aria-checked="true"]`).waitFor({ timeout: 30000 });
         await leaveSettings(page);
         // (How light a colour is, in percent: the L of `oklch(L C h)` as the browser says the theme's colours, or of an rgb.)
-        const lum = (c) => {
+        const lum = (c: string) => {
             const m = c.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
             return c.startsWith("oklch") ? Math.round(m[0] * (c.includes("%") ? 1 : 100)) : Math.round(((0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255) * 100);
         };
         const seen = await wait(d, `Chat's root to be ${choice}`, async () => {
-            const r = await F(d).evaluate(() => ({ scheme: document.documentElement.dataset.scheme, cls: document.documentElement.className, bg: getComputedStyle(document.querySelector('[data-testid="shell"]')).backgroundColor, body: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color }));
+            const r = await F(d).evaluate(() => ({ scheme: document.documentElement.dataset.scheme, cls: document.documentElement.className, bg: getComputedStyle(document.querySelector('[data-testid="shell"]') ?? document.body).backgroundColor, body: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color }));
             return r.scheme === choice ? r : undefined;
         }, 30000);
         // (The dock's panel is put away again for the picture.)
@@ -761,11 +776,11 @@ try {
     await step(`B9: at 390x844 the list and the conversation each fill the frame, the composer is in view, and what is pressed is 44 px or more`, async () => {
         await A.page.setViewportSize({ width: 390, height: 844 });
         await A.page.goto(`${originOf("home")}/@chat/`);
-        await wait(A, "the list, narrow", async () => (await F(A)?.locator('[data-testid="shell"][data-narrow="1"] [data-testid="pane-list"]').count().catch(() => 0)) === 1, 90000);
+        await wait(A, "the list, narrow", async () => (await appFrame(A, "chat")?.locator('[data-testid="shell"][data-narrow="1"] [data-testid="pane-list"]').count().catch(() => 0)) === 1, 90000);
         await wait(A, "the rows", () => F(A).locator('[data-testid="conv-row"]').first().isVisible(), 30000);
-        const measure = (rootSel) =>
+        const measure = (rootSel: string) =>
             F(A).evaluate((rootSel) => {
-                const box = (el) => {
+                const box = (el: Element) => {
                     const r = el.getBoundingClientRect();
                     return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom) };
                 };
@@ -775,28 +790,30 @@ try {
                     .map((el) => ({ what: (el.getAttribute("aria-label") || el.getAttribute("data-testid") || el.textContent || el.tagName).trim().replace(/\s+/g, " ").slice(0, 30), ...box(el) }));
                 return { frame: { w: innerWidth, h: innerHeight }, root: root ? box(root) : null, panes: document.querySelectorAll('[data-testid="pane-list"], [data-testid="pane-main"]').length, overflowX: document.documentElement.scrollWidth - innerWidth, targets };
             }, rootSel);
-        const small = (m) => m.targets.filter((t) => t.w < 44 || t.h < 44);
+        const small = (m: Awaited<ReturnType<typeof measure>>) => m.targets.filter((t) => t.w < 44 || t.h < 44);
         const list = await measure('[data-testid="pane-list"]');
         await shot(A, "b9-phone-list");
-        hold(list.panes === 1 && list.root.w === list.frame.w && list.overflowX <= 0, `the list: ${JSON.stringify({ ...list, targets: undefined })}`);
+        hold(list.root && list.panes === 1 && list.root.w === list.frame.w && list.overflowX <= 0, `the list: ${JSON.stringify({ ...list, targets: undefined })}`);
         const tabs = await F(A).locator('[data-testid="tabs"]').boundingBox();
+        hold(tabs, 'Tabs are not visible');
         await F(A).locator(`[data-testid="conv-row"][data-conv="${conv}"]`).click();
         await wait(A, "the conversation", () => F(A).locator('[data-testid="composer-text"]').isVisible(), 20000);
         await sleep(500);
         const c = await measure('[data-testid="conversation"]');
         const composer = await F(A).evaluate(() => {
             const el = document.querySelector('[data-testid="composer"]');
+            if (!el) throw Error('Missing composer');
             const r = el.getBoundingClientRect();
             const s = getComputedStyle(el);
             return { top: Math.round(r.top), bottom: Math.round(r.bottom), padBottom: s.paddingBottom, h: innerHeight };
         });
         await shot(A, "b9-phone-conversation");
-        hold(c.panes === 1 && c.root.w === c.frame.w && c.root.h >= c.frame.h - 1 && c.overflowX <= 0, `the conversation: ${JSON.stringify({ ...c, targets: undefined })}`);
+        hold(c.root && c.panes === 1 && c.root.w === c.frame.w && c.root.h >= c.frame.h - 1 && c.overflowX <= 0, `the conversation: ${JSON.stringify({ ...c, targets: undefined })}`);
         hold(composer.bottom <= composer.h && composer.top > 0, `the composer: ${JSON.stringify(composer)}`);
         hold((await F(A).locator('[data-testid="tabs"]').count()) === 0 && (await F(A).locator('[data-testid="back"]').isVisible()), "the conversation has no way back of its own, or the tabs are still there");
         const tooSmall = [...small(list).map((t) => `list: ${t.what} ${t.w}x${t.h}`), ...small(c).map((t) => `conversation: ${t.what} ${t.w}x${t.h}`)];
         hold(tooSmall.length === 0, `smaller than 44 px: ${tooSmall.join("; ")}`);
-        const sizes = (m) => m.targets.map((t) => `${t.what} ${t.w}x${t.h}`).join(", ");
+        const sizes = (m: Awaited<ReturnType<typeof measure>>) => m.targets.map((t) => `${t.what} ${t.w}x${t.h}`).join(", ");
         return `frame ${list.frame.w}x${list.frame.h}; the list ${list.root.w}x${list.root.h}, tabs at the bottom (${Math.round(tabs.y)}..${Math.round(tabs.y + tabs.height)}); the conversation ${c.root.w}x${c.root.h}; the composer ${composer.top}..${composer.bottom} of ${composer.h} (padding-bottom ${composer.padBottom}: 6 px + the safe area, which is 0 in this browser); pressed things on the list: ${sizes(list)}; in the conversation: ${sizes(c)}`;
     });
     if (UPTO < 11) throw new Error("stopped (UPTO)");
@@ -806,7 +823,7 @@ try {
     say(all.length === 0, "the whole walk: no console error, uncaught error or failed request on any device", all.slice(0, 8).join(" | "));
     const unapplied = devices.flatMap((d) => d.notApplied.map((l) => `${d.label}: ${l}`));
     say(unapplied.length === 0, "the whole walk: every transaction a device pushed was applied (none refused by the node)", unapplied.slice(0, 4).join(" | "));
-    const line = (what, rows) => console.log(`COST [${travelled(rows)}] ${what}: ${rows ? costWords(rows) : "not measured"}`);
+    const line = (what: string, rows?: Costs) => console.log(`COST [${travelled(rows)}] ${what}: ${rows ? costWords(rows) : "not measured"}`);
     console.log("");
     console.log("COST (each line says how it travelled, from what was counted: a transaction of anybody's is the mailbox)");
     line("the first message of a conversation: a request, and no channel is made for a request (1 send; new rows)", measured.send);
@@ -822,13 +839,14 @@ try {
     line("  the receiver opens it: the Read receipt", measured.mailRead);
     line("  the sender comes back: the ack of the two receipts", measured.mailAcks);
     console.log(`TIME Enter -> the sender's bubble says Sent: ${measured.sendMs} ms (first message); Enter -> shown on an online receiver's page: ${measured.shownMs} ms (first message, as a request), ${measured.shown2Ms} ms (a later one); Enter -> Delivered on the sender's bubble: ${measured.deliveredMs} ms; the receiver opens it -> Read on the sender's bubble: ${measured.readMs} ms`);
-    console.log(`TIME the first open of Chat (plugin wasm 1.4 MB, Files' question answered by the automation, two transactions: the seed's file and setKeys): ${who.map(([d, n]) => `${n} ${(d.firstOpen / 1000).toFixed(1)} s`).join(", ")}; opened again after a reload: ${(measured.reopenMs / 1000).toFixed(1)} s`);
+    console.log(`TIME the first open of Chat (plugin wasm 1.4 MB, Files' question answered by the automation, two transactions: the seed's file and setKeys): ${who.map(([d, n]) => `${n} ${((d.firstOpen ?? NaN) / 1000).toFixed(1)} s`).join(", ")}; opened again after a reload: ${((measured.reopenMs ?? NaN) / 1000).toFixed(1)} s`);
     for (const d of [A, B, C]) {
         const r = await resources(d);
         if (r) console.log(`FUEL ${d.account} (${d.label}) has ${r.balance} psi of fuel left (a new account is given 9.4 by the sponsor here); its devices of this walk pushed ${d.label === "bob2" ? `${d.pushed.length} (the second device only)` : d.pushed.length} transactions`);
     }
 } catch (e) {
-    if (!/stopped \(/.test(e.message)) say(false, "the walk ended early", e.message.split("\n")[0].slice(0, 500));
+    const message = e instanceof Error ? e.message : String(e);
+    if (!/stopped \(/.test(message)) say(false, "the walk ended early", message.split("\n")[0].slice(0, 500));
 } finally {
     // What the devices' consoles said that a reader wants to know of: the plugin's own lines, and pushes the node did not apply.
     for (const d of devices) {

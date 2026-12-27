@@ -25,7 +25,9 @@ If PSIO is outside the Psibase checkout, include `--psio /path/to/psio`. Set `CA
 
 ## Live browser scenarios
 
-The [e2e](e2e) scripts are optional integration scenarios inherited from the platform. They create accounts or exercise account operations and may generate screenshots. Run them only against a disposable test chain. Their headers document the scenarios and environment. Set `PSIBASE_ROOT` to the above platform checkout for shared Home, Supervisor, Tokens, Vault and PQL helpers. The multi-device scenarios also need the external `CHAT_LIB` scratch-chain harness, or a configured test host, test certificate and Playwright depending on the script. PsiDE's in-editor tests are independent of this external harness.
+Use Node 22.18+ or 24+ with built-in TypeScript support. The [e2e](e2e) scripts are optional integration scenarios inherited from the platform. They create accounts or exercise account operations and may generate screenshots. Run them only against a disposable test chain. Their headers document the scenarios and environment. Set `PSIBASE_ROOT` to the above platform checkout for shared Home, Supervisor, Tokens, Vault and PQL helpers. The multi-device scenarios also need the external `CHAT_LIB` scratch-chain harness, or a configured test host, test certificate and Playwright depending on the script. PsiDE's in-editor tests are independent of this external harness.
+
+The [fixture contracts](e2e/fixtures.d.ts) describe the external helpers. The optional native runners use Playwright Core and Node at runtime. PsiDE checks these scripts with local declaration files and no network access. The [direct-channel walk](e2e/stage-c.mts) reads binary channel IDs through the typed page interface. Same-account synchronization is checked in Home’s account menu and by comparing messages, read marks and drafts.
 
 ## Psibase workspace
 
