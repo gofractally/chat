@@ -32,6 +32,8 @@ struct Link {
 #[derive(Default)]
 struct Net<'a> {
     nodes: Vec<Node<'a>>,
+    // Source commits consumed by each simulated Supervisor connection.
+    cursors: BTreeMap<(usize, usize), usize>,
     links: BTreeMap<String, Link>,
     /// Somebody is in the middle of every channel that opens now: each side sees another certificate.
     mitm: bool,
@@ -144,6 +146,29 @@ impl<'a> Net<'a> {
     /// What each page does with what its plugin told it, until nothing moves. Whether anything did.
     fn step(&mut self) -> bool {
         let mut any = false;
+        // Only Supervisor shares account data. No Chat introductions, frames, plugin
+        // calls to a peer, or transfers of local tables participate in this path.
+        for (src, sender) in self.nodes.iter().enumerate().filter(|(_, node)| node.open) {
+            for (dst, receiver) in self.nodes.iter().enumerate().filter(|(_, node)| node.open) {
+                if sender.peer.user != receiver.peer.user || src == dst {
+                    continue;
+                }
+                let start = *self.cursors.get(&(src, dst)).unwrap_or(&0);
+                let writes = sender.peer.on(move |host| host.published[start..].to_vec());
+                self.cursors.insert((src, dst), start + writes.len());
+                for mut write in writes {
+                    write.check = false;
+                    write.expect = None;
+                    let table = write.table.clone();
+                    let key = write.key.clone();
+                    receiver
+                        .peer
+                        .on(move |host| assert!(host.store.apply(&[write])));
+                    receiver.peer.done("shared_changed", (table, vec![key]));
+                    any = true;
+                }
+            }
+        }
         for at in 0..self.nodes.len() {
             if !self.nodes[at].open {
                 self.nodes[at].peer.take_events();
@@ -173,11 +198,12 @@ impl<'a> Net<'a> {
                             header.r#type
                         );
                         self.intro_parts += usize::from(header.r#type == "part");
-                        // (Counted: what goes to ANOTHER account. The hello to one's own devices is one more blob at each start.)
-                        if to != user {
-                            self.intro_bytes[at] += bytes.len();
-                            self.intro_blobs[at] += 1;
-                        }
+                        assert_ne!(
+                            to, user,
+                            "Chat must never introduce itself to another device"
+                        );
+                        self.intro_bytes[at] += bytes.len();
+                        self.intro_blobs[at] += 1;
                         let from_instance = self.nodes[at].instance.clone();
                         for other in 0..self.nodes.len() {
                             let node = &self.nodes[other];
@@ -413,7 +439,7 @@ fn two_accounts_that_know_each_other_get_a_verified_channel_with_no_transaction(
 
     let (hers, his) = (channels(&alice), channels(&bob));
     assert_eq!((hers.len(), his.len()), (1, 1));
-    assert!(hers[0].verified && his[0].verified && !hers[0].own);
+    assert!(hers[0].verified && his[0].verified && hers[0].account == "bob");
     assert_eq!(
         (
             hers[0].account.as_str(),
@@ -1031,9 +1057,9 @@ fn two_devices_of_one_account_converge_both_ways_and_stay_equal_with_no_transact
     net.run();
     assert_eq!(
         (verified(&alice, "alice"), verified(&alice2, "alice")),
-        (1, 1)
+        (0, 0)
     );
-    assert!(channels(&alice)[0].own);
+    assert!(channels(&alice).is_empty());
 
     // THE SAME CONVERSATIONS, each with the same lines.
     assert_eq!(
@@ -1104,14 +1130,9 @@ fn two_devices_of_one_account_converge_both_ways_and_stay_equal_with_no_transact
         ("half a thought", "a draft of the second device")
     );
     assert!(!alice2.texts(&conv).contains(&"to be deleted".to_string()));
-    // By the calls of the schema, over the channel, and NOT ONE TRANSACTION.
-    assert!(
-        net.sent("summary") > 0
-            && net.sent("have") > 0
-            && net.sent("want") > 0
-            && net.sent("fetched") > 0
-            && net.sent("state") > 0
-    );
+    // Neither same-account introductions nor history frames are needed.
+    assert_eq!(net.intro_blobs, [0, 0]);
+    assert!(net.frames.is_empty());
     assert_eq!(transactions(&world), before);
     assert_eq!(alice.status().pending + alice2.status().pending, 0);
 
@@ -1125,7 +1146,7 @@ fn two_devices_of_one_account_converge_both_ways_and_stay_equal_with_no_transact
     assert!(bob
         .texts(&conv)
         .contains(&"sent from the second device".to_string()));
-    // What bob sends reaches the first device from the chain, and the second from the first, over their channel.
+    // What bob sends reaches the first device from the chain, and the second from the first, via shared history.
     bob.send(&conv, "bob again");
     world.settle(&[&alice]);
     net.run();
@@ -1169,7 +1190,7 @@ fn two_devices_of_one_account_converge_both_ways_and_stay_equal_with_no_transact
 }
 
 #[test]
-fn a_channel_between_two_devices_that_drops_loses_nothing() {
+fn two_devices_disconnected_from_supervisor_lose_nothing() {
     let world = World::new();
     let alice = world.member("alice");
     let bob = world.member("bob");
@@ -1202,7 +1223,7 @@ fn a_channel_between_two_devices_that_drops_loses_nothing() {
     net.run();
     assert_eq!(
         (verified(&alice, "alice"), verified(&alice2, "alice")),
-        (1, 1)
+        (0, 0)
     );
     let all = [
         "before",
@@ -1218,13 +1239,13 @@ fn a_channel_between_two_devices_that_drops_loses_nothing() {
     );
     assert_eq!(alice2.texts(&conv), ["to bob, while apart"]);
     assert_eq!(alice2.info(&conv).draft, "a draft while apart");
-    // The first device's page starting again does the same (it says hello to its own account at start).
+    // The first device catches up on its return, without an introduction.
     net.close(first);
     alice2.send(&notes, "once more");
     net.reopen(first);
     net.run();
     assert_eq!(sorted(alice.texts(&notes)).len(), 4);
-    // Asking again when nothing differs moves no message: only summaries and empty lists.
+    // Reconnecting moves no messages over the app carrier.
     let (mails, parts) = (net.sent("mail"), net.sent("part"));
     net.close(second);
     net.reopen(second);
@@ -1233,10 +1254,8 @@ fn a_channel_between_two_devices_that_drops_loses_nothing() {
 }
 
 #[test]
-fn a_page_that_starts_again_at_any_moment_of_connecting_or_reconciling_is_connected_again_at_once()
-{
-    // (A reload tells nobody: the other device still holds a connection, verified or half made, to a page
-    // that is gone. The hello the new page says to everybody is what replaces it, at whatever stage it was.)
+fn restarting_a_page_never_creates_a_second_device_link() {
+    // Restart before or after Supervisor delivers. No peer introduction is needed.
     for (steps, which) in (0..14).flat_map(|steps| [(steps, 0), (steps, 1)]) {
         let world = World::new();
         let alice = world.member("alice");
@@ -1253,12 +1272,12 @@ fn a_page_that_starts_again_at_any_moment_of_connecting_or_reconciling_is_connec
         net.run();
         assert_eq!(
             (verified(&alice, "alice"), verified(&alice2, "alice")),
-            (1, 1),
+            (0, 0),
             "restarted device {which} after {steps} steps"
         );
         assert_eq!(
             (channels(&alice).len(), channels(&alice2).len()),
-            (1, 1),
+            (0, 0),
             "restarted device {which} after {steps} steps"
         );
         assert_eq!(
@@ -1381,7 +1400,7 @@ fn ticks_and_reactions_are_the_same_on_every_device_of_an_account_whichever_lear
     net.run();
     assert_eq!(
         (verified(&alice, "alice"), verified(&alice2, "alice")),
-        (1, 1)
+        (0, 0)
     );
     assert_eq!(shown(&alice2, &conv), first);
     assert_eq!(

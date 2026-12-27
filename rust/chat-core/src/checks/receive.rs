@@ -4,8 +4,7 @@ use chat_core::group::Group;
 use chat_core::receive::{receive, Received, Reject};
 use chat_core::seal::{seal, OpenError};
 use chat_core::wire::{
-    Body, Create, Entry, GroupOps, Intro, IntroWhat, Members, Message, Missed, Own, React, Sdp,
-    What,
+    Body, Create, GroupOps, Intro, IntroWhat, Members, Message, Missed, React, Sdp, What,
 };
 use common::*;
 
@@ -209,65 +208,6 @@ fn a_copy_of_my_own_message_from_another_device_is_accepted_in_the_conversation_
     assert_eq!(
         receive(&alice.id, alice.account, 1, &sealed, &w),
         Received::Rejected(Reject::UnknownConversation)
-    );
-}
-
-#[test]
-fn own_state_is_accepted_from_this_account_only() {
-    let (alice, bob) = (who(1), who(2));
-    let w = World::knowing(&[&alice, &bob]);
-    let entry = Entry {
-        key: "read/x".into(),
-        value: vec![1],
-        lamport: 1,
-        device: [1; 16],
-        deleted: false,
-    };
-    let own = |conv| {
-        msg(
-            conv,
-            1,
-            Body::Own(Own {
-                entries: vec![entry.clone()],
-            }),
-        )
-    };
-    let me = conv::dm(alice.account, alice.account);
-    let sealed = seal(
-        &alice.id,
-        alice.account,
-        1,
-        &[alice.pin()],
-        &own(me),
-        &rnd(1),
-    )
-    .unwrap();
-    assert_eq!(
-        receive(&alice.id, alice.account, 1, &sealed, &w),
-        Received::Accepted(own(me))
-    );
-    // Bob sends alice "her" state: in her own conversation, or in theirs.
-    for conv in [me, conv::dm(alice.account, bob.account)] {
-        let sealed = seal(&bob.id, bob.account, 1, &[alice.pin()], &own(conv), &rnd(1)).unwrap();
-        assert_eq!(
-            receive(&alice.id, alice.account, 1, &sealed, &w),
-            Received::Rejected(Reject::NotOwn)
-        );
-    }
-    // Her own, outside her own conversation.
-    let other = conv::dm(alice.account, bob.account);
-    let sealed = seal(
-        &alice.id,
-        alice.account,
-        1,
-        &[alice.pin(), bob.pin()],
-        &own(other),
-        &rnd(1),
-    )
-    .unwrap();
-    assert_eq!(
-        receive(&alice.id, alice.account, 1, &sealed, &w),
-        Received::Rejected(Reject::NotOwn)
     );
 }
 

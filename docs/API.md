@@ -70,7 +70,24 @@ stop();
 | Read conversations | Read `conversations`, `conversation`, `messages` and `attachment`. [Live plugin queries](../rust/chat-client-api/schema.graphql) also expose conversation, request and message views. These local views contain information the network query API cannot read. |
 | Send or update a message | `send_text` stores a pending message locally. Observe changes and use `retry` on a failed message. Other calls include `set_draft`, `react`, `delete_for_me`, `mark_read`, `seen_at` and `typing`. |
 | Manage requests and groups | `accept_request`, `decline_request` and `acknowledge_safety` record the user's decision. Use `create_group`, `add_members`, `remove_members`, `rename_group`, the group picture calls and `leave_group` for private groups. |
-| Synchronize | Listen for `changed` and `status` and reread the affected view. Handle `sync_wanted` by calling `sync` from the page, where the host can submit the pending transaction. |
-| Connect devices | [Peer routing](../ui/src/peer.ts) bridges authenticated Home messages to `peer_in` and `peer_send`. The [RTC adapter](../ui/src/rtc/live.ts) handles data-channel negotiation and events. The mailbox remains available without WebRTC. |
+| Flush mailbox work | Listen for `changed` and `status` and reread the affected view. Handle `sync_wanted` by calling `sync` from the page, where the host can submit the pending transaction. |
+| Connect different accounts | [Peer routing](../ui/src/peer.ts) bridges authenticated Home messages to `peer_in` and `peer_send`. The [RTC adapter](../ui/src/rtc/live.ts) handles data-channel negotiation and events. The mailbox remains available without WebRTC. |
 
 Voice and video signaling methods `call_start`, `call_accept`, `call_decline`, `call_hangup` and `call_sdp` currently return an unsupported-operation error in the [plugin implementation](../rust/chat-client-plugin/src/lib.rs). Browser tests exercise the controls with simulated call state. They do not establish a live media call.
+
+
+## Shared history
+
+[The plugin](../rust/chat-client-plugin/src/history.rs) opts into Supervisor replication using three persistent tables. Each row uses the Chat identity's storage seal. The table name and opaque primary key are authenticated. A network node has no plaintext copy of this history. Device discovery and transport belong to Supervisor. Chat opens a peer channel only to a different account.
+
+| Table | Granularity | Purpose |
+| --- | --- | --- |
+| `shared/v1/History` | One row per original sender and message ID | Signed, sealed texts, attachments, missed calls and group operations. A deletion replaces the packet with an encrypted empty marker. |
+| `shared/v1/HistoryPage` | Up to 128 IDs per writer and page | A compact encrypted index lets a returning reader skip old message bodies and attachments. The writer updates its page, packet, local replay marker and local append position atomically. |
+| `shared/v1/Marks` | One row per originating device and state key | Read times, delivery ticks, reactions, drafts, request decisions, deletion and other account state. Independent writers preserve Chat's earliest read, latest reaction and logical clock rules across offline edits. |
+
+An inactive app receives no calls. On unlock, Chat reads the marks and compact index, then checks new envelopes against pinned sender keys, recipient slots, conversation membership and signed message IDs. A missing packet leaves the reader cursor behind it so a later delivery can fill the gap. An unlocked instance handles `shared_changed(table, keys)` by rereading the affected keys and updating its views. A shared delivery does not send a new receipt or a new copy of the message. The page's `sync` method handles pending mailbox transactions only.
+
+Device IDs, key pins, credentials, pending sends, replay markers, reader positions and local view indexes stay on that device. Reading old messages from another account still requires a verifiable sender key at the original version. A fresh device may need access to the network's key directory. An unsent message waiting on a recipient's first Chat key remains local until it can be sealed. Two devices that never overlap online have no direct transfer path. These tables start fresh and contain no reader for the previous device-local layout.
+
+The current [published message schema](../site/message-schema) omits the private device reconciliation calls and frames from the original design notes. The plugin's `channels` list now describes peer accounts only. Home reports same-account device status.

@@ -331,8 +331,7 @@ export const liveRtc = (deps: LiveDeps): Rtc => {
                 try {
                     const list = await plugin.call("conversations", { page: first(PRESENCE_ACCOUNTS * 2) });
                     const accounts = [...new Set(list.edges.map((edge) => edge.node).filter((line) => !line.group && !line.request && line.peer && line.peer !== user).map((line) => line.peer!))].slice(0, PRESENCE_ACCOUNTS);
-                    if (over) return;
-                    // (Told even where nobody is asked about: it is the plugin's turn to say hello again to this account's own devices.)
+                    if (over || accounts.length === 0) return;
                     const said = await Promise.all(accounts.map((account) => deps.peer.isPresent(account).then((online) => ({ account, online }), () => ({ account, online: false }))));
                     if (!over) await plugin.call("presence", { accounts: said });
                 } catch {

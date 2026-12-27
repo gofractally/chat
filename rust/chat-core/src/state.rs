@@ -121,7 +121,7 @@ pub fn check(entry: &Entry) -> Option<Entry> {
     Some(clean)
 }
 
-/// The id an entry is reconciled by: the first 16 bytes of
+/// The snapshot digest of an entry: the first 16 bytes of
 /// SHA-256("psibase chat/1/state" | pssz(Entry)). For an entry `check` passed;
 /// panics for one over its wire bounds.
 pub fn entry_digest(entry: &Entry) -> Id {
@@ -147,7 +147,6 @@ pub struct StateMap {
     device: Id,
     clock: u64,
     map: BTreeMap<String, Entry>,
-    by_digest: BTreeMap<Id, String>,
 }
 
 impl StateMap {
@@ -157,7 +156,6 @@ impl StateMap {
             device,
             clock: 0,
             map: BTreeMap::new(),
-            by_digest: BTreeMap::new(),
         }
     }
 
@@ -259,33 +257,21 @@ impl StateMap {
                 if compare(&entry, current) != Ordering::Greater {
                     continue;
                 }
-                self.by_digest.remove(&entry_digest(current));
             }
-            self.by_digest
-                .insert(entry_digest(&entry), entry.key.clone());
             self.map.insert(entry.key.clone(), entry.clone());
             changed.push(entry);
         }
         changed
     }
 
-    /// The digests of every current entry, sorted: the ids of the state
-    /// space in a reconciliation.
-    pub fn digests(&self) -> Vec<Id> {
-        self.by_digest.keys().copied().collect()
-    }
-
-    /// The entry with a digest: what answers a `Want`.
-    pub fn entry(&self, digest: &Id) -> Option<&Entry> {
-        self.by_digest.get(digest).and_then(|key| self.map.get(key))
-    }
-
     /// Equal on two devices exactly when their state is the same: the
     /// SHA-256 of the digests in order.
     pub fn snapshot(&self) -> [u8; 32] {
-        let mut all = Vec::with_capacity(self.by_digest.len() * 16);
-        for d in self.by_digest.keys() {
-            all.extend_from_slice(d);
+        let mut digests = self.entries().map(entry_digest).collect::<Vec<_>>();
+        digests.sort_unstable();
+        let mut all = Vec::with_capacity(digests.len() * 16);
+        for d in digests {
+            all.extend_from_slice(&d);
         }
         digest(DOMAIN_STATE, &all)
     }

@@ -15,12 +15,12 @@
 
 use crate::answers::{self, KeyRow, Known};
 use crate::carrier::{self, Carried, Route};
-use crate::direct;
 use crate::rand;
 use crate::store::{
     self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PicRow,
     PinRow, Reacted, StateRow, CHUNK,
 };
+use crate::{direct, history};
 use chat_client_api::{self as api, events};
 use chat_core::clear;
 use chat_core::group::{self, Applied, Group, GroupError};
@@ -1005,9 +1005,7 @@ pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> 
     if before.as_ref() == Some(&entry) {
         return Ok(false);
     }
-    // (This device's other open devices are told at once.)
-    direct::push_state(std::slice::from_ref(&entry));
-    store::put::<store::State>(identity, key.as_bytes(), &store::pack(&StateRow { entry })).await?;
+    history::record(identity, &StateRow { entry }).await?;
     Ok(true)
 }
 
@@ -1116,8 +1114,8 @@ async fn recount_unread(identity: &Identity, conv: &Id) -> Result<()> {
     Ok(())
 }
 
-/// STATE ENTRIES FROM ANOTHER DEVICE OF THE ACCOUNT (a verified channel
-/// between two devices that hold the same keys): merged into the map, kept,
+/// State entries from another device, opened with this account’s store key,
+/// merged into the map, kept,
 /// and what each means is done here too: a message deleted there is deleted
 /// here, a request accepted there is accepted here, a conversation declined
 /// there goes here, what was read there is read here. Under the lock.
@@ -1145,7 +1143,7 @@ pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result
                     .nth(2)
                     .and_then(|part| id_of(part).ok())
                 {
-                    erase_message(identity, &conv, &id).await?;
+                    erase_message(identity, &conv, &id, false).await?;
                     recount.insert(conv);
                 }
             }
@@ -1159,7 +1157,7 @@ pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result
                     save_conv(identity, &conv).await?;
                 }
             }
-            "block" if !entry.deleted => forget_conv(identity, &conv).await?,
+            "block" if !entry.deleted => forget_conv(identity, &conv, false).await?,
             "safety" if !entry.deleted => {
                 if with(|core| {
                     core.convs
@@ -1221,7 +1219,7 @@ pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result
 /// Nothing of a message stays on this device but its place and that it
 /// was seen (it was deleted for me, here or on another device of mine).
 /// Whether it was here.
-pub async fn erase_message(identity: &Identity, conv: &Id, id: &Id) -> Result<bool> {
+pub async fn erase_message(identity: &Identity, conv: &Id, id: &Id, publish: bool) -> Result<bool> {
     let Some(msg) = find(identity, conv, id).await? else {
         return Ok(false);
     };
@@ -1244,7 +1242,9 @@ pub async fn erase_message(identity: &Identity, conv: &Id, id: &Id) -> Result<bo
         true
     })
     .await?;
-    store::put::<store::Env>(identity, &store::key_env(msg.from, id), &[]).await?;
+    if publish && matches!(msg.kind, code::TEXT | code::MISSED) {
+        history::redact(identity, &store::key_env(msg.from, id)).await?;
+    }
     if with(|core| core.outbox.remove(id).is_some()) {
         store::erase::<store::Outbox>(identity, id).await?;
     }
@@ -1258,7 +1258,7 @@ pub async fn erase_message(identity: &Identity, conv: &Id, id: &Id) -> Result<bo
 
 /// Everything of a conversation on this device goes (its request was
 /// declined, here or on another device of mine).
-pub async fn forget_conv(identity: &Identity, conv: &Id) -> Result<()> {
+pub async fn forget_conv(identity: &Identity, conv: &Id, publish: bool) -> Result<()> {
     let Some(row) = with(|core| core.convs.get(conv).cloned()) else {
         return Ok(());
     };
@@ -1272,7 +1272,9 @@ pub async fn forget_conv(identity: &Identity, conv: &Id) -> Result<()> {
                 .await?;
             }
             store::erase::<store::Loc>(identity, &store::key_loc(conv, &msg.id)).await?;
-            store::put::<store::Env>(identity, &store::key_env(msg.from, &msg.id), &[]).await?;
+            if publish && matches!(msg.kind, code::TEXT | code::MISSED) {
+                history::redact(identity, &store::key_env(msg.from, &msg.id)).await?;
+            }
         }
         store::erase::<store::Chunk>(identity, &store::key_chunk(conv, n)).await?;
     }
@@ -1459,10 +1461,9 @@ pub enum Source {
     /// that account itself sealed is taken; the channel's `Ack` says
     /// delivered, so no receipt is owed for that.
     Peer(Account),
-    /// A verified channel to another device of the user's own account:
-    /// what that device sent or received. Nothing is owed to anybody for
-    /// it, and it is not passed on to the user's other devices again.
-    Own,
+    /// Authenticated shared storage, with the expected sender and signed message ID.
+    /// It has no delivery side effects and is not published a second time.
+    Shared([u8; 24]),
 }
 
 /// What the digest of a handled mail's bytes is made under ([`Core::handled`]).
@@ -1649,7 +1650,7 @@ async fn place_inner(
                 }
             }
             Received::Rejected(Reject::NotMember | Reject::UnknownConversation) => {
-                hold(identity, bytes).await?;
+                hold(identity, bytes, source).await?;
                 return Ok(Placed::Held);
             }
             Received::Rejected(reject) => {
@@ -1674,29 +1675,30 @@ async fn place_inner(
 
     *accepted = Some(message.id);
     let env = store::key_env(from, &message.id);
-    if store::get::<store::Env>(identity, &env).await?.is_some() {
+    if matches!(source, Source::Shared(_))
+        && !matches!(
+            message.body,
+            Body::Text(_) | Body::Missed(_) | Body::Group(_) | Body::Picture(_)
+        )
+    {
+        return Ok(Placed::Dropped("unexpected shared history message"));
+    }
+    if matches!(source, Source::Shared(key) if key.as_slice() != env) {
+        return Ok(Placed::Dropped("shared key and signed envelope disagree"));
+    }
+    if store::get::<store::Replay>(identity, &env).await?.is_some() {
         return Ok(Placed::Dropped(COPY));
     }
     let conv = message.conv;
     if with(|core| core.flag(&state_key("block", &conv))) {
-        store::put::<store::Env>(identity, &env, &[]).await?;
+        store::put::<store::Replay>(identity, &env, &[]).await?;
         return Ok(Placed::Dropped("its conversation was declined"));
     }
     if with(|core| core.flag(&del_key(&conv, &message.id))) {
-        store::put::<store::Env>(identity, &env, &[]).await?;
+        store::put::<store::Replay>(identity, &env, &[]).await?;
         return Ok(Placed::Dropped(
             "it was deleted on another device of this account",
         ));
-    }
-    // THE USER'S OTHER OPEN DEVICES get what this one takes (not what one of them brought).
-    // (Not a receipt or a reaction: what those say is state, which those devices get as state.)
-    if source != Source::Own
-        && !matches!(
-            message.body,
-            Body::Intro(_) | Body::Own(_) | Body::Receipt(_) | Body::React(_)
-        )
-    {
-        direct::push_own(bytes);
     }
     // The other account of a conversation of two.
     let peer = if from == me {
@@ -1739,7 +1741,7 @@ async fn place_inner(
                 ensure_dm(identity, peer, from == me).await?;
             }
             let note = if missed.video { "video" } else { "voice" }.to_string();
-            if source != Source::Own {
+            if !matches!(source, Source::Shared(_)) {
                 arrived(identity, &conv, &message.id, message.sent_ms).await?;
             }
             let line = Msg {
@@ -1790,24 +1792,14 @@ async fn place_inner(
             false
         }
         Body::Group(GroupOps { ops }) => {
-            return placed_ops(
-                identity,
-                &conv,
-                from,
-                source != Source::Own,
-                ops,
-                None,
-                &env,
-                bytes,
-            )
-            .await
+            return placed_ops(identity, &conv, from, source, ops, None, &env, bytes).await
         }
         Body::Picture(GroupPicture { op, bytes: picture }) => {
             return placed_ops(
                 identity,
                 &conv,
                 from,
-                source != Source::Own,
+                source,
                 std::slice::from_ref(op),
                 Some(picture),
                 &env,
@@ -1815,10 +1807,14 @@ async fn place_inner(
             )
             .await
         }
-        // Introductions and own-device state come with the direct carrier.
-        Body::Intro(_) | Body::Own(_) => false,
+        // Introductions come with the direct carrier.
+        Body::Intro(_) => false,
     };
-    store::put::<store::Env>(identity, &env, if keep { bytes } else { &[] }).await?;
+    if keep && !matches!(source, Source::Shared(_)) {
+        history::remember(identity, &env, bytes).await?;
+    } else {
+        store::put::<store::Replay>(identity, &env, &[]).await?;
+    }
     Ok(Placed::Stored)
 }
 
@@ -1829,23 +1825,28 @@ async fn placed_ops(
     identity: &Identity,
     conv: &Id,
     from: Account,
-    here: bool,
+    source: Source,
     ops: &[SignedOp],
     picture: Option<&Vec<u8>>,
     env: &[u8],
     bytes: &[u8],
 ) -> Result<Placed> {
+    let here = !matches!(source, Source::Shared(_));
     let done = apply_ops(identity, conv, from, here, ops).await?;
     if done.gap {
         // Operations before these are missing here.
-        hold(identity, bytes).await?;
+        hold(identity, bytes, source).await?;
         return Ok(Placed::Held);
     }
-    store::put::<store::Env>(identity, env, bytes).await?;
+    if here {
+        history::remember(identity, env, bytes).await?;
+    } else {
+        store::put::<store::Replay>(identity, env, &[]).await?;
+    }
     if let (Some(picture), [op]) = (picture, ops) {
         take_picture(identity, conv, op, picture).await?;
     }
-    if !done.redo.is_empty() {
+    if here && !done.redo.is_empty() {
         reissue(identity, conv, done.redo).await?;
     }
     if done.any {
@@ -1949,7 +1950,7 @@ async fn incoming_text(
             .map(|msg| preview(&msg.text)),
         None => None,
     };
-    if source != Source::Own {
+    if !matches!(source, Source::Shared(_)) {
         arrived(identity, &conv, &message.id, message.sent_ms).await?;
     }
     let mut line = Msg {
@@ -2426,7 +2427,7 @@ pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
     };
     apply_ops(identity, conv, me, true, std::slice::from_ref(&op)).await?;
     // (A group of the user alone: the operation is kept here and there is nobody to send it to.)
-    if !others.is_empty() {
+    if !others.is_empty() || added.is_empty() {
         send_body(identity, conv, body, others, false).await?;
     }
     if !added.is_empty() {
@@ -2483,12 +2484,17 @@ async fn reissue(identity: &Identity, conv: &Id, redo: Vec<What>) -> Result<()> 
 
 // -------------------------------------------------------------------- held
 
-async fn hold(identity: &Identity, bytes: &[u8]) -> Result<()> {
+async fn hold(identity: &Identity, bytes: &[u8], source: Source) -> Result<()> {
+    let shared = match source {
+        Source::Shared(key) => Some(key),
+        _ => None,
+    };
     let evicted = with(|core| {
         if core.held.iter().any(|held| held.bytes == bytes) {
             return None;
         }
         core.held.push_back(HeldRow {
+            shared,
             at_ms: pcp::now_ms(),
             bytes: bytes.to_vec(),
         });
@@ -2505,6 +2511,7 @@ async fn hold(identity: &Identity, bytes: &[u8]) -> Result<()> {
         store::erase::<store::Held>(identity, &store::key_held(&evicted.bytes)).await?;
     }
     let row = HeldRow {
+        shared,
         at_ms: pcp::now_ms(),
         bytes: bytes.to_vec(),
     };
@@ -2518,7 +2525,8 @@ fn retry_held<'a>(identity: &'a Identity) -> Pin<Box<dyn Future<Output = Result<
         for row in held {
             store::erase::<store::Held>(identity, &store::key_held(&row.bytes)).await?;
             // (One that still has no place is held again by `place`.)
-            if let Err(error) = place(identity, &row.bytes, Carrier::Mailbox).await {
+            let source = row.shared.map(Source::Shared).unwrap_or(Source::Mailbox);
+            if let Err(error) = place_from(identity, &row.bytes, Carrier::Parts, source).await {
                 pcp::log(&format!(
                     "chat: a held envelope could not be placed: {error}"
                 ));
@@ -2795,8 +2803,7 @@ pub async fn send_body(
     if to.is_empty() {
         if for_own {
             let bytes = seal_packed(identity, &[], &message)?;
-            store::put::<store::Env>(identity, &store::key_env(me, &message.id), &bytes).await?;
-            direct::push_own(&bytes);
+            history::remember(identity, &store::key_env(me, &message.id), &bytes).await?;
         }
         return Ok((message.id, code::SENT, String::new(), message.sent_ms));
     }
@@ -2834,11 +2841,12 @@ pub async fn send_body(
         at_ms: message.sent_ms,
     };
     let (state, note) = routed(&mut out);
-    store::put::<store::Env>(identity, &store::key_env(me, &out.id), &out.bytes).await?;
-    store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
     if for_own {
-        direct::push_own(&out.bytes);
+        history::remember(identity, &store::key_env(me, &out.id), &out.bytes).await?;
+    } else {
+        store::put::<store::Replay>(identity, &store::key_env(me, &out.id), &[]).await?;
     }
+    store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
     let id = out.id;
     with(|core| core.outbox.insert(id, out));
     Ok((id, state, note, message.sent_ms))
@@ -2961,9 +2969,8 @@ pub async fn release_held(identity: &Identity) -> Result<bool> {
             ..out
         };
         let (state, note) = routed(&mut row);
-        store::put::<store::Env>(identity, &store::key_env(me, &row.id), &row.bytes).await?;
+        history::remember(identity, &store::key_env(me, &row.id), &row.bytes).await?;
         store::put::<store::Outbox>(identity, &row.id, &store::pack(&row)).await?;
-        direct::push_own(&row.bytes);
         let (id, conv, shown) = (row.id, row.conv, row.shown);
         ready |= row.state == code::SENDING;
         with(|core| core.outbox.insert(id, row));
@@ -3718,7 +3725,8 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
             core.note_pending();
         }
     });
-    read_own_row(&identity).await
+    read_own_row(&identity).await?;
+    history::restore(&identity).await
 }
 
 /// At start, and whenever the events may have been missed: the pinned keys

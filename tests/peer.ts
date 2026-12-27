@@ -61,7 +61,7 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
         return conv;
     };
     const verified = async (account: string) =>
-        (await client.call("channels", {})).find((c) => c.account === account && c.verified && !c.own && c.via === "provider" && opened.has(c.cid));
+        (await client.call("channels", {})).find((c) => c.account === account && c.verified && c.account !== user && c.via === "provider" && opened.has(c.cid));
     const messages = async (conv: string) => (await client.call("messages", { conv, page: first(10) })).edges.map(({ node }) => node);
     const incoming = (cid: string) => frames.get(cid) ?? 0;
     const checkpoint = new Map<string, number>();

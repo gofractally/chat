@@ -282,15 +282,13 @@ pub struct ConvInfo {
     pub direct: bool,
 }
 
-/// A connection to another device, for a view that tells of them.
+/// A direct connection to a device of a different account.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Channel {
     /// 8 bytes, 16 hex digits.
     pub cid: String,
     pub account: String,
     pub device: String,
-    /// Another device of the user's own account.
-    pub own: bool,
     /// The far side proved it is that account's device, on this very
     /// connection (`hello`/`proof` over its DTLS fingerprints).
     pub verified: bool,
@@ -529,6 +527,10 @@ interface! {
         /// it and ends as it ends. Fails with `locked` where the queries
         /// do.
         fn refresh();
+
+        /// Supervisor invalidates shared rows by their encoded table keys.
+        /// A locked Chat reads these tables on the next unlock.
+        fn shared_changed(table: String, keys: Vec<Vec<u8>>);
         /// Whether the account has no chat keys on the chain: a view that
         /// finds no seed file then makes a seed. (With a key row and no
         /// seed file, the seed is on another device or lost.)

@@ -20,8 +20,7 @@
 //! - CLEAR and unsigned, because they ride ONLY inside a direct channel
 //!   that is already verified (DTLS between the two devices, its
 //!   fingerprints signed by both accounts' chat keys in `hello`/`proof`):
-//!   `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`,
-//!   `summary`, `have`, `want`, `fetched`, `state`. The engine takes them
+//!   `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`. The engine takes them
 //!   from no other carrier ([`Carrier::takes`]): through the dock or the
 //!   mailbox they would be readable by the node, so they are refused there.
 //!   ONE EXCEPTION, which gives the node nothing to read: a `part` also
@@ -32,12 +31,12 @@
 //!
 //! CALLS (the optional pairing; a request may be answered by several
 //! devices, and the app chooses): `knock` -> `welcome`, `call-offer` ->
-//! `call-answer`, `summary` -> `have`, `want` -> `fetched`.
+//! `call-answer`.
 
 use crate::wire::{
-    Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof,
-    RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError,
-    MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
+    Ack, Call, CallAnswer, CallBind, CallOffer, Knock, Message, Part, Proof, RoomLine, Sealed,
+    SignedHello, Typing, Welcome, WireError, MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_NAME,
+    MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
@@ -58,16 +57,11 @@ psibase_client_plugin::messages! {
         clear CallOffer("call-offer") => CallOffer, max = MAX_SDP + 64;
         clear CallAnswer("call-answer") => CallAnswer, max = MAX_SDP + 64;
         clear CallBind("call-bind") => CallBind, max = 160;
-        clear Summary("summary") => Summary, max = 64;
-        clear Have("have") => Have, max = MAX_FRAME;
-        clear Want("want") => Want, max = MAX_FRAME;
-        clear Fetched("fetched") => Fetched, max = 64;
-        clear State("state") => StateEntries, max = MAX_FRAME;
     }
     inside {
         // What a `mail` opens to: `Message.body` says which (a text, a
         // reaction, a receipt, a group's operations, a group's picture, a
-        // missed call, own-device state).
+        // missed call).
         "message" in "mail" => Message;
         // What an `intro` opens to: a `Message` whose body is `Intro`.
         "introduction" in "intro" => Message;
@@ -75,8 +69,6 @@ psibase_client_plugin::messages! {
     calls {
         "knock": "knock" => "welcome";
         "call": "call-offer" => "call-answer";
-        "sync": "summary" => "have";
-        "fetch": "want" => "fetched";
     }
 }
 

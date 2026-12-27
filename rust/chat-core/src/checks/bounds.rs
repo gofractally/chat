@@ -91,11 +91,6 @@ struct SdpT {
     sdp: String,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
-struct OwnT {
-    #[psio(max = 257)]
-    entries: Vec<EntryT>,
-}
-#[derive(PsszPack, PsszUnpack, Clone, Default)]
 struct EntryT {
     #[psio(max = 129)]
     key: String,
@@ -141,24 +136,6 @@ struct CallSdpT {
     video: bool,
     #[psio(max = 12001)]
     sdp: String,
-}
-#[derive(PsszPack, PsszUnpack, Clone, Default)]
-struct HaveT {
-    space: Space,
-    more: bool,
-    #[psio(max = 1001)]
-    ids: Vec<[u8; 16]>,
-}
-#[derive(PsszPack, PsszUnpack, Clone, Default)]
-struct WantT {
-    space: Space,
-    #[psio(max = 1001)]
-    ids: Vec<[u8; 16]>,
-}
-#[derive(PsszPack, PsszUnpack, Clone, Default)]
-struct StateEntriesT {
-    #[psio(max = 65)]
-    entries: Vec<EntryT>,
 }
 #[derive(PsszPack, PsszUnpack, Clone)]
 struct RowT {
@@ -324,18 +301,6 @@ fn every_unpack_refuses_a_field_over_its_bound() {
         &entry(1, MAX_STATE_VALUE),
         &entry(1, MAX_STATE_VALUE + 1),
     );
-    let own = |n: usize| OwnT {
-        entries: vec![entry(1, 1); n],
-    };
-    bounded::<Own, _>("Own.entries", &own(MAX_ENTRIES), &own(MAX_ENTRIES + 1));
-    let state = |n: usize| StateEntriesT {
-        entries: vec![entry(1, 1); n],
-    };
-    bounded::<StateEntries, _>(
-        "StateEntries.entries",
-        &state(MAX_FRAME_ENTRIES),
-        &state(MAX_FRAME_ENTRIES + 1),
-    );
     let create = |n: usize, m: usize| CreateT {
         name: s(n),
         members: vec![5; m],
@@ -387,25 +352,6 @@ fn every_unpack_refuses_a_field_over_its_bound() {
         &AckT {
             ids: ids(MAX_RECEIPT_IDS + 1),
         },
-    );
-    let have = |n: usize| HaveT {
-        space: Space::default(),
-        more: false,
-        ids: ids(n),
-    };
-    bounded::<Have, _>(
-        "Have.ids",
-        &have(MAX_IDS_PER_FRAME),
-        &have(MAX_IDS_PER_FRAME + 1),
-    );
-    let want = |n: usize| WantT {
-        space: Space::default(),
-        ids: ids(n),
-    };
-    bounded::<Want, _>(
-        "Want.ids",
-        &want(MAX_IDS_PER_FRAME),
-        &want(MAX_IDS_PER_FRAME + 1),
     );
     let row = |n: usize| RowT {
         nonce: [0; 12],
@@ -560,13 +506,6 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
 fn every_frame_and_body_round_trips() {
     let id = [7u8; 16];
     let op = SignedOp::default();
-    let entry = Entry {
-        key: "k".into(),
-        value: vec![1, 2],
-        lamport: 9,
-        device: id,
-        deleted: false,
-    };
     let bodies = vec![
         Body::Text(Text {
             text: "héllo".into(),
@@ -617,9 +556,6 @@ fn every_frame_and_body_round_trips() {
             cid: [1; 8],
             what: IntroWhat::Bye,
         }),
-        Body::Own(Own {
-            entries: vec![entry.clone()],
-        }),
         Body::Picture(chat_core::wire::GroupPicture {
             op: op.clone(),
             bytes: vec![9, 8, 7],
@@ -650,10 +586,6 @@ fn every_frame_and_body_round_trips() {
         &rnd(1),
     )
     .unwrap();
-    let space = Space {
-        kind: SPACE_STATE,
-        conv: [0; 16],
-    };
     let whats = vec![
         CallWhat::Ring(Ring {
             conv: id,
@@ -682,23 +614,6 @@ fn every_frame_and_body_round_trips() {
             fp_remote: [2; 32],
             sig: [3; 64],
         }),
-        Frame::Summary(Summary {
-            space,
-            count: 3,
-            xor: id,
-        }),
-        Frame::Have(Have {
-            space,
-            more: true,
-            ids: vec![id],
-        }),
-        Frame::Want(Want {
-            space,
-            ids: vec![id],
-        }),
-        Frame::State(StateEntries {
-            entries: vec![entry],
-        }),
         Frame::CallOffer(chat_core::wire::CallOffer {
             call: id,
             conv: id,
@@ -713,11 +628,6 @@ fn every_frame_and_body_round_trips() {
                 video: false,
                 sdp: "v=0".into(),
             },
-        }),
-        Frame::Fetched(chat_core::wire::Fetched {
-            space,
-            sent: 2,
-            missing: 1,
         }),
     ];
     frames.extend(

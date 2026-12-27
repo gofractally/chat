@@ -1,7 +1,7 @@
 use super::common;
-use chat_core::state::{compare, entry_digest, StateMap};
+use chat_core::state::{compare, StateMap};
 use chat_core::store::{open_row, seal_row, StoreError};
-use chat_core::wire::{self, Entry, Reacted, StateEntries, MAX_STATE_KEY, MAX_STATE_VALUE};
+use chat_core::wire::{self, Entry, Reacted, MAX_STATE_KEY, MAX_STATE_VALUE};
 use common::*;
 use std::cmp::Ordering;
 
@@ -91,7 +91,6 @@ fn merge_gives_the_same_map_for_every_order_of_arrival() {
             m.entries().collect::<Vec<_>>(),
             expected.entries().collect::<Vec<_>>()
         );
-        assert_eq!(m.digests(), expected.digests());
     }
 }
 
@@ -214,19 +213,11 @@ fn entries_that_are_not_well_formed_are_skipped_and_digests_find_entries() {
     assert_eq!(m.clock(), 0);
 
     let e = m.set("a", b"1").unwrap();
-    let old = entry_digest(&e);
-    assert_eq!(m.entry(&old), Some(&e));
+    assert_eq!(m.entry_of("a"), Some(&e));
     let e2 = m.set("a", b"2").unwrap();
-    assert_eq!(m.entry(&old), None, "a replaced entry is no longer offered");
-    assert_eq!(m.digests(), vec![entry_digest(&e2)]);
-    // Entries travel between own devices in a frame.
-    let frame = Frame::State(StateEntries {
-        entries: vec![e2.clone()],
-    });
-    let Frame::State(back) = open_frame(&chat_core::schema::pack(&frame).unwrap()).unwrap() else {
-        panic!()
-    };
-    assert_eq!(back.entries, vec![e2]);
+    assert_eq!(m.entry_of("a"), Some(&e2));
+    let stored = wire::pack(&e2).unwrap();
+    assert_eq!(wire::unpack::<Entry>(&stored).unwrap(), e2);
 }
 
 #[test]

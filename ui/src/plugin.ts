@@ -127,7 +127,6 @@ export type Channel = {
     account: string;
     device: Hex;
     /** Another device of my own account. */
-    own: boolean;
     /** The far side proved it is that account's device, on this very connection. */
     verified: boolean;
     via: "provider" | "chain";

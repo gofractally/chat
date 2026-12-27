@@ -58,10 +58,6 @@ pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
 pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
 /// Bytes of an SDP.
 pub const MAX_SDP: usize = 12_000;
-/// State entries of one `Own` message.
-pub const MAX_ENTRIES: usize = 256;
-/// State entries of one `State` frame.
-pub const MAX_FRAME_ENTRIES: usize = 64;
 pub const MAX_STATE_KEY: usize = 128;
 pub const MAX_STATE_VALUE: usize = 8192;
 /// The most bytes of one part: a `Frame::Part` of this size is within `MAX_FRAME`.
@@ -75,11 +71,6 @@ pub const MAX_PEER: usize = 4096;
 /// introducer: a `part` envelope of this size is within `MAX_PEER`.
 pub const PEER_PART_BYTES: usize = 3900;
 pub const MAX_PARTS: usize = 32;
-/// Ids of one `Have` or `Want` frame.
-pub const MAX_IDS_PER_FRAME: usize = 1000;
-/// Ids of one whole list of a reconciliation: the newest.
-pub const MAX_RECON_IDS: usize = 4096;
-
 // ------------------------------------------------------------- the envelope
 
 /// The content key, wrapped for one account: AES-256-GCM under
@@ -141,8 +132,6 @@ pub enum Body {
     Missed(Missed),
     /// A WebRTC introduction.
     Intro(Intro),
-    /// Between the devices of one account only.
-    Own(Own),
     /// A group's picture: the operation that names it, and its bytes.
     Picture(GroupPicture),
 }
@@ -237,13 +226,6 @@ pub enum IntroWhat {
 pub struct Sdp {
     #[psio(max = 12000)]
     pub sdp: String,
-}
-
-/// State entries, from another device of the same account.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Own {
-    #[psio(max = 256)]
-    pub entries: Vec<Entry>,
 }
 
 /// One entry of the last-writer-wins state map. The stamp is
@@ -502,87 +484,6 @@ pub struct CallBindSigned {
     pub call: Id,
     pub fp_local: [u8; 32],
     pub fp_remote: [u8; 32],
-}
-
-// -------------------------------------------------------- reconciliation
-
-pub const SPACE_MESSAGES: u8 = 0;
-pub const SPACE_STATE: u8 = 1;
-pub const SPACE_CONVS: u8 = 2;
-pub const SPACE_GROUPS: u8 = 3;
-
-/// A set of ids two devices of one account make equal:
-/// - `SPACE_MESSAGES`: the messages of the conversation `conv`;
-/// - `SPACE_STATE`: the digests of the state entries about the
-///   conversation `conv` (zero: those about none);
-/// - `SPACE_CONVS` (`conv` zero): the ids of the conversations a device
-///   has, so that each learns which spaces to ask about;
-/// - `SPACE_GROUPS` (`conv` zero): one id for each group, of the group and
-///   the head of its log (asking for one is asking for that log).
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    PsszPack,
-    PsszUnpack,
-    ToPsszSchema,
-    JsonText,
-)]
-#[psio(definition_will_not_change)]
-pub struct Space {
-    pub kind: u8,
-    pub conv: Id,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-#[psio(definition_will_not_change)]
-pub struct Summary {
-    pub space: Space,
-    pub count: u32,
-    /// The xor of the ids.
-    pub xor: Id,
-}
-
-/// "The ids I hold in this space", newest first, in one or more frames.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Have {
-    pub space: Space,
-    /// Another frame of the same list follows.
-    pub more: bool,
-    #[psio(max = 1000)]
-    pub ids: Vec<Id>,
-}
-
-/// "Send me these."
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Want {
-    pub space: Space,
-    #[psio(max = 1000)]
-    pub ids: Vec<Id>,
-}
-
-/// State entries pushed between devices of one account.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct StateEntries {
-    #[psio(max = 64)]
-    pub entries: Vec<Entry>,
-}
-
-/// The answer to a `Want`: how many of the ids asked for were sent (each
-/// as a message of its own, before this), and how many this device does
-/// not hold.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-#[psio(definition_will_not_change)]
-pub struct Fetched {
-    pub space: Space,
-    pub sent: u32,
-    pub missing: u32,
 }
 
 // What a direct channel carries is no type of its own: every frame is an

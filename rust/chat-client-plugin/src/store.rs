@@ -23,7 +23,10 @@
 //! | `Ops` | conv, seq | one signed membership operation of a group's log |
 //! | `Chunk` | conv, n | messages `32n .. 32n+31` of a conversation |
 //! | `Loc` | conv, message id | where a message is: its number in the conversation |
-//! | `Env` | from, message id | the packed `Sealed` as it came (empty for what is not kept): the replay set, and what device sync sends |
+//! | `Replay` | from, message id | local replay marker |
+//! | `History` | from, message id | shared, signed envelope or encrypted deletion marker |
+//! | `HistoryPage` | writer and page | shared, ordered references to at most 128 envelopes |
+//! | `Marks` | writer and state key | shared, latest contribution from this writer |
 //! | `Attach` | conv, message id, index | an attachment's bytes |
 //! | `Pic` | conv, SHA-256 of the bytes | a group's picture that an operation of its log names |
 //! | `State` | the entry's key | one entry of the last-writer-wins state map |
@@ -62,14 +65,14 @@ pub trait Sealed: Row<Key = Vec<u8>> {
 }
 
 macro_rules! sealed_table {
-    ($($(#[$meta:meta])* $row:ident),* $(,)?) => { $(
+    ($($(#[$meta:meta])* $row:ident $(as $name:literal)?),* $(,)?) => { $(
         $(#[$meta])*
         #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
         pub struct $row {
             pub key: Vec<u8>,
             pub value: Vec<u8>,
         }
-        table!($row, persistent, Vec<u8>, |row| row.key.clone());
+        table!($row $(as $name)?, persistent, Vec<u8>, |row| row.key.clone());
         impl Sealed for $row {
             fn make(key: Vec<u8>, value: Vec<u8>) -> Self {
                 $row { key, value }
@@ -81,10 +84,10 @@ macro_rules! sealed_table {
     )* };
 }
 
-sealed_table!(Pin, Conv, Ops, Chunk, Loc, Env, Attach, State, Held, Outbox, Meta, Pic);
+sealed_table!(Pin, Conv, Ops, Chunk, Loc, Replay, History as "shared/v1/History", HistoryPage as "shared/v1/HistoryPage", Marks as "shared/v1/Marks", Attach, State, Held, Outbox, Meta, Pic);
 
 /// The 16 bytes a row is kept under.
-fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
+pub fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
     let mut input = Vec::with_capacity(32 + T::NAME.len() + 1 + own.len());
     input.extend_from_slice(identity.store_key());
     input.extend_from_slice(T::NAME.as_bytes());
@@ -99,7 +102,7 @@ fn broken(table: &str) -> Error {
     ))
 }
 
-fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<T> {
+pub fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<T> {
     let key = place::<T>(identity, own);
     let nonce = rand::bytes::<12>()?;
     let value = seal_row(identity.store_key(), T::NAME, &key, plain, &nonce)
@@ -301,6 +304,7 @@ pub struct PicRow {
 /// An envelope that could not be placed yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct HeldRow {
+    pub shared: Option<[u8; 24]>,
     pub at_ms: u64,
     pub bytes: Vec<u8>,
 }

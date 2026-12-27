@@ -5,7 +5,7 @@ Private messages and group conversations in Psibase Home. Voice and video contro
 ## Run in PsiDE
 
 1. In a PsiDE release with the system package SDK pinned by [pside.lock](pside.lock), choose **Open from GitHub** and clone **gofractally/chat**, or open this project folder.
-2. Open **Tests** and select **Working files**. **Discover** lists the 216 core and browser checks. PsiDE versions with multi-user peer tests also list `tests/peer.users.json`. **Run all** compiles and runs the suites in isolated frames. Rerunning the same checkout reuses the compiled bundle.
+2. Open **Tests** and select **Working files**. **Discover** lists the core and browser checks. PsiDE with Home multi-device testing also lists `tests/peer.users.json` and `tests/devices.users.json`. **Run all** compiles and runs the suites in isolated frames. Rerunning the same checkout reuses the compiled bundle.
 3. Select **Build**. PsiDE compiles the action service for **@chat**, query service for **@chat+1**, client plugin, terminal entry and React page. The terminal entry currently only describes its status. The interactive app runs in Home.
 4. Use **Run in Home** on your disposable development chain. Review the Chat system package upgrade before confirming it. Open Chat in Home with a test account, set up Chat and start a conversation with a second test account. The room initializer leaves the existing **everyone** room intact.
 
@@ -26,9 +26,22 @@ The [frame entry](tests/peer.ts) connects Chat’s normal [peer adapter](ui/src/
 
 Alice and Bob exchange messages and delivery receipts while Carol is online. The test checks that Carol receives no introductions, data frames or conversation. Carol then starts a separate conversation with Alice. They exchange messages in both directions while Bob’s channel remains open and quiet. This covers local data channels. Tests across networks with STUN or TURN servers and live Home sign-in require a separate setup.
 
+## Test history with only Home open
+
+In **Tests** choose [tests/devices.users.json](tests/devices.users.json), or run the same checkout from the command line with a PsiDE SDK that supports Home device sync and `closeApp`.
+
+```sh
+clpsi pside test . --sdk "$PSIDE_SDK" --suite tests/devices.users.json --browser chromium
+clpsi pside test . --sdk "$PSIDE_SDK" --suite tests/devices.users.json --browser webkit
+```
+
+The test starts four independent clients. Alice's phone is disconnected while her Mac receives a signed message from Bob, replies, clears pending mailbox acknowledgements and saves a private note and draft. All Chat plugins are closed before the phone reconnects. The test checks Home sync completes with Chat still closed, then unlocks the phone to verify both directions of the conversation, the note and draft. A new phone note also appears on the open Mac. Carol receives zero shared rows or introductions and has no conversation. The fixed seeds are disposable test data. The two Alice clients use the same test Chat identity and independent local databases.
+
+With a real account, sign in directly to the same chain on both devices, keep Vault unlocked and leave Home open on both. The devices need to be reachable together. Supervisor transfers the sealed records. When you open Chat, it needs the same Chat identity to read them. See [shared history](docs/API.md#shared-history) for the tables, trust checks and offline behavior.
+
 ## Check types and API documentation
 
-Use PsiDE's TypeScript check on the working files or run the command below with Node and the matching PsiDE SDK directory. The check uses the editor's strict compiler and pinned React and Common API declarations. It checks the application and browser tests together without installing packages. [Vendor types](ui/vendor/declarations.d.ts) describe the router and icon exports used by this app.
+Use PsiDE's TypeScript check on the working files or run the command below with Node and the matching PsiDE SDK directory. The check uses the editor's strict compiler and pinned React and Common API declarations. It checks the application and browser tests together without installing packages. The [router](ui/vendor/router.d.mts) and [icon](ui/vendor/icons.d.mts) declarations describe the exports used by this app.
 
 ```sh
 node tools/check.mjs /path/to/PsiDE
@@ -57,7 +70,7 @@ The SDK supplies React and the supervisor library. [tools/package-lock.json](too
 
 The 131 web cases exercise conversation rendering, contacts and requests, key setup, group membership, attachments, message drafts, media controls, peer signaling and error handling. They use real browser DOM events with in-memory plugin, Vault, storage and peer fixtures. They do not open microphones, contact another account or use real wallet credentials.
 
-The 85 Rust cases run the same source under Cargo and in PsiDE's disposable Wasm module. They check bounds, message formats and the published schema, direct connections, group updates, sealing and receiving, ordering, stored state and conflict handling. The test module and its host fixtures stay out of the installed app.
+The 82 Rust cases run the same source under Cargo and in PsiDE's disposable Wasm module. They check bounds, message formats and the published schema, direct connections, group updates, sealing and receiving, ordering, stored state and conflict handling. The test module and its host fixtures stay out of the installed app.
 
 The extra native suites exercise plugin dispatch, wire format and deployed service behavior. See [native/README.md](native/README.md) for requirements and test boundaries.
 

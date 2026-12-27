@@ -49,10 +49,6 @@ fn intro() -> Body {
 /// schema with no line here fails `every_declared_type_goes_round`.
 fn sample(name: &str) -> Option<ChatWire> {
     let alice = who(1);
-    let space = Space {
-        kind: SPACE_MESSAGES,
-        conv: ID,
-    };
     let knock = make_knock(&alice.id, alice.account, 1, who(2).account, 1000, [3; 16]);
     Some(match name {
         "mail" => ChatWire::Mail(sealed(Body::Text(Text {
@@ -121,34 +117,6 @@ fn sample(name: &str) -> Option<ChatWire> {
             fp_local: [1; 32],
             fp_remote: [2; 32],
             sig: [3; 64],
-        }),
-        "summary" => ChatWire::Summary(Summary {
-            space,
-            count: 3,
-            xor: ID,
-        }),
-        "have" => ChatWire::Have(Have {
-            space,
-            more: true,
-            ids: vec![ID],
-        }),
-        "want" => ChatWire::Want(Want {
-            space,
-            ids: vec![ID],
-        }),
-        "fetched" => ChatWire::Fetched(Fetched {
-            space,
-            sent: 2,
-            missing: 1,
-        }),
-        "state" => ChatWire::State(StateEntries {
-            entries: vec![Entry {
-                key: "k".into(),
-                value: vec![1],
-                lamport: 2,
-                device: ID,
-                deleted: false,
-            }],
         }),
         _ => return None,
     })
@@ -253,8 +221,8 @@ fn every_declared_type_goes_round() {
         );
         assert!(said.json.starts_with('{'), "{}: {}", of.name, said.json);
     }
-    assert_eq!(wire, 19, "the types an envelope may name");
-    assert_eq!(schema.messages.len(), 21);
+    assert_eq!(wire, 14, "the types an envelope may name");
+    assert_eq!(schema.messages.len(), 16);
 }
 
 #[test]
@@ -313,11 +281,6 @@ fn the_published_schema_is_the_file_the_site_serves() {
             "call-offer clear",
             "call-answer clear",
             "call-bind clear",
-            "summary clear",
-            "have clear",
-            "want clear",
-            "fetched clear",
-            "state clear",
             "message clear in mail",
             "introduction clear in intro",
         ]
@@ -329,12 +292,7 @@ fn the_published_schema_is_the_file_the_site_serves() {
         .collect();
     assert_eq!(
         calls,
-        [
-            "knock: knock -> welcome",
-            "call: call-offer -> call-answer",
-            "sync: summary -> have",
-            "fetch: want -> fetched"
-        ]
+        ["knock: knock -> welcome", "call: call-offer -> call-answer",]
     );
     println!("SIZE the published schema: {} bytes", now.len());
 }
@@ -432,18 +390,7 @@ fn each_type_rides_only_the_carriers_that_protect_it() {
     assert_eq!(taken(Carrier::Handshake), ["hello", "proof"]);
     assert_eq!(taken(Carrier::Room), ["room-line"]);
     // What is clear and unsigned rides only a verified channel.
-    for name in [
-        "typing",
-        "ack",
-        "call",
-        "call-offer",
-        "call-answer",
-        "summary",
-        "have",
-        "want",
-        "fetched",
-        "state",
-    ] {
+    for name in ["typing", "ack", "call", "call-offer", "call-answer"] {
         assert!(taken(Carrier::Channel).contains(&name), "{name}");
         for carrier in [
             Carrier::Mailbox,
@@ -665,4 +612,15 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         .len()
             <= Carrier::Room.max()
     );
+}
+
+#[test]
+fn supervisor_history_is_not_a_chat_channel_protocol() {
+    let schema = ChatWire::schema();
+    for old in ["summary", "have", "want", "fetched", "state"] {
+        assert!(!schema.messages.iter().any(|m| m.name == old));
+    }
+    for old in ["sync", "fetch"] {
+        assert!(!schema.calls.iter().any(|c| c.name == old));
+    }
 }

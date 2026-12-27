@@ -20,7 +20,6 @@ pub mod keys;
 pub mod order;
 pub mod parts;
 pub mod receive;
-pub mod recon;
 pub mod schema;
 pub mod seal;
 pub mod state;

@@ -8,7 +8,7 @@
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
 //! - [`carrier`]: which carrier takes a sealed message: the direct channels, or the chain's mailbox.
 //! - [`direct`]: the direct carrier: introductions, the verified data channels, what goes over them.
-//! - [`own`]: what two devices of one account hold, so that each asks the other for what it lacks.
+//! - [`history`]: sealed shared tables and local projection of verified messages.
 //! - [`query`]: the live schema, answered from what the engine holds in memory.
 //! - [`live`]: when an open live query is answered again.
 //! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
@@ -21,7 +21,7 @@ pub mod carrier;
 pub mod direct;
 pub mod engine;
 pub mod live;
-pub mod own;
+mod history;
 pub mod query;
 pub mod rand;
 pub mod store;
@@ -775,6 +775,16 @@ impl ApiHandler for Chat {
         engine::refresh().await
     }
 
+    async fn shared_changed(&self, table: String, keys: Vec<Vec<u8>>) -> Result<()> {
+        me()?;
+        let _guard = lock().await;
+        mine()?;
+        if let Ok(identity) = identity() {
+            history::changed(&identity, &table, keys).await?;
+        }
+        Ok(())
+    }
+
     async fn make_seed_needed(&self) -> Result<bool> {
         let user = me()?;
         Ok(engine::chain_keys(&[account(&user)?])
@@ -792,8 +802,6 @@ impl ApiHandler for Chat {
         pcp::spawn(engine::catch_up());
         engine::status_changed();
         changed(&[0; 16]);
-        // (The account's other open devices are said hello to, if the page has said the introducer is up.)
-        direct::announce().await?;
         status_now().await
     }
 
@@ -822,7 +830,6 @@ impl ApiHandler for Chat {
         engine::status_changed();
         // What waited for a key (receipts, messages) goes now.
         engine::flush().await?;
-        direct::announce().await?;
         status_now().await
     }
 
@@ -1139,7 +1146,7 @@ impl ApiHandler for Chat {
         let id = id_of(&id)?;
         let _guard = lock().await;
         let (conv, _) = conv_row(&conv)?;
-        if !engine::erase_message(&identity, &conv, &id).await? {
+        if !engine::erase_message(&identity, &conv, &id, true).await? {
             return Err(Error::new("no such message"));
         }
         engine::set_state(&identity, &engine::del_key(&conv, &id), Some(&[1])).await?;
@@ -1509,7 +1516,7 @@ impl ApiHandler for Chat {
         }
         // Everything of it on this device goes; what comes for it later is dropped.
         engine::set_state(&identity, &state_key("block", &conv), Some(&[1])).await?;
-        engine::forget_conv(&identity, &conv).await?;
+        engine::forget_conv(&identity, &conv, true).await?;
         changed(&conv);
         Ok(())
     }
@@ -1704,7 +1711,7 @@ async fn group_op(conv: String, what: What) -> Result<()> {
 psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
+    tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Replay, store::History, store::HistoryPage, store::Marks, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Chat, &m.method, &m.body).await
     },

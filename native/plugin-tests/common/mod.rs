@@ -394,6 +394,8 @@ pub struct Host {
     pub user: String,
     pub chain: Shared,
     pub store: Store,
+    /// Local shared-table commits observed by the simulated Supervisor.
+    pub published: Vec<psibase_client_plugin::store::Write>,
     /// The subscription's request, and how many of the chain's events it has been sent.
     subscription: Option<u64>,
     sent_events: usize,
@@ -478,6 +480,7 @@ impl Host {
             user: user.to_string(),
             chain,
             store,
+            published: Vec::new(),
             subscription: None,
             sent_events,
             delay_mails: 0,
@@ -674,7 +677,15 @@ impl Host {
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        let ok = self.store.apply(&a.writes);
+                        if ok {
+                            self.published.extend(
+                                a.writes
+                                    .into_iter()
+                                    .filter(|w| w.table.starts_with("shared/v1/")),
+                            );
+                        }
+                        psio::to_pssz(&ok)
                     }
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
@@ -706,7 +717,7 @@ impl Host {
                                 block: 1,
                                 answer: Some(Vec::new()),
                                 events: Vec::new(),
-                                time: None,
+                                ..Update::default()
                             }),
                         );
                         continue;
@@ -948,7 +959,7 @@ impl Host {
                 block: 1,
                 answer: Some(Vec::new()),
                 events: Vec::new(),
-                time: None,
+                ..Update::default()
             }),
         );
         self.serve(None);
@@ -990,7 +1001,7 @@ impl Host {
                 block: 2,
                 answer: None,
                 events,
-                time: None,
+                ..Update::default()
             }),
         );
         self.serve(None);

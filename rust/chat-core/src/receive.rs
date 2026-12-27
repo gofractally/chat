@@ -58,8 +58,6 @@ pub enum Reject {
     NotMember,
     /// A group this device has no log of, and the message does not carry one.
     UnknownConversation,
-    /// `Own` from another account, or outside the account's own conversation.
-    NotOwn,
     /// Membership operations of another group than the message's
     /// conversation, or none.
     BadOps,
@@ -115,11 +113,6 @@ fn check(
         *conv == conv::dm(me, from)
     };
     match &message.body {
-        Body::Own(_) => {
-            if from != me || *conv != conv::dm(me, me) {
-                return Err(Reject::NotOwn);
-            }
-        }
         Body::Intro(_) => {
             // To oneself only from oneself: dm(me, me) is dm(me, from) only then.
             if *conv != conv::dm(me, from) {
