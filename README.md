@@ -5,11 +5,26 @@ Private messages and group conversations in Psibase Home. Voice and video contro
 ## Run in PsiDE
 
 1. In a PsiDE release with the system package SDK pinned by [pside.lock](pside.lock), choose **Open from GitHub** and clone **gofractally/chat**, or open this project folder.
-2. Open **Tests** and select **Working files**. **Discover** lists 216 checks. **Run all** compiles the Rust test module and exercises it with the web tests in an isolated frame. A first run needs more time to compile. Rerunning the same checkout reuses the compiled bundle.
+2. Open **Tests** and select **Working files**. **Discover** lists the 216 core and browser checks. PsiDE versions with multi-user peer tests also list `tests/peer.users.json`. **Run all** compiles and runs the suites in isolated frames. Rerunning the same checkout reuses the compiled bundle.
 3. Select **Build**. PsiDE compiles the action service for **@chat**, query service for **@chat+1**, client plugin, terminal entry and React page. The terminal entry currently only describes its status. The interactive app runs in Home.
 4. Use **Run in Home** on your disposable development chain. Review the Chat system package upgrade before confirming it. Open Chat in Home with a test account, set up Chat and start a conversation with a second test account. The room initializer leaves the existing **everyone** room intact.
 
 A clone and its matching SDK include the inputs for builds and editor tests. These steps require no JavaScript package installation. Running the app in Home uses a chain, the Supervisor, app permissions and signed-in accounts.
+
+## Test private WebRTC messages
+
+In **Tests**, select [tests/peer.users.json](tests/peer.users.json) and run the complete scenario. From this checkout, use the same PsiDE SDK with a browser that supports WebRTC data channels.
+
+```sh
+clpsi pside test . --sdk "$PSIDE_SDK" --suite tests/peer.users.json --browser chromium
+clpsi pside test . --sdk "$PSIDE_SDK" --suite tests/peer.users.json --browser webkit
+```
+
+PsiDE starts a disposable chain with this project’s Chat service, query service and client plugin. Alice, Bob and Carol each run in their own frame with an ephemeral Chat seed. They publish their public keys on the test chain. No personal sign-in, microphone or camera is required.
+
+The [frame entry](tests/peer.ts) connects Chat’s normal [peer adapter](ui/src/peer.ts) and [WebRTC module](ui/src/rtc/live.ts) to the test dock. The dock uses an in-memory provider for authenticated introductions. The browsers exchange data over real WebRTC channels. Chat verifies each channel against the other account’s published key and the DTLS fingerprints.
+
+Alice and Bob exchange messages and delivery receipts while Carol is online. The test checks that Carol receives no introductions, data frames or conversation. Carol then starts a separate conversation with Alice. They exchange messages in both directions while Bob’s channel remains open and quiet. This covers local data channels. Tests across networks with STUN or TURN servers and live Home sign-in require a separate setup.
 
 ## Check types and API documentation
 
