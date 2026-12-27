@@ -333,7 +333,6 @@ pub struct DueRow {
     pub conv: Id,
     pub to: Account,
     pub delivered: Vec<Id>,
-    pub read: Vec<Id>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -368,5 +367,3 @@ pub fn key_held(bytes: &[u8]) -> Vec<u8> {
     digest(b"psibase chat/1/held", bytes).to_vec()
 }
 pub const META_DUE: &[u8] = b"due";
-/// The read receipts that wait for the user's next word in their conversation (`engine::owe_read`): `DueRows`.
-pub const META_READS: &[u8] = b"reads";

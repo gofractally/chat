@@ -75,11 +75,11 @@ const Call = ({ call }: { call: CallLine }) => {
                 )}
                 {live && (
                     <>
-                        <button type="button" className="btn" aria-pressed={media.muted} onClick={() => rtc.setMuted(call.call, !media.muted)}>
+                        <button type="button" className="btn" disabled={call.state !== "active" || !call.verified} aria-pressed={media.muted} onClick={press(async () => rtc.setMuted(call.call, !media.muted))}>
                             {media.muted ? <MicOff aria-hidden /> : <Mic aria-hidden />} {media.muted ? "Unmute" : "Mute"}
                         </button>
                         {call.video && (
-                            <button type="button" className="btn" aria-pressed={media.camera} onClick={() => rtc.setCamera(call.call, !media.camera)}>
+                            <button type="button" className="btn" disabled={call.state !== "active" || !call.verified} aria-pressed={media.camera} onClick={press(async () => rtc.setCamera(call.call, !media.camera))}>
                                 {media.camera ? <Video aria-hidden /> : <VideoOff aria-hidden />} {media.camera ? "Camera off" : "Camera on"}
                             </button>
                         )}

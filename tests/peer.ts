@@ -1,13 +1,14 @@
 // PsiDE starts one copy in each user's frame. The Chat plugin signs introductions,
 // verifies both DTLS fingerprints and decides when a message has been delivered.
 // Only the page's peer and WebRTC adapters move bytes between the endpoints.
-import { type PeerPort, startPeer } from "../ui/src/peer";
-import { type ChatPlugin, type Events, type Methods, first, toHex } from "../ui/src/plugin";
-import { type LivePeer, OPEN_MS, liveRtc } from "../ui/src/rtc/live";
+import { supervisorPeer } from "../ui/src/supervisor-peer";
+import { supervisedRtc } from "../ui/src/rtc/supervised";
+import { type CallLine, type ChatPlugin, type Events, type Methods, first, toHex } from "../ui/src/plugin";
+import { OPEN_MS } from "../ui/src/rtc/live";
 
 type Frame = {
     user: string;
-    dock: { peer: PeerPort & LivePeer };
+    dock: { live: MessagePort };
     plugin(method: string, args?: object): Promise<unknown>;
     onEvent(handle: (name: string, value: unknown) => void): () => void;
 };
@@ -61,13 +62,44 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
         return conv;
     };
     const verified = async (account: string) =>
-        (await client.call("channels", {})).find((c) => c.account === account && c.verified && c.account !== user && c.via === "provider" && opened.has(c.cid));
+        (await client.call("channels", {})).find(
+            (c) => c.account === account && c.verified && c.account !== user && c.via === "provider" && opened.has(c.cid),
+        );
     const messages = async (conv: string) => (await client.call("messages", { conv, page: first(10) })).edges.map(({ node }) => node);
     const incoming = (cid: string) => frames.get(cid) ?? 0;
     const checkpoint = new Map<string, number>();
     const totalFrames = () => [...frames.values()].reduce((n, value) => n + value, 0);
     let baseline = 0;
 
+    const transport = supervisorPeer(dock.live);
+    const sources: MediaStreamTrack[] = [];
+    let context: AudioContext | undefined;
+    let remote: MediaStreamTrack | undefined;
+    let tracks = 0;
+    const tones: Record<string, number> = { alice: 540, bob: 980 };
+    const rtc = supervisedRtc(client, transport, {
+        async capture(kind) {
+            if (kind !== "audio" || !context || !tones[user]) throw Error("No test audio source");
+            await until("audio context", async () => (context?.state === "running" ? true : undefined));
+            const output = context.createMediaStreamDestination();
+            const oscillator = context.createOscillator();
+            oscillator.frequency.value = tones[user]!;
+            oscillator.connect(output);
+            oscillator.start();
+            const track = output.stream.getAudioTracks()[0]!;
+            sources.push(track);
+            return track;
+        },
+        play(track) {
+            remote = track;
+            tracks++;
+        },
+    });
+    let current: CallLine | undefined;
+    const unsub = client.on("call", (line) => {
+        current = line;
+    });
+    const waitCall = (state: string) => until("a " + state + " call", async () => (current?.state === state ? current : undefined));
     return {
         async provision() {
             const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -81,9 +113,7 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
         },
         start() {
             if (stop) throw new Error("Chat already started");
-            const leave = startPeer(client, dock.peer);
-            const close = liveRtc({ peer: dock.peer }).start(client, user);
-            stop = () => { close(); leave(); };
+            stop = rtc.start(client, user);
             return null;
         },
         async ready() {
@@ -127,6 +157,99 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
             const matches = lines.filter((line) => !line.mine && line.kind === "text" && line.from === account && line.text === text);
             return { matches: matches.length, frame: incoming(channel.cid) > (checkpoint.get(channel.cid) ?? Infinity), total: lines.length };
         },
+        async presence({ account }: Peer) {
+            return { status: await rtc.status!(account) };
+        },
+        async blocked({ account }: Peer) {
+            try {
+                await transport.connect(account);
+                return { denied: false };
+            } catch {
+                return { denied: true };
+            }
+        },
+        async read({ account }: Peer) {
+            const conv = thread(account);
+            const line = (await messages(conv)).find((m) => !m.mine && m.from === account);
+            if (!line) throw Error("No received message");
+            await client.call("mark_read", { conv });
+            return { sent: await rtc.seen!(account, conv, line.id) };
+        },
+        async state({ account, text, expected }: Text & { expected: string }) {
+            const conv = thread(account);
+            const line = await until("message " + expected, async () =>
+                (await messages(conv)).find((m) => m.mine && m.text === text && m.state === expected),
+            );
+            return { state: line.state };
+        },
+        async invite({ account }: Peer) {
+            await rtc.startCall(thread(account), false);
+            return { captures: sources.length };
+        },
+        async incoming() {
+            const call = await waitCall("ringing-in");
+            return { from: call.from, captures: sources.length, tracks };
+        },
+        async accept() {
+            const line = await waitCall("ringing-in");
+            await rtc.accept(line.call);
+        },
+        async decline() {
+            const line = await waitCall("ringing-in");
+            await rtc.decline(line.call);
+        },
+        async active() {
+            const line = await waitCall("active");
+            return { verified: line.verified, muted: rtc.media(line.call).muted, captures: sources.length };
+        },
+        async enable() {
+            context ??= new AudioContext();
+            void context.resume();
+            const id = (await waitCall("active")).call;
+            await rtc.setMuted(id, false);
+            return { captures: sources.length, muted: rtc.media(id).muted };
+        },
+        async hear({ account }: Peer) {
+            const ctx = context;
+            if (!ctx) throw Error("Enable audio first");
+            await until("a remote audio track", async () => (remote?.readyState === "live" ? true : undefined));
+            const stream = new MediaStream([remote!]);
+            const source = ctx.createMediaStreamSource(stream);
+            const silent = new Audio();
+            silent.muted = true;
+            silent.srcObject = stream;
+            await silent.play();
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 2048;
+            analyser.smoothingTimeConstant = 0;
+            const bins = new Float32Array(analyser.frequencyBinCount);
+            const hz = ctx.sampleRate / analyser.fftSize;
+            source.connect(analyser);
+            try {
+                await until("decoded " + account + " audio", async () => {
+                    analyser.getFloatFrequencyData(bins);
+                    const peak = Math.max(...bins);
+                    return peak > -55 && Math.abs(bins.indexOf(peak) * hz - tones[account]!) < 45 ? true : undefined;
+                });
+                return { decoded: true, tracks };
+            } finally {
+                source.disconnect();
+                silent.pause();
+                silent.srcObject = null;
+            }
+        },
+        async mute() {
+            const id = (await waitCall("active")).call;
+            await rtc.setMuted(id, true);
+            return { stopped: sources.every((s) => s.readyState === "ended"), muted: rtc.media(id).muted };
+        },
+        async hangup() {
+            await rtc.hangup((await waitCall("active")).call);
+        },
+        async ended() {
+            const line = await waitCall("ended");
+            return { reason: line.reason, stopped: sources.every((s) => s.readyState === "ended") };
+        },
         watch() {
             introductions = 0;
             baseline = totalFrames();
@@ -136,13 +259,22 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
             const { edges } = await client.call("conversations", { page: first(10) });
             return {
                 introductions,
+                captures: sources.length,
+                tracks,
+                calls: current ? 1 : 0,
                 frames: totalFrames() - baseline,
                 peers: edges.filter(({ node }) => node.peer && node.peer !== user).length,
                 channels: (await client.call("channels", {})).length,
             };
         },
+        suspend() {
+            stop?.();
+            stop = undefined;
+        },
         close() {
             stop?.();
+            unsub();
+            void context?.close();
             stop = undefined;
             return null;
         },

@@ -1,35 +1,12 @@
-// THE PAGE'S SIDE OF THE CARRIERS (../../../DESIGN.md: "Transport",
-// "Introductions", "Calls", and the API's "Carriers" and "Calls" lines).
-//
-// The plugin decides everything: who is introduced to whom, what goes over
-// which channel, whether a peer or a call is verified. The page owns only
-// what only a browser has: RTCPeerConnection and its data channels, the
-// media (camera, microphone, the elements that play), and the dock's
-// channel to the provider's introducer. THIS FILE IS THAT SEAM:
-//
-//   - `RtcEvents` / `RtcMethods`: the plugin's events the rtc module hears
-//     and the methods it calls, with the shapes of DESIGN.md;
-//   - `Rtc`: what the page's components have of the module. They call no
-//     `rtc_*`, `intro_state`, `presence` or `call_sdp` themselves and make
-//     no RTCPeerConnection: they press these callbacks and draw
-//     `CallMedia` and `route`.
-//
-// ONE implementation is wired, at one place (`main.tsx`): `./live.ts`, the
-// data channels. `./none.ts` is the one that has no carrier (a browser
-// with no RTCPeerConnection): no connection is made. A CALL'S MEDIA is not
-// built in either: the call buttons are passed to the plugin (`./none.ts`,
-// `callsOnly`).
-//
-// THE INTRODUCTIONS themselves (a sealed hello, offer or answer) are
-// envelopes of Chat's message schema that the plugin packs and opens, and
-// they travel as everything else does through the dock's introducer: the
-// plugin's `peer_send` and `peer_in` (../peer.ts). This module never sees
-// one.
+// Supervisor owns authenticated WebRTC data channels. The page binds
+// logical Chat sessions to their actual DTLS fingerprints. Only accepted
+// calls create a separate media connection, verified by the same plugin.
 import type { Connection, ConvLine, Hex, Page } from "../plugin";
 
 // ------------------------------------------------ what the plugin tells the page
 
 export type RtcEvents = {
+    call_send: { to: string; instance: string; kind: string; token: string; data: Hex };
     /** Make an offer to that device (non-trickle: gather ICE, at most 2 s, then `rtc_local`). */
     rtc_offer: { cid: string; account: string; device: Hex };
     /** Take this offer and make an answer (`rtc_local`). */
@@ -38,9 +15,10 @@ export type RtcEvents = {
     rtc_accept: { cid: string; sdp: string };
     /** Send these bytes (hex) over the connection's data channel: one frame, at most 16 KiB. */
     rtc_send: { cid: string; bytes: Hex };
+    rtc_message: { cid: string; bytes: Hex };
     rtc_close: { cid: string };
-    /** A call's renegotiation, to apply to the connection `cid`: `kind` is "offer" or "answer". */
-    call_sdp: { call: Hex; cid: string; kind: "offer" | "answer"; sdp: string };
+    /** Begin media negotiation or apply a description after acceptance. */
+    call_sdp: { call: Hex; cid: string; kind: "start" | "offer" | "answer"; sdp: string };
 };
 
 // ------------------------------------------------ what the page tells the plugin
@@ -48,6 +26,9 @@ export type RtcEvents = {
 type In<A extends object, R = null> = { args: A; result: R };
 
 export type RtcMethods = {
+    rtc_instance: In<{ cid: string }, string>;
+    rtc_read: In<{ cid: string; conv: string; id: string }>;
+    call_in: In<{ from: string; instance: string; kind: string; token: string; data: Hex }>;
     /** The offer or answer this page made for `cid`, ICE gathered. */
     rtc_local: In<{ cid: string; sdp: string }>;
     /** The data channel is open; the two DTLS fingerprints (SHA-256, hex of 32 bytes) of the SDP actually applied. */
@@ -61,10 +42,10 @@ export type RtcMethods = {
      * page: the plugin outlives a page, and the connections of the page before went with it.
      */
     intro_state: In<{ up: boolean }>;
-    /** Who is here for Chat, as `dock.peer.isPresent` said: at most 64 at a time. */
+    /** Presence explicitly shared through Home, up to 64 accounts. */
     presence: In<{ accounts: { account: string; online: boolean }[] }>;
     /** The offer or answer this page made for a call's media on `cid`, with the fingerprints of the SDP in use. */
-    call_sdp: In<{ call: Hex; cid: string; kind: "offer" | "answer"; sdp: string; fp_local: Hex; fp_remote: Hex }>;
+    call_sdp: In<{ call: Hex; cid: string; kind: "offer" | "answer" | "bind"; sdp: string; fp_local: Hex; fp_remote: Hex }>;
 };
 
 /** The four calls about a call that the module makes for the components (the press is its gesture for the media). */
@@ -108,15 +89,19 @@ export type CallMedia = {
 };
 
 export interface Rtc {
+    availability?(account: string): "online" | "away" | "hidden";
+    status?(account: string): Promise<"online" | "away" | "hidden">;
+    background?(op: "request" | "settings" | "status"): Promise<string>;
+    seen?(account: string, conv: string, id: string): Promise<boolean>;
     /**
      * Begins: hears the plugin's `rtc_*` and `call_sdp` events and reports back, for as long as the
      * page is shown as `user`. Returns how to stop (the session ended, the page goes).
      */
     start(plugin: RtcPlugin, user: string): () => void;
 
-    /** The person pressed a call button: the media is asked for (the press is the gesture) and the plugin is told `call_start`. Resolves with the call. */
+    /** Begin ringing. No microphone or camera is requested. */
     startCall(conv: Hex, video: boolean): Promise<Hex>;
-    /** Accept: the media is asked for, then `call_accept`. */
+    /** Accept and verify the connection. Microphone and camera remain off. */
     accept(call: Hex): Promise<void>;
     /** Decline a call that rings here: `call_decline`. */
     decline(call: Hex): Promise<void>;

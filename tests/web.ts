@@ -9,6 +9,7 @@ import "./lib/grow.test.ts";
 import "./main.test.ts";
 import "./peer.test.ts";
 import "./rtc/live.test.ts";
+import "./rtc/supervised.test.ts";
 import "./rtc/none.test.ts";
 
 await run();

@@ -129,7 +129,7 @@ fn the_seeds_file_is_read_and_written_through_files() {
 }
 
 #[test]
-fn only_the_apps_own_view_is_answered_and_what_is_not_built_says_so() {
+fn only_the_apps_own_view_is_answered_and_calls_require_valid_ids() {
     let world = World::new();
     let alice = world.member("alice");
     let said = alice.on(|host| host.raw_from("forum", "forum", "status", psio::to_pssz(&())));
@@ -155,14 +155,14 @@ fn only_the_apps_own_view_is_answered_and_what_is_not_built_says_so() {
             .title,
         "Chat"
     );
-    // (Calls come with the next stage; the direct carrier is built: tests/direct.rs.)
+    // No call may start or end without a valid id, even from Chat.
     for (method, body) in [
         ("call_start", psio::to_pssz(&(String::new(), true))),
         ("call_hangup", psio::to_pssz(&(String::new(),))),
     ] {
         assert_eq!(
             alice.on(move |host| host.raw(method, body)).unwrap_err(),
-            "not built yet",
+            "an id is 32 hex digits",
             "{method}"
         );
     }

@@ -23,13 +23,9 @@
 //! command of a view that sends something (`send_text`, `react`, ...)
 //! carries the pending work in its own transaction too.
 //!
-//! READING SENDS NOTHING. A page shows a conversation because its address
-//! says so, which is no press of the user's (and another app can open that
-//! address): `mark_read` changes the device only. The read receipts wait
-//! there, and go with the next thing the user sends IN THAT CONVERSATION
-//! (`send_text`, `react`, `retry`): over the channel to their account, or
-//! in that command's transaction. Never in a transaction of their own, and
-//! never in `sync`'s.
+//! `mark_read` changes the user's own state only. A focused conversation
+//! may separately send an ephemeral receipt through Supervisor, subject to
+//! Home's privacy settings. A reply, reaction or mailbox sync never sends it.
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -64,8 +60,6 @@ pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
 pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
 /// The most accounts one `presence` tells of.
 pub const MAX_PRESENCE: usize = 64;
-/// What every method of calls answers today.
-pub const NOT_BUILT: &str = "not built yet";
 
 /// How a method fails while the seed that was opened in this instance last
 /// is another account's than the one signed in (see WHOSE, above the
@@ -197,9 +191,8 @@ pub struct ConvLine {
     pub request: bool,
     /// The keys of somebody in it changed, and the user has not acknowledged it.
     pub safety_changed: bool,
-    /// The other account of a conversation of two is here: a verified
-    /// direct channel to one of its devices is open, or the page said so
-    /// lately (`presence`). Always false for a group.
+    /// Home recently reported the account online. Always false for groups.
+    /// An open connection alone reveals no presence.
     pub online: bool,
     /// A message of the user's is `waiting`: for its recipient's first
     /// chat key, or for a direct channel.
@@ -233,9 +226,7 @@ pub struct Member {
     pub nickname: String,
     /// A path of the Profiles app's site; empty: none.
     pub avatar: String,
-    /// The account is here: a verified direct channel to one of its
-    /// devices is open, or the page said so lately (`presence`). Never
-    /// true of the user.
+    /// Explicit presence from Home. Never true of the user.
     pub online: bool,
 }
 
@@ -572,8 +563,7 @@ interface! {
         fn react(conv: String, target: String, emoji: String, on: bool);
         fn delete_for_me(conv: String, id: String);
         /// Everything in `conv` is read, now, ON THE DEVICE: no transaction
-        /// and nothing over any carrier (the receipts wait for the user's
-        /// next message in `conv`; the crate's head). WHEN each message was first
+        /// and nothing over any carrier. WHEN each message was first
         /// read is kept for all of the account's devices (the state entry
         /// `seen/<conv>/<message>`), and THE EARLIEST TIME HOLDS: reading it
         /// again, here or on another device, changes nothing.
@@ -674,10 +664,9 @@ interface! {
         /// introductions fall back to the chain's signal. Said once by a
         /// page as it starts: connections of a page before it are dropped.
         fn intro_state(up: bool);
-        /// Who of these accounts is here (`dock.peer.isPresent`, which only
-        /// a contact is answered). Those that are, are said hello to.
+        /// Home shares online status according to the other account's privacy settings.
         fn presence(accounts: Vec<Presence>);
-        /// The offer or answer the page made for `cid` (ICE gathered).
+        /// The local fingerprint description for an authenticated Supervisor route.
         fn rtc_local(cid: String, sdp: String);
         /// The data channel of `cid` is open; the SHA-256 DTLS fingerprints
         /// (32 bytes each) of this side's and the other side's certificate,
@@ -690,7 +679,12 @@ interface! {
         /// The connections to other devices, as they are now.
         fn channels() -> Vec<Channel>;
 
-        // ---- declared, not built (calls): every one answers `NOT_BUILT` ----
+        /// Supervisor instance targeted by this signed introduction.
+        fn rtc_instance(cid: String) -> String;
+        /// Apply a permitted read receipt from a verified, live conversation.
+        fn rtc_read(cid: String, conv: String, id: String);
+        /// Call control arriving over Supervisor's authenticated app channel.
+        fn call_in(from: String, instance: String, kind: String, token: String, data: Vec<u8>);
         fn call_start(conv: String, video: bool) -> String;
         fn call_accept(call: String);
         fn call_decline(call: String);
@@ -740,11 +734,15 @@ pub mod events {
             fn rtc_accept(cid: String, sdp: String);
             /// One frame (at most 16 KiB) for the channel of `cid`.
             fn rtc_send(cid: String, bytes: Vec<u8>);
+            /// One notification-eligible frame per visible message.
+            fn rtc_message(cid: String, bytes: Vec<u8>);
             fn rtc_close(cid: String);
 
-            // ---- declared for calls; not emitted yet ----
+            // ---- direct media and call control ----
             fn call(call: String, conv: String, from: String, video: bool, state: String, reason: String, verified: bool, peers: Vec<CallPeer>);
             fn call_sdp(call: String, cid: String, kind: String, sdp: String);
+            /// One call-control packet for an authenticated Supervisor channel.
+            fn call_send(to: String, instance: String, kind: String, token: String, data: Vec<u8>);
         }
     }
 }

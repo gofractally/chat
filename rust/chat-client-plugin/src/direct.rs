@@ -1,7 +1,7 @@
 //! THE DIRECT CARRIER: verified data channels between different accounts, introduced with no transaction.
 //!
-//! The page owns only what a browser has: the RTCPeerConnection, its data
-//! channel, the dock's way to the introducer. Everything else is here: who
+//! Supervisor owns the authenticated data transport. Chat's page passes
+//! through its binary payloads and actual DTLS fingerprints. The plugin decides who
 //! is introduced to whom, what an introduction says, whether the far side
 //! is who it says, what goes over a channel and what is taken from one.
 //!
@@ -9,13 +9,10 @@
 //! device is open"; `Offer { sdp }`; `Answer { sdp }`; `Bye`), SEALED to the
 //! other account's pinned chat key and
 //! signed, in the schema's envelope `intro`. It travels
-//!   - through the dock's introducer (`peer_send` to the page, `peer_in`
-//!     from it): no transaction, nothing stored. A `Hello` goes to an
-//!     ACCOUNT, so it reaches every instance (every open dock) of it: that
-//!     is how the devices of the other account are found. What follows is addressed to the ONE instance the
-//!     hello came from. One that is larger than the introducer passes at
-//!     once (4096 bytes: an offer with many candidates) goes as the
-//!     schema's `part`s and is put together on the other side;
+//!   - over an authenticated Supervisor route (`peer_send` to the page,
+//!     `peer_in` from it). A hello targets the account. Follow-up packets
+//!     are bound to the instance that responded. The offer and answer
+//!     carry only that route's certificate fingerprints, not media SDP.
 //!   - or, ONLY WHERE THE PAGE SAYS THERE IS NO INTRODUCER
 //!     (`intro_state(false)`: it is not in the dock), by the chain's
 //!     `signal` (THE LABELLED FALLBACK: a transaction each, parts above
@@ -144,6 +141,7 @@ fn cid_of(text: &str) -> Result<Cid> {
 
 /// Everything is forgotten (another seed was opened). Nothing is said.
 pub fn forget() {
+    crate::calls::clear();
     d(|direct| {
         let up = direct.up;
         *direct = Direct {
@@ -189,16 +187,27 @@ pub fn routable(to: &[Account]) -> bool {
         })
 }
 
-/// Whether the account is here: a verified channel, or the page said so lately.
+/// Only a privacy-filtered presence answer indicates availability.
 pub fn online(account: Account) -> bool {
     let now = pcp::now_ms();
-    routable(&[account])
-        || d(|direct| {
-            direct
-                .present
-                .get(&account)
-                .is_some_and(|(online, at)| *online && now.saturating_sub(*at) < PRESENCE_FRESH_MS)
-        })
+    d(|direct| {
+        direct
+            .present
+            .get(&account)
+            .is_some_and(|(online, at)| *online && now.saturating_sub(*at) < PRESENCE_FRESH_MS)
+    })
+}
+
+pub fn remote(cid: &str, verified: bool) -> Result<(Account, String)> {
+    let cid = cid_of(cid)?;
+    d(|direct| {
+        direct
+            .sessions
+            .get(&cid)
+            .filter(|s| !s.chain && (!verified || s.stage == Stage::Verified))
+            .map(|s| (s.account, s.instance.clone()))
+    })
+    .ok_or_else(|| Error::new("No active Supervisor session"))
 }
 
 pub fn channels() -> Vec<api::Channel> {
@@ -230,14 +239,28 @@ fn frame(cid: &Cid, message: &ChatWire) {
 }
 
 /// A packed `mail` envelope over one channel: whole, or as parts.
-fn send_mail(cid: &Cid, bytes: &[u8]) {
+fn send_mail(cid: &Cid, bytes: &[u8], shown: bool) {
+    // Only a visible text can prompt a Home notification. Never alert
+    // for delivery, reactions, typing, or every part of a large envelope.
+    let send = |bytes: Vec<u8>, first: bool| {
+        if shown && first {
+            emit().rtc_message(hex(cid), bytes);
+        } else {
+            emit().rtc_send(hex(cid), bytes);
+        }
+    };
     if wire::fits_frame(bytes.len()) {
-        return emit().rtc_send(hex(cid), bytes.to_vec());
+        return send(bytes.to_vec(), true);
     }
     match parts::split(bytes, wire::MAX_PART_BYTES) {
-        Ok(all) => all
-            .into_iter()
-            .for_each(|part| frame(cid, &ChatWire::Part(part))),
+        Ok(all) => {
+            for (i, part) in all.into_iter().enumerate() {
+                match schema::pack(&ChatWire::Part(part)) {
+                    Ok(bytes) => send(bytes, i == 0),
+                    Err(_) => pcp::log("chat: a message part was not packed"),
+                };
+            }
+        }
         Err(_) => pcp::log("chat: an envelope too large for a channel was not sent"),
     }
 }
@@ -248,7 +271,7 @@ fn send_mail(cid: &Cid, bytes: &[u8]) {
 pub fn carry(out: &OutRow) {
     for account in &out.to {
         for cid in verified(*account) {
-            send_mail(&cid, &out.bytes);
+            send_mail(&cid, &out.bytes, out.shown);
         }
     }
     let id = out.id;
@@ -392,6 +415,7 @@ fn sweep(now: u64) {
 /// and somebody is signed in). IT IS SAID BY A PAGE THAT JUST STARTED: the
 /// connections of the page before it went with that page, so none is kept.
 pub async fn intro_state(up: bool) -> Result<()> {
+    crate::calls::clear();
     let old: Vec<Cid> = d(|direct| {
         direct.up = Some(up);
         direct.helloed.clear();
@@ -663,7 +687,6 @@ pub async fn intro_in(
     );
     match intro.what {
         IntroWhat::Hello => {
-            d(|direct| direct.present.insert(from, (true, now)));
             match existing {
                 // A hello to everybody from a device there is a connection to, verified or still being made:
                 // its page started again (it says hello to everybody once at each start, and to an account at

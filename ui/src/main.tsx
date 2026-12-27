@@ -11,10 +11,8 @@ import { account, clientPlugin, dock, onlyInHome } from "@psibase/common-lib";
 import { App, routes } from "./app";
 import { vaultSeedStore } from "./identity";
 import type { Events, Methods } from "./plugin";
-import { startPeer } from "./peer";
-import { liveRtc } from "./rtc/live";
-import { noRtc } from "./rtc/none";
-import type { Rtc } from "./rtc/types";
+import { supervisorPeer } from "./supervisor-peer";
+import { supervisedRtc } from "./rtc/supervised";
 
 import "./chat.css";
 
@@ -33,15 +31,7 @@ const start = () => {
     // This page's own app's client plugin: nothing here names a service.
     const plugin = clientPlugin<Methods, Events>();
 
-    // THE CARRIERS (WebRTC data channels, a call's media): the ONE place the module is chosen. The data channels where
-    // the browser has them; where it has not, everything goes by the mailbox.
-    const rtc: Rtc = typeof RTCPeerConnection === "function" ? liveRtc({ peer: dock.peer, every: (ms, work) => dock.every(ms, work) }) : noRtc();
-
-    // THE PEER INTRODUCER (./peer.ts): Chat's page is present for the account in the dock, hands what arrives to the
-    // plugin, and sends what the plugin asks: a knock at an account that has no chat key and its welcome, and the
-    // sealed introductions of a direct connection (a hello, an offer, an answer).
-    // At this page's own address there is no introducer, and nothing is sent.
-    startPeer(plugin, dock.peer);
+    const rtc = supervisedRtc(plugin, supervisorPeer(), { ice: () => dock.peer.iceServers() });
 
     const router = createBrowserRouter(routes);
     // The dock names a place in this app (its Back, a link from another app): the page goes there itself.

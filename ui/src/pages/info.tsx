@@ -12,7 +12,7 @@
 // The parts are the new-group form's too (components/group-sheet.tsx), and
 // every field is one of components/fields.tsx.
 import { ArrowLeft, LogOut, ShieldAlert, UserMinus } from "../../vendor/icons.mjs";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "../../vendor/router.mjs";
 
 import { GroupFace, GroupLetter, useGroupPicture } from "../components/face";
@@ -24,7 +24,13 @@ import { GROUP_CAP } from "./new";
 import { type Hex, isConv, toHex, why } from "../plugin";
 
 const Info = ({ conv }: { conv: Hex }) => {
-    const { plugin, user } = useChat();
+    const { plugin, user, rtc } = useChat();
+    const [alerts, setAlerts] = useState("unavailable");
+    useEffect(() => {
+        let open = true;
+        void rtc.background?.("status").then(status => { if (open) setAlerts(status); }).catch(() => {});
+        return () => { open = false; };
+    }, [rtc]);
     const navigate = useNavigate();
     const { info, error: infoError, reload } = useInfo(conv);
     const [name, setName] = useState<string | null>(null);
@@ -138,6 +144,22 @@ const Info = ({ conv }: { conv: Hex }) => {
                     ))}
                     {mine && adding === null && <AddRow testid="members-add" open={false} disabled={room <= 0} onPress={() => setAdding([])} />}
                 </Card>
+                {!info.group && !info.request && alerts !== "unavailable" && (
+                    <section className="card-section" data-testid="privacy">
+                        <h2 className="section">Calls and privacy</h2>
+                        <p className="helper">
+                            {alerts === "allowed" ? "Home can show incoming calls while Chat is closed." :
+                            "Let Home show incoming calls while Chat is closed. Your microphone and camera stay off."}
+                            {" "}You can change call alerts, presence and read receipts in Home.
+                        </p>
+                        <button type="button" className="btn" disabled={busy} onClick={() => void act(async () => {
+                            const result = await rtc.background!(alerts === "ask" ? "request" : "settings");
+                            setAlerts(result);
+                        })}>
+                            {alerts === "ask" ? "Allow call alerts" : "Manage in Home"}
+                        </button>
+                    </section>
+                )}
                 {mine && info.members.length === 1 && adding === null && (
                     <p className="helper" data-testid="group-alone">
                         Only you are in this group. What you write here is kept on this device and sent to nobody.

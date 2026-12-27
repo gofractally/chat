@@ -1,13 +1,4 @@
-// THE RTC MODULE THAT HAS NO CARRIER (./types.ts), and the part of every
-// rtc module that is not built: a call's media.
-//
-// `callsOnly` passes the call buttons to the plugin, whose `call` events
-// the call bar draws; it asks for no camera or microphone and makes no
-// connection. `noRtc` is that and nothing more: what `main.tsx` wires where
-// the browser has no RTCPeerConnection. It tells the plugin once that there
-// is no introducer (`intro_state { up: false }`), and answers the plugin's
-// `rtc_offer` / `rtc_answer` with `rtc_failed`: no channel can be made
-// here, and saying so at once is better than letting the plugin wait.
+// UI test fallback with no WebRTC or media. Home uses supervisedRtc.
 import type { Hex } from "../plugin";
 
 import type { CallMedia, Rtc, RtcPlugin } from "./types";

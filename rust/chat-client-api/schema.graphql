@@ -123,9 +123,8 @@ type ConvLine {
   "The keys of somebody in it changed, and the user has not acknowledged it."
   safetyChanged: Boolean!
   """
-  The other account of a conversation of two is here: a verified
-  direct channel to one of its devices is open, or the page said so
-  lately (`presence`). Always false for a group.
+  Home recently reported the account online. Always false for groups.
+  An open connection alone reveals no presence.
   """
   online: Boolean!
   """
@@ -200,11 +199,7 @@ type Member {
   nickname: String!
   "A path of the Profiles app's site; empty: none."
   avatar: String!
-  """
-  The account is here: a verified direct channel to one of its
-  devices is open, or the page said so lately (`presence`). Never
-  true of the user.
-  """
+  "Explicit presence from Home. Never true of the user."
   online: Boolean!
 }
 

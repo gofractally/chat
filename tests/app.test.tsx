@@ -1157,7 +1157,10 @@ describe("a call", () => {
         expect(button("Hang up", bar())).toBeUndefined();
         await press(button("Accept", bar()));
         expect(pressed).toContain(`accept ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ state: "active" })));
+        await say(() => plugin.emit("call", ring({ state: "connecting" })));
+        expect(button("Mute", bar())!.disabled).toBe(true);
+        expect(button("Camera on", bar())!.disabled).toBe(true);
+        await say(() => plugin.emit("call", ring({ state: "active", verified: true })));
         expect(all("call")).toHaveLength(1);
         expect(button("Accept", bar())).toBeUndefined();
         await press(button("Mute", bar()));

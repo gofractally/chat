@@ -17,7 +17,7 @@ fn two() -> (World, Peer, Peer, String) {
 }
 
 #[test]
-fn a_text_arrives_is_acked_in_one_transaction_and_the_receipts_move_the_senders_line_to_read() {
+fn a_text_arrives_is_acked_in_one_transaction_and_the_reply_does_not_leak_a_read() {
     let (world, alice, bob, conv) = two();
     let before = (alice.transactions(), bob.transactions());
 
@@ -83,14 +83,14 @@ fn a_text_arrives_is_acked_in_one_transaction_and_the_receipts_move_the_senders_
     assert_eq!(alice.line(&conv, &id).state, "delivered");
     assert_eq!(alice.applied().len() - before.0, 2);
 
-    // Bob answers: the receipt rides in his message's transaction; no receipt answers a receipt.
+    // Bob answers. The transaction contains only his reply.
     bob.send(&conv, "hello alice");
     assert_eq!(
         bob.applied()[before.1..],
-        [vec!["ack", "send"], vec!["send", "send"]]
+        [vec!["ack", "send"], vec!["send"]]
     );
     world.settle(&[&alice, &bob]);
-    assert_eq!(alice.line(&conv, &id).state, "read");
+    assert_eq!(alice.line(&conv, &id).state, "delivered");
     assert_eq!(
         bob.applied().len() - before.1,
         3,
@@ -435,7 +435,7 @@ fn read_by_bob(alice: &Peer, conv: &str, id: &str) -> bool {
 }
 
 #[test]
-fn reading_sends_nothing_and_the_receipts_ride_once_in_the_next_message_of_that_conversation() {
+fn reading_sends_nothing_even_when_replying_after_a_restart() {
     let world = World::new();
     let (alice, bob, carol) = (
         world.member("alice"),
@@ -473,19 +473,19 @@ fn reading_sends_nothing_and_the_receipts_ride_once_in_the_next_message_of_that_
     assert!(!read_by_bob(&alice, &conv, &two));
     let before = bob.transactions();
 
-    // They are kept while the device is off.
+    // Restart the device before replying.
     let bob = world.restart(bob);
     let all = [&alice, &bob, &carol];
     assert_eq!(bob.status().pending, 0);
 
-    // HIS NEXT MESSAGE THERE carries them: one receipt for both, in the message's own transaction.
+    // His next message in this conversation carries no receipts either.
     bob.send(&conv, "three");
-    assert_eq!(bob.applied()[before..], [vec!["send", "send"]]);
+    assert_eq!(bob.applied()[before..], [vec!["send"]]);
     world.settle(&all);
-    assert!(read_by_bob(&alice, &conv, &one) && read_by_bob(&alice, &conv, &two));
+    assert!(!read_by_bob(&alice, &conv, &one) && !read_by_bob(&alice, &conv, &two));
     let before = bob.transactions();
 
-    // ONCE: reading again and writing again sends the message alone.
+    // Reading again and writing again sends the message alone.
     bob.mark_read(&conv);
     bob.send(&conv, "four");
     assert_eq!(bob.applied()[before..], [vec!["send"]]);

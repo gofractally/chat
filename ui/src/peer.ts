@@ -1,21 +1,9 @@
-// CHAT AND THE PEER INTRODUCER (`dock.peer` of common-lib): the page is the only one that reaches it, so the page
-// carries, and reads nothing. Everything that goes either way is an envelope of Chat's published message schema
-// (../../core/src/schema.rs; `/message-schema` of this site), which the plugin packs and opens: this file passes
-// bytes.
-//
-//   - What arrives for Chat is handed to the plugin (`peer_in`) with who sent it: the account AND the instance,
-//     which are the node's words (never the envelope's).
-//   - The plugin's `peer_send` is sent: to the instance it names, or to every instance of the account. Where the
-//     dock says the account cannot be reached (its provider is another node, or that instance is gone) the plugin
-//     is told that it is not here (`presence`): what is written for it goes by the mailbox.
-//   - THE KNOCKS (`knocks_out`): for an account that has no chat key nothing can be sealed, so what was written
-//     waits on this device and the account is sent one clear, signed knock with no content. A knock is the request
-//     of the call `knock`: its replies (a `welcome` from each instance of the account that has a key by now) are
-//     handed to the plugin like anything else. When the dock took the knock the plugin is told (`knock_sent`), and
-//     it is not sent again. Outside the dock there is no introducer: nothing is sent, and the knock stays wanted.
+// Opaque Chat envelopes for the plugin's introduction and knock protocol.
+// The authenticated Supervisor port supplies both account and instance.
+// The page never takes either identity from the envelope.
 import { type ChatPlugin, type Hex, fromHex, toHex } from "./plugin";
 
-/** As much of `dock.peer` as is used. */
+/** Transport for Chat introductions. */
 export interface PeerPort {
     present(): Promise<void>;
     onMessage(handler: (message: { from: string; instance: string; data: Uint8Array }) => void): () => void;

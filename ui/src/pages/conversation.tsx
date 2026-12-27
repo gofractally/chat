@@ -1,14 +1,10 @@
 // ONE CONVERSATION: who it is with, the thread, and the composer.
 //
-// Opening it marks it read (`mark_read`), and so does every change of it
-// while it is on the screen: ON THIS DEVICE ONLY. The page is here because
-// its address says so, which is no press, so nothing is signed and nothing
-// is sent for it; the plugin sends the read receipts with the next message
-// the person writes here. A REQUEST (a first message from somebody who
-// is neither a contact nor accepted) is not marked read and shows the text
-// only, with the two answers in place of the composer.
+// Local unread state is independent of read receipts. Requests never
+// acknowledge a read. Only a focused direct conversation may send one,
+// and Supervisor checks both the account and contact preferences.
 import { ArrowDown, ArrowLeft, Info, Phone, ShieldAlert, Video } from "../../vendor/icons.mjs";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useNavigate, useParams } from "../../vendor/router.mjs";
 
 import { Account } from "../components/account";
@@ -102,7 +98,8 @@ const Conversation = ({ conv }: { conv: Hex }) => {
     }, []);
 
     // READ: when it is opened, and whenever something came while it is shown. (On the device: no transaction.)
-    const newest = thread.messages.at(-1)?.id;
+    const latest = thread.messages.at(-1);
+    const newest = latest?.id;
     const known = !!info && !thread.loading;
     useEffect(() => {
         if (!known || request) return;
@@ -121,10 +118,43 @@ const Conversation = ({ conv }: { conv: Hex }) => {
         else if (stood.current.first !== oldest) box.scrollTop = stood.current.top + (box.scrollHeight - stood.current.height);
         stood.current = { ...stood.current, height: box.scrollHeight, top: box.scrollTop, first: oldest };
     }, [thread.messages, oldest]);
+    const other = info && !request ? peerOf(info, user)?.account : undefined;
+    const away = useSyncExternalStore(rtc.subscribe, () => !!other && rtc.availability?.(other) === "away");
+    useEffect(() => {
+        if (!other || other === user || !rtc.status) return;
+        const refresh = () => {
+            if (document.visibilityState === "visible") void rtc.status!(other).catch(() => {});
+        };
+        refresh();
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+        return () => {
+            window.removeEventListener("focus", refresh);
+            document.removeEventListener("visibilitychange", refresh);
+        };
+    }, [rtc, other, user]);
+    const acknowledged = useRef("");
+    const sender = known && !info?.safety_changed && latest && !latest.mine && latest.kind === "text" && latest.from === other ? other : undefined;
+    const seen = useCallback(() => {
+        if (!sender || !newest || !rtc.seen || !stood.current.atEnd || !document.hasFocus() || document.visibilityState !== "visible") return;
+        if (acknowledged.current === newest) return;
+        acknowledged.current = newest;
+        void rtc.seen(sender, conv, newest).catch(() => {});
+    }, [rtc, sender, conv, newest]);
+    useEffect(() => {
+        seen();
+        window.addEventListener("focus", seen);
+        document.addEventListener("visibilitychange", seen);
+        return () => {
+            window.removeEventListener("focus", seen);
+            document.removeEventListener("visibilitychange", seen);
+        };
+    }, [seen]);
     const scrolled = () => {
         const box = log.current;
         if (!box) return;
         stood.current = { height: box.scrollHeight, top: box.scrollTop, atEnd: box.scrollHeight - box.scrollTop - box.clientHeight < 60, first: oldest };
+        seen();
         if (box.scrollTop < 80 && thread.hasEarlier && !thread.busy) void thread.earlier();
     };
 
@@ -200,12 +230,12 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     )}
                     {info && (
                         <small className="muted">
-                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && info.title !== peer.account && <Account name={peer.account} />} {peer.online ? "online" : ""}</>} <Route info={info} user={user} />
+                            {info.group ? `${info.members.length} ${info.members.length === 1 ? "member" : "members"}` : peer && <>{info.title && info.title !== peer.account && <Account name={peer.account} />} {peer.online ? "online" : away ? "away" : ""}</>} <Route info={info} user={user} />
                         </small>
                     )}
                 </div>
                 <span className="grow" />
-                {info && !request && !left && !notes && !alone && (
+                {info && !request && !left && !notes && !info.group && (
                     <>
                         <button type="button" className="icon-btn" aria-label="Voice call" data-testid="call-audio" disabled={busy} onClick={() => void call(false)}>
                             <Phone aria-hidden />

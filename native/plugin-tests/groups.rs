@@ -138,7 +138,7 @@ fn a_group_is_created_written_in_by_all_grown_renamed_and_left() {
         "delivered",
         "delivered: every other member's device has it"
     );
-    // Reading says nothing by itself: a member's receipt goes with that member's next word in the group.
+    // Reactions in the group never disclose whether the reacting member has read a message.
     alice.mark_read(&conv);
     bob.mark_read(&conv);
     world.settle(&all);
@@ -148,11 +148,11 @@ fn a_group_is_created_written_in_by_all_grown_renamed_and_left() {
     assert_eq!(
         carol.line(&conv, &id).state,
         "delivered",
-        "read: not before every member read it"
+        "reactions carry no read receipts"
     );
     bob.react(&conv, &id, "+1", true);
     world.settle(&all);
-    assert_eq!(carol.line(&conv, &id).state, "read");
+    assert_eq!(carol.line(&conv, &id).state, "delivered");
 
     // Any member renames.
     carol.done("rename_group", (conv.clone(), "Hiking club".to_string()));

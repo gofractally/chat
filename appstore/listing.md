@@ -1,29 +1,31 @@
 # Chat
 
-Private messages with the people you know on this network, one to one
-or in a small group.
+Send private messages to people on your network and start a voice or
+video call with a contact.
 
 ## What you can do
 
-- **Write to a person**: pick a contact, or type their account name.
-  A first message from somebody you do not know waits under Requests
-  until you accept or delete it.
-- **Make a group** of up to 32 people. Any member can add people and
-  rename it; the one who made it can remove members.
-- **Reply, react, attach.** Answer a particular message, react to it,
-  and send pictures and small files (up to 248 KB a message).
-- **Call**: voice or video, with one person or a few.
-- **See how far a message got**: sent, delivered, read; or waiting until
-  the other person is online. Others see that you read their message
-  when you answer, not when you open it.
+- **Write to someone.** Pick a contact or enter an account name.
+  Messages from new people wait under Requests until you accept or
+  delete them.
+- **Make a group** of up to 32 people. Members can invite others and
+  rename the group. The person who created it can remove members.
+- **Reply, react and attach files.** Send pictures and small files up
+  to 248 KB per message.
+- **Call one person** by voice or video. Allow call alerts to see
+  invitations in Home while Chat is closed. Choose when to unmute or
+  turn on your camera after the call is verified.
+- **Check delivery and manage privacy.** Choose who can see your
+  online or away status and receive read receipts in Home. When you
+  share read receipts, viewing a new message in an active direct
+  conversation can mark it as read for the sender.
 
-## Private
+## Private conversations
 
-Messages are end-to-end encrypted: only you and the people in the
-conversation can read them. They travel directly between devices when
-both are online; otherwise they wait, still encrypted, on the network
-for up to 30 days. Nobody who runs the network can read them.
+Chat encrypts messages for the people in the conversation. Messages
+can travel directly between connected devices or wait encrypted on
+the network for up to 30 days.
 
-Your messages open on every device where you sign in with your
-passkey. If the security of somebody you write to changes, the
-conversation tells you until you have seen it.
+Keep Home open and Vault unlocked on both devices to sync your
+encrypted history. Open Chat with the same Chat identity to read it.
+Chat alerts you if a contact's key changes.

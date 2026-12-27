@@ -28,7 +28,13 @@ import src25 from "../ui/src/plugin.ts?raw";
 import src26 from "../ui/src/rtc/live.ts?raw";
 import src27 from "../ui/src/rtc/none.ts?raw";
 import src28 from "../ui/src/rtc/types.ts?raw";
+import supervisord from "../ui/src/supervisor-peer.ts?raw";
+import supervised from "../ui/src/rtc/supervised.ts?raw";
+import directMedia from "../ui/src/rtc/direct-media.ts?raw";
 export const sources = {
+    "supervisor-peer.ts": supervisord,
+    "rtc/supervised.ts": supervised,
+    "rtc/direct-media.ts": directMedia,
     "app.tsx": src0,
     "components/account.tsx": src1,
     "components/call-bar.tsx": src2,

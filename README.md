@@ -1,6 +1,6 @@
 # Chat
 
-Private messages and group conversations in Psibase Home. Voice and video controls use simulated media in tests. The plugin does not implement live calls yet. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The web page renders the conversation and manages the browser's media and peer connections.
+Private messages and group conversations in Psibase Home. One-to-one calls use a direct media connection after acceptance. Supervisor handles WebRTC messaging and call signaling. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The page renders the conversation and manages call media.
 
 ## Run in PsiDE
 
@@ -11,7 +11,13 @@ Private messages and group conversations in Psibase Home. Voice and video contro
 
 A clone and its matching SDK include the inputs for builds and editor tests. These steps require no JavaScript package installation. Running the app in Home uses a chain, the Supervisor, app permissions and signed-in accounts.
 
-## Test private WebRTC messages
+## Calls and privacy
+
+Open **Conversation info → Calls and privacy** to allow call alerts while Home is open and Chat is closed. To change an earlier decision, select **Manage in Home**. Home owns contact exceptions, presence, read receipts and notification settings. Opening a ringing alert lets you review the caller. Accepting starts negotiation with both devices muted. After the call is verified, choose **Unmute** or **Camera on** to start capture.
+
+Read receipts are optional and live only. Chat sends them for the latest incoming text in a focused direct conversation at the bottom of the thread. Opening a request, replying by mail, reacting or syncing another device sends no read receipt. Delivery still works independently.
+
+## Test private WebRTC messages and audio
 
 In **Tests**, select [tests/peer.users.json](tests/peer.users.json) and run the complete scenario. From this checkout, use the same PsiDE SDK with a browser that supports WebRTC data channels.
 
@@ -22,9 +28,9 @@ clpsi pside test . --sdk "$PSIDE_SDK" --suite tests/peer.users.json --browser we
 
 PsiDE starts a disposable chain with this project’s Chat service, query service and client plugin. Alice, Bob and Carol each run in their own frame with an ephemeral Chat seed. They publish their public keys on the test chain. No personal sign-in, microphone or camera is required.
 
-The [frame entry](tests/peer.ts) connects Chat’s normal [peer adapter](ui/src/peer.ts) and [WebRTC module](ui/src/rtc/live.ts) to the test dock. The dock uses an in-memory provider for authenticated introductions. The browsers exchange data over real WebRTC channels. Chat verifies each channel against the other account’s published key and the DTLS fingerprints.
+The [frame entry](tests/peer.ts) connects the production [Supervisor adapter](ui/src/rtc/supervised.ts) through a private test port. The in-memory provider authenticates introductions. WebRTC carries actual packets. Chat verifies the published peer key and both DTLS fingerprints.
 
-Alice and Bob exchange messages and delivery receipts while Carol is online. The test checks that Carol receives no introductions, data frames or conversation. Carol then starts a separate conversation with Alice. They exchange messages in both directions while Bob’s channel remains open and quiet. This covers local data channels. Tests across networks with STUN or TURN servers and live Home sign-in require a separate setup.
+Alice sees Bob as away. Bob sees Alice online. Only Bob permits read receipts. After declining an initial call, Bob drops the Chat subscription. Home receives a second invite and holds it for him. Bob reconnects, accepts and verifies the call. Each browser decodes a distinct synthesized tone from the other browser. The test checks that mute and hangup stop capture and that Carol receives no events. For a headful browser, press Start test audio in each marked frame when prompted. The test uses local networking. External traversal, real devices, video and production Home sign-in require a separate setup.
 
 ## Test history with only Home open
 

@@ -17,11 +17,12 @@ pub use chat_client_api as api;
 
 pub mod answers;
 pub mod badge;
+mod calls;
 pub mod carrier;
 pub mod direct;
 pub mod engine;
-pub mod live;
 mod history;
+pub mod live;
 pub mod query;
 pub mod rand;
 pub mod store;
@@ -119,10 +120,6 @@ fn me() -> Result<String> {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
     }
     Ok(user)
-}
-
-fn not_built<T>() -> Result<T> {
-    Err(Error::new(api::NOT_BUILT))
 }
 
 /// The status as memory has it (the device's id only where the seed is
@@ -1079,8 +1076,6 @@ impl ApiHandler for Chat {
             };
             let bytes: Vec<Vec<u8>> = attachments.into_iter().map(|a| a.bytes).collect();
             engine::append_own(&identity, &conv, line, &bytes).await?;
-            // The user wrote here: what they read here is said with it.
-            engine::release_reads(&identity, &conv).await?;
             // What was being written is sent.
             if with(|core| core.flag(&state_key("draft", &conv))) {
                 engine::set_state(&identity, &state_key("draft", &conv), None).await?;
@@ -1130,8 +1125,6 @@ impl ApiHandler for Chat {
                 false,
             )
             .await?;
-            // (The user's own word here, as a message is.)
-            engine::release_reads(&identity, &conv).await?;
             if engine::react_mine(&identity, &conv, &target, &emoji, on).await? {
                 changed(&conv);
             }
@@ -1165,8 +1158,7 @@ impl ApiHandler for Chat {
                 return Ok(());
             }
             let user = with(|core| core.me);
-            // The messages of others since the mark: their senders are owed a read receipt (the newest 256).
-            let mut read: BTreeMap<Account, Vec<Id>> = BTreeMap::new();
+
             let mut seen: Vec<Id> = Vec::new();
             let from = row
                 .read
@@ -1189,22 +1181,12 @@ impl ApiHandler for Chat {
                         continue;
                     }
                     seen.push(msg.id);
-                    if msg.kind == code::TEXT {
-                        read.entry(msg.from).or_default().push(msg.id);
-                    }
                 }
             }
             // WHEN EACH WAS READ, for every device of the account: the earliest time holds.
             let now = pcp::now_ms().to_le_bytes();
             for id in &seen {
                 engine::set_state(&identity, &engine::seen_key(&conv, id), Some(&now)).await?;
-            }
-            // NOTHING IS SENT FOR IT: the receipts wait on the device for the user's next word in this
-            // conversation (`engine::release_reads`). Never for a conversation that is still a request.
-            if !row.request {
-                for (to, ids) in read {
-                    engine::owe_read(&identity, &conv, to, &ids).await?;
-                }
             }
             with(|core| {
                 if let Some(row) = core.convs.get_mut(&conv) {
@@ -1296,8 +1278,6 @@ impl ApiHandler for Chat {
             if held {
                 engine::release_held(&identity).await?;
             }
-            // (The user's press sends their word here again, and what they read here with it.)
-            engine::release_reads(&identity, &conv).await?;
             changed(&conv);
         }
         engine::flush().await.map(|_| ())
@@ -1663,30 +1643,74 @@ impl ApiHandler for Chat {
         Ok(direct::channels())
     }
 
-    // ---- declared, not built: calls ----
-
-    async fn call_start(&self, _conv: String, _video: bool) -> Result<String> {
-        not_built()
+    async fn rtc_instance(&self, cid: String) -> Result<String> {
+        me()?;
+        mine()?;
+        direct::remote(&cid, false).map(|(_, instance)| instance)
     }
-    async fn call_accept(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn rtc_read(&self, cid: String, conv: String, id: String) -> Result<()> {
+        me()?;
+        mine()?;
+        let identity = identity()?;
+        let _guard = lock().await;
+        let (from, _) = direct::remote(&cid, true)?;
+        let (conv, row) = conv_row(&conv)?;
+        let id = id_of(&id)?;
+        if row.request
+            || !others_of(&conv, &row).contains(&from)
+            || engine::find(&identity, &conv, &id).await?.is_none()
+        {
+            return Ok(());
+        }
+        if engine::tick(&identity, &conv, &id, from, true, pcp::now_ms()).await? {
+            changed(&conv)
+        }
+        Ok(())
     }
-    async fn call_decline(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_in(
+        &self,
+        from: String,
+        instance: String,
+        kind: String,
+        token: String,
+        data: Vec<u8>,
+    ) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::input(account(&from)?, instance, &kind, &token, &data)
     }
-    async fn call_hangup(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_start(&self, conv: String, video: bool) -> Result<String> {
+        me()?;
+        mine()?;
+        calls::start(&conv, video)
+    }
+    async fn call_accept(&self, call: String) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::respond(&call, wire::CallWhat::Accept)
+    }
+    async fn call_decline(&self, call: String) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::respond(&call, wire::CallWhat::Decline)
+    }
+    async fn call_hangup(&self, call: String) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::respond(&call, wire::CallWhat::Hangup)
     }
     async fn call_sdp(
         &self,
-        _call: String,
-        _cid: String,
-        _kind: String,
-        _sdp: String,
-        _fp_local: Vec<u8>,
-        _fp_remote: Vec<u8>,
+        call: String,
+        cid: String,
+        kind: String,
+        sdp: String,
+        fp_local: Vec<u8>,
+        fp_remote: Vec<u8>,
     ) -> Result<()> {
-        not_built()
+        me()?;
+        mine()?;
+        calls::sdp(&call, &cid, &kind, sdp, fp_local, fp_remote)
     }
 }
 

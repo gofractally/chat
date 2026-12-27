@@ -283,7 +283,7 @@ impl<'a> Net<'a> {
                             .done("rtc_open", (cid.clone(), fingerprint(&cid, b), seen_by_b));
                         any = true;
                     }
-                    "rtc_send" => {
+                    "rtc_send" | "rtc_message" => {
                         let (cid, bytes): (String, Vec<u8>) = psio::from_pssz(&body).unwrap();
                         assert!(bytes.len() <= wire::MAX_FRAME, "a frame is at most 16 KiB");
                         let kind = open_envelope(&bytes).unwrap().r#type;
@@ -455,7 +455,8 @@ fn two_accounts_that_know_each_other_get_a_verified_channel_with_no_transaction(
         (bob.status().device, alice.status().device)
     );
     assert!(alice.info(&conv).direct && bob.info(&conv).direct);
-    assert!(alice.conv(&conv).unwrap().online && bob.conv(&conv).unwrap().online);
+    // A working connection does not grant access to presence.
+    assert!(!alice.conv(&conv).unwrap().online && !bob.conv(&conv).unwrap().online);
     // ZERO TRANSACTIONS, and nothing pending that would make one.
     assert_eq!(transactions(&world), before);
     assert_eq!(alice.status().pending + bob.status().pending, 0);
@@ -580,6 +581,31 @@ fn a_hello_signed_with_another_key_is_refused_and_nothing_is_taken_before_the_pr
 }
 
 #[test]
+fn home_decline_is_bound_to_the_call_and_peer() {
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let mut net = Net::default();
+    let conv = connected(&world, &mut net, &alice, &bob);
+    let call: String = alice.call("call_start", (conv, false));
+    let decline = |from: &str, token: String| {
+        alice.try_done(
+            "call_in",
+            (
+                from.to_owned(),
+                "0000000000000012".to_owned(),
+                "decline".to_owned(),
+                token,
+                Vec::<u8>::new(),
+            ),
+        )
+    };
+    assert!(decline("carol", call.clone()).is_err());
+    assert!(decline("bob", "01".repeat(16)).is_err());
+    decline("bob", call.clone()).unwrap();
+    assert!(decline("bob", call).is_err());
+}
+
+#[test]
 fn a_message_over_a_channel_is_delivered_and_read_with_no_transaction_on_either_side() {
     let world = World::new();
     let (alice, bob) = (world.member("alice"), world.member("bob"));
@@ -603,16 +629,21 @@ fn a_message_over_a_channel_is_delivered_and_read_with_no_transaction_on_either_
     assert_eq!(bob.conv(&conv).unwrap().unread, 0);
     assert_eq!((net.sent("mail"), net.sent("ack")), (1, 1));
 
-    // He answers: the receipt is mail on the channel with his message (acknowledged like any), once, and
-    // alice's line is read.
+    // Answering does not bypass the separate read receipt policy.
     let reply = bob.send(&conv, "hello back");
     net.run();
+    assert_eq!(alice.line(&conv, &id).state, "delivered");
+    assert_eq!((net.sent("mail"), net.sent("ack")), (2, 2));
+    // A receipt on the authenticated Supervisor channel updates the reported tick.
+    alice.done(
+        "rtc_read",
+        (channels(&alice)[0].cid.clone(), conv.clone(), id.clone()),
+    );
     assert_eq!(alice.line(&conv, &id).state, "read");
-    assert_eq!((net.sent("mail"), net.sent("ack")), (3, 3));
     // And a reaction.
     bob.react(&conv, &id, "+1", true);
     net.run();
-    assert_eq!((net.sent("mail"), net.sent("ack")), (4, 4));
+    assert_eq!((net.sent("mail"), net.sent("ack")), (3, 3));
     assert_eq!(alice.texts(&conv), ["hello over the channel", "hello back"]);
     assert_eq!(bob.line(&conv, &reply).state, "delivered");
     assert_eq!(alice.line(&conv, &id).reactions[0].by, ["bob"]);
@@ -1374,6 +1405,14 @@ fn ticks_and_reactions_are_the_same_on_every_device_of_an_account_whichever_lear
     alice.mark_read(&conv);
     alice.react(&conv, &his, "heart", true);
     bob.mark_read(&conv);
+    alice.done(
+        "rtc_read",
+        (
+            channels(&alice)[0].cid.clone(),
+            conv.clone(),
+            direct.clone(),
+        ),
+    );
     bob.react(&conv, &direct, "+1", true);
     net.run();
     assert_eq!(alice.line(&conv, &direct).state, "read");
@@ -1421,7 +1460,7 @@ fn ticks_and_reactions_are_the_same_on_every_device_of_an_account_whichever_lear
     alice2.react(&conv, &his, "heart", false);
     alice2.react(&conv, &his, "laugh", true);
     world.settle(&[&alice2, &bob]);
-    // Bob reads everything and reacts; his receipts and his reaction reach the second device from the mailbox.
+    // Only delivery receipts and reactions travel through the mailbox.
     bob.mark_read(&conv);
     bob.react(&conv, &later, "+1", true);
     bob.react(&conv, &direct, "+1", false);
@@ -1431,7 +1470,7 @@ fn ticks_and_reactions_are_the_same_on_every_device_of_an_account_whichever_lear
             alice2.line(&conv, &later).state.as_str(),
             alice2.line(&conv, &unread_one).state.as_str()
         ),
-        ("read", "read")
+        ("delivered", "delivered")
     );
     let second = shown(&alice2, &conv);
     assert_ne!(second, first);
@@ -1442,7 +1481,7 @@ fn ticks_and_reactions_are_the_same_on_every_device_of_an_account_whichever_lear
     net.run();
     assert_eq!(shown(&alice, &conv), second);
     assert_eq!(shown(&alice2, &conv), second);
-    assert_eq!(alice.line(&conv, &unread_one).state, "read");
+    assert_eq!(alice.line(&conv, &unread_one).state, "delivered");
     assert!(alice.line(&conv, &direct).reactions.is_empty());
     assert_eq!(
         alice
