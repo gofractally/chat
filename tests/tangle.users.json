@@ -1,6 +1,7 @@
 {
   "app": "chat",
   "transport": "pssz",
+  "bytes": "binary",
   "services": {
     "chat": "server/chat.wasm",
     "chat+1": "server/chat+1.wasm"

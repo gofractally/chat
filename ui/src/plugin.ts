@@ -122,8 +122,8 @@ export type ConvInfo = {
 
 /** A connection to another device, for a view that tells of them. */
 export type Channel = {
-    /** 16 hex digits. */
-    cid: string;
+    /** Eight-byte connection identifier. */
+    cid: Uint8Array;
     account: string;
     device: Hex;
     /** Another device of my own account. */
@@ -152,6 +152,7 @@ export type MessageLine = {
     text: string;
     reply_to: Hex | null;
     reply_preview: string | null;
+    picture_hash?: Uint8Array | null;
     reactions: Reaction[];
     attachments: AttachmentLine[];
     state: MessageState;
@@ -190,11 +191,11 @@ export type Person = {
     me: boolean;
 };
 
-export type OutAttachment = { name: string; mime: string; bytes: Hex };
+export type OutAttachment = { name: string; mime: string; bytes: Uint8Array };
 /** A group's picture as the page gives it: made small first (lib/group-picture.ts). */
-export type OutPicture = { mime: string; bytes: Hex };
+export type OutPicture = { mime: string; bytes: Uint8Array };
 /** A group's picture as the plugin has it: `hash` is the SHA-256 of `bytes`, which it checked against the group's signed log. */
-export type GroupPicture = { hash: string; mime: string; bytes: Hex };
+export type GroupPicture = { hash: string; mime: string; bytes: Uint8Array };
 
 export type CallState = "ringing-out" | "ringing-in" | "connecting" | "active" | "ended";
 export type CallLine = {
@@ -276,7 +277,7 @@ export type Methods = {
     /** Whether the account has NO chat keys on the chain: a view that finds no seed file then makes a seed. (A key row and no seed file: the seed is on another device, or lost.) */
     make_seed_needed: In<Record<string, never>, boolean>;
     /** The account's 32-byte chat seed, which the view opened with the vault. Kept by the plugin in memory only. */
-    unlock: In<{ seed: Hex }, Status>;
+    unlock: In<{ seed: Uint8Array }, Status>;
     /** `setKeys`: one transaction. Where the row holds other keys (`mismatch`) this is the person's "use this device's key". Refused if another device set the row meanwhile. */
     publish_keys: In<Record<string, never>, Status>;
     /**
@@ -285,8 +286,8 @@ export type Methods = {
      * other way to an account's files. A write is one transaction; Files asks the person once whether Chat may
      * keep files for the account.
      */
-    settings_read: In<Record<string, never>, Hex | null>;
-    settings_write: In<{ bytes: Hex }, null>;
+    settings_read: In<Record<string, never>, Uint8Array | null>;
+    settings_write: In<{ bytes: Uint8Array }, null>;
     /**
      * Does the work that waits for a transaction (`Status.pending`), in one: a view calls it when it hears
      * `sync_wanted` (a plugin acting on an event cannot submit; a page's call can). How many transactions it made.
@@ -296,7 +297,7 @@ export type Methods = {
     conversations: In<{ page: Page }, Connection<ConvLine>>;
     conversation: In<OnConv, ConvInfo>;
     messages: In<OnConv & { page: Page }, Connection<MessageLine>>;
-    attachment: In<OnConv & { id: Hex; index: number }, Hex>;
+    attachment: In<OnConv & { id: Hex; index: number }, Uint8Array>;
     /** The message's id. It is stored at once ("sending"); the call returns when its transaction was applied or refused (the line's `state` says which). */
     send_text: In<OnConv & { text: string; reply_to: Hex | null; attachments: OutAttachment[] }, Hex>;
     /** Tries a "failed" message again. */
@@ -321,7 +322,7 @@ export type Methods = {
     remove_members: In<OnConv & { members: string[] }, null>;
     rename_group: In<OnConv & { name: string }, null>;
     /** Any member, as with the name: at most 8192 bytes of image/webp, image/jpeg or image/png. Recorded in the group's signed log; the bytes go sealed to the members. */
-    set_group_picture: In<OnConv & { bytes: Hex; mime: string }, null>;
+    set_group_picture: In<OnConv & { bytes: Uint8Array; mime: string }, null>;
     /** Any member: the group has its generated picture again. */
     remove_group_picture: In<OnConv, null>;
     /** The picture `ConvLine.picture` names. Refused for a request, and where there is none here. */
@@ -346,7 +347,7 @@ export type Methods = {
      * THE PEER INTRODUCER (`dock.peer`, which only the page reaches; ./peer.ts): what arrived there for Chat, from
      * `instance` of `from` (the dock's words). An envelope of Chat's message schema, or it is dropped.
      */
-    peer_in: In<{ from: string; instance: string; bytes: Hex }, null>;
+    peer_in: In<{ from: string; instance: string; bytes: Uint8Array }, null>;
     /** The accounts that knocked: "X wants to write to you", and nothing else (a knock has no content). */
     knocks: In<Record<string, never>, string[]>;
     /** The knocks to send now: one for each account a message waits for because it has no chat key, once. */
@@ -357,7 +358,7 @@ export type Methods = {
     RtcMethods;
 
 /** Something for the page to send through `dock.peer`: `instance` "" is every instance of `to`. */
-export type PeerOut = { to: string; instance: string; bytes: Hex };
+export type PeerOut = { to: string; instance: string; bytes: Uint8Array };
 
 export type Events = {
     room_mention: {room: string; id: string; author: string};
@@ -398,7 +399,7 @@ export const why = (error: unknown) => (error instanceof Error ? error.message :
 export const ms = (at: Ms): number => Number(at);
 
 // ------------------------------------------------------------------- bytes
-// (Bytes cross to the plugin as hex text: the supervisor packs them. Nothing here is a format of the app's.)
+// Display keys only. The PSSZ client accepts and returns bytes.
 
 export const toHex = (bytes: Uint8Array): Hex => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 

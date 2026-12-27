@@ -1079,42 +1079,42 @@ impl Peer {
     pub fn publish(&self) -> Status {
         self.call("publish_keys", ())
     }
-    pub fn open_dm(&self, with: &str) -> String {
+    pub fn open_dm(&self, with: &str) -> [u8; 16] {
         self.call("open_dm", (with.to_string(),))
     }
-    pub fn try_send(&self, conv: &str, text: &str) -> Result<String, String> {
+    pub fn try_send(&self, conv: &[u8], text: &str) -> Result<[u8; 16], String> {
         self.try_call(
             "send_text",
             (
-                conv.to_string(),
+                fixed(conv),
                 text.to_string(),
-                None::<String>,
+                None::<[u8; 16]>,
                 Vec::<OutAttachment>::new(),
             ),
         )
     }
-    pub fn send(&self, conv: &str, text: &str) -> String {
+    pub fn send(&self, conv: &[u8], text: &str) -> [u8; 16] {
         self.try_send(conv, text)
             .unwrap_or_else(|error| panic!("{}: send_text: {error}", self.user))
     }
     pub fn send_with(
         &self,
-        conv: &str,
+        conv: &[u8],
         text: &str,
-        reply_to: Option<String>,
+        reply_to: Option<[u8; 16]>,
         attachments: Vec<OutAttachment>,
-    ) -> String {
+    ) -> [u8; 16] {
         self.call(
             "send_text",
-            (conv.to_string(), text.to_string(), reply_to, attachments),
+            (fixed(conv), text.to_string(), reply_to, attachments),
         )
     }
     /// `send_text` up to its transaction, which the host holds: the call's number.
-    pub fn send_held(&self, conv: &str, text: &str) -> u64 {
+    pub fn send_held(&self, conv: &[u8], text: &str) -> u64 {
         let body = psio::to_pssz(&(
-            conv.to_string(),
+            fixed(conv),
             text.to_string(),
-            None::<String>,
+            None::<[u8; 16]>,
             Vec::<OutAttachment>::new(),
         ));
         self.on(move |host| {
@@ -1125,17 +1125,14 @@ impl Peer {
         })
     }
     /// The held transaction is signed; what the call answers.
-    pub fn release(&self, request: u64) -> Result<String, String> {
+    pub fn release(&self, request: u64) -> Result<[u8; 16], String> {
         self.on(move |host| {
             host.release(request)
-                .map(|body| psio::from_pssz::<String>(&body).unwrap())
+                .map(|body| psio::from_pssz::<[u8; 16]>(&body).unwrap())
         })
     }
-    pub fn react(&self, conv: &str, target: &str, emoji: &str, on: bool) {
-        self.done(
-            "react",
-            (conv.to_string(), target.to_string(), emoji.to_string(), on),
-        )
+    pub fn react(&self, conv: &[u8], target: &[u8], emoji: &str, on: bool) {
+        self.done("react", (fixed(conv), fixed(target), emoji.to_string(), on))
     }
     pub fn heard(&self, event: &'static str) -> usize {
         self.on(move |host| host.heard(event))
@@ -1160,8 +1157,8 @@ impl Peer {
         let user = self.user.clone();
         self.on(move |host| host.chain.lock().unwrap().applied_by(&user))
     }
-    pub fn mark_read(&self, conv: &str) {
-        self.done("mark_read", (conv.to_string(),))
+    pub fn mark_read(&self, conv: &[u8]) {
+        self.done("mark_read", (fixed(conv),))
     }
     pub fn convs(&self) -> Vec<ConvLine> {
         self.call::<_, Connection<ConvLine>>("conversations", (Page::first(100),))
@@ -1170,32 +1167,32 @@ impl Peer {
             .map(|edge| edge.node)
             .collect()
     }
-    pub fn conv(&self, conv: &str) -> Option<ConvLine> {
+    pub fn conv(&self, conv: &[u8]) -> Option<ConvLine> {
         self.convs().into_iter().find(|line| line.conv == conv)
     }
-    pub fn info(&self, conv: &str) -> ConvInfo {
-        self.call("conversation", (conv.to_string(),))
+    pub fn info(&self, conv: &[u8]) -> ConvInfo {
+        self.call("conversation", (fixed(conv),))
     }
-    pub fn lines(&self, conv: &str) -> Vec<MessageLine> {
-        self.call::<_, Connection<MessageLine>>("messages", (conv.to_string(), Page::last(100)))
+    pub fn lines(&self, conv: &[u8]) -> Vec<MessageLine> {
+        self.call::<_, Connection<MessageLine>>("messages", (fixed(conv), Page::last(100)))
             .edges
             .into_iter()
             .map(|edge| edge.node)
             .collect()
     }
     /// The texts of a conversation's text lines, oldest first.
-    pub fn texts(&self, conv: &str) -> Vec<String> {
+    pub fn texts(&self, conv: &[u8]) -> Vec<String> {
         self.lines(conv)
             .into_iter()
             .filter(|line| line.kind == "text")
             .map(|line| line.text)
             .collect()
     }
-    pub fn line(&self, conv: &str, id: &str) -> MessageLine {
+    pub fn line(&self, conv: &[u8], id: &[u8]) -> MessageLine {
         self.lines(conv)
             .into_iter()
             .find(|line| line.id == id)
-            .unwrap_or_else(|| panic!("{} has no line {id}", self.user))
+            .unwrap_or_else(|| panic!("{} has no line {id:?}", self.user))
     }
     /// How many transactions of this device's account the chain applied.
     pub fn transactions(&self) -> usize {
@@ -1306,6 +1303,22 @@ impl Prepared {
         Ok(Prepared { schema, query })
     }
 
+    /// Bind binary conversation ids directly to the schema's list-of-u8 parameters.
+    pub fn with_ids(&self, ids: &[&[u8]]) -> Vec<u8> {
+        use psio::graphql::prepared::{request, Values};
+        assert_eq!(self.query.parameters.len(), ids.len());
+        let mut values = Values::new(ids.len());
+        for parameter in &self.query.parameters {
+            let i: usize = parameter.name.strip_prefix("id").unwrap().parse().unwrap();
+            values.value(&ids[i].to_vec());
+        }
+        request(
+            self.query.signature,
+            &self.query.pql,
+            &values.finish().unwrap(),
+        )
+    }
+
     /// The request's bytes, with these values of its parameters (JSON).
     pub fn request(&self, values: &str) -> Vec<u8> {
         self.request_of(values)
@@ -1330,4 +1343,9 @@ impl Prepared {
         )
         .unwrap()
     }
+}
+
+/// View records have byte vectors for PQL selection. Calls use fixed-width IDs.
+pub fn fixed(id: &[u8]) -> [u8; 16] {
+    id.try_into().expect("a 16-byte identifier")
 }

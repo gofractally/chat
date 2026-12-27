@@ -13,11 +13,11 @@ describe("the rtc module with no carrier", () => {
         const rtc = noRtc();
         const stop = rtc.start(plugin, "alice");
         expect(plugin.made("intro_state")).toEqual([{ up: false }]);
-        plugin.emit("rtc_offer", { cid: "c1", account: "bob", device: "00".repeat(16) });
-        plugin.emit("rtc_answer", { cid: "c2", account: "bob", device: "00".repeat(16), sdp: "v=0" });
-        expect(plugin.made("rtc_failed")).toEqual([{ cid: "c1" }, { cid: "c2" }]);
+        plugin.emit("rtc_offer", { cid: new Uint8Array(8).fill(1), account: "bob", device: "00".repeat(16) });
+        plugin.emit("rtc_answer", { cid: new Uint8Array(8).fill(2), account: "bob", device: "00".repeat(16), sdp: "v=0" });
+        expect(plugin.made("rtc_failed")).toEqual([{ cid: new Uint8Array(8).fill(1) }, { cid: new Uint8Array(8).fill(2) }]);
         stop();
-        plugin.emit("rtc_offer", { cid: "c3", account: "bob", device: "00".repeat(16) });
+        plugin.emit("rtc_offer", { cid: new Uint8Array(8).fill(3), account: "bob", device: "00".repeat(16) });
         expect(plugin.made("rtc_failed")).toHaveLength(2);
     });
 

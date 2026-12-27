@@ -127,9 +127,9 @@ pub enum Asked {
     /// conversation `after` says.
     Page(bool, Option<i32>, Option<(u64, Id)>),
     /// `conversation`: the conversation.
-    Conversation(String),
+    Conversation(Id),
     /// `messages`: the conversation, `last`, `before`.
-    Messages(String, Option<i32>, Option<u32>),
+    Messages(Id, Option<i32>, Option<u32>),
 }
 
 pub struct Root {
@@ -138,7 +138,7 @@ pub struct Root {
     /// The device's id as this device's table has it, for `status` where
     /// the seed is not open. None: not read (a resolver that needs it
     /// says so, in `wants_device`).
-    device: Option<String>,
+    device: Option<Vec<u8>>,
     pub wants_device: Cell<bool>,
     /// Whether the answer includes what is on its way to the chain.
     pub pending: Cell<bool>,
@@ -161,7 +161,7 @@ impl Root {
     /// The root for the account `user`, without the fields `refused`.
     pub fn new(
         user: String,
-        device: Option<String>,
+        device: Option<Vec<u8>>,
         reader: Rc<RefCell<Reader>>,
         refused: BTreeSet<Asked>,
     ) -> Root {
@@ -181,7 +181,7 @@ impl Root {
     /// The root that answers the field `one` and no other.
     pub fn only(
         user: String,
-        device: Option<String>,
+        device: Option<Vec<u8>>,
         reader: Rc<RefCell<Reader>>,
         one: Asked,
     ) -> Root {
@@ -216,8 +216,8 @@ impl Root {
 
     /// Remember even missing conversations. Opening one later replaces null
     /// with its first page. Locked queries are refreshed together on unlock.
-    fn held_conv(&self, conv: &str, messages: bool) -> Option<(Id, ConvRow)> {
-        let id = engine::id_of(conv).ok()?;
+    fn held_conv(&self, conv: &Id, messages: bool) -> Option<(Id, ConvRow)> {
+        let id = *conv;
         let fields = &mut self.reader.borrow_mut().interests;
         if messages {
             fields.messages.insert(id);
@@ -327,8 +327,9 @@ impl Root {
     /// it opens a conversation, and what that brings is answered here).
     /// Null: there is no such conversation. Fails with `locked` as
     /// `conversations` does.
-    fn conversation(&self, conv: String) -> Result<Option<ConvInfo>, String> {
-        self.ask(Asked::Conversation(conv.clone()))?;
+    fn conversation(&self, conv: Vec<u8>) -> Result<Option<ConvInfo>, String> {
+        let conv: Id = conv.try_into().map_err(|_| "expected a 16-byte conversation id")?;
+        self.ask(Asked::Conversation(conv))?;
         let Some((id, row)) = self.held_conv(&conv, false) else {
             return Ok(None);
         };
@@ -354,11 +355,12 @@ impl Root {
     /// `locked` as `conversations` does.
     fn messages(
         &self,
-        conv: String,
+        conv: Vec<u8>,
         last: Option<i32>,
         before: Option<u32>,
     ) -> Result<Option<Connection<MessageLine, u32>>, String> {
-        self.ask(Asked::Messages(conv.clone(), last, before))?;
+        let conv: Id = conv.try_into().map_err(|_| "expected a 16-byte conversation id")?;
+        self.ask(Asked::Messages(conv, last, before))?;
         let Some((id, row)) = self.held_conv(&conv, true) else {
             return Ok(None);
         };

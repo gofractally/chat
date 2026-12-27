@@ -257,6 +257,7 @@ pub struct Msg {
     pub sent_ms: u64,
     pub kind: u8,
     pub text: String,
+    pub picture_hash: Option<[u8; 32]>,
     pub reply_to: Option<Id>,
     pub reply_preview: Option<String>,
     pub attachments: Vec<AttMeta>,

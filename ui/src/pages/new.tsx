@@ -19,7 +19,7 @@ import { NoPicture, PictureChooser } from "../components/picture-chooser";
 import { blobUrl } from "../hooks/use-blob";
 import { useChat } from "../hooks/use-chat";
 import type { SmallPicture } from "../lib/group-picture";
-import { type Person, toHex, why } from "../plugin";
+import { type Person, why } from "../plugin";
 
 /** The most members a group has, its maker among them (../../../DESIGN.md, "Groups"). */
 export const GROUP_CAP = 32;
@@ -82,7 +82,7 @@ export const NewGroup = () => {
         setBusy(true);
         setError("");
         plugin
-            .call("create_group", { name: name.trim(), members: members.map((m) => m.account), picture: picture && { mime: picture.mime, bytes: toHex(picture.bytes) } })
+            .call("create_group", { name: name.trim(), members: members.map((m) => m.account), picture: picture && { mime: picture.mime, bytes: picture.bytes } })
             .then(
                 (conv) => navigate(`/c/${conv}/info`),
                 (e) => setError(why(e)),

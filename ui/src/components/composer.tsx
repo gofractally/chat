@@ -12,7 +12,7 @@ import { useChat, useEvent } from "../hooks/use-chat";
 import { CAP_WORDS, OFFLINE_CAP, type Picked, TEXT_CAP, refusal } from "../lib/attachments";
 import { sizeOf } from "../lib/format";
 import { growToFit } from "../lib/grow";
-import { type Hex, type MessageLine, toHex, why } from "../plugin";
+import { type Hex, type MessageLine, why } from "../plugin";
 
 /** How long after the last key the draft is given to the plugin. */
 export const DRAFT_MS = 400;
@@ -139,7 +139,7 @@ export const Composer = ({
             conv,
             text: body,
             reply_to: reply?.id ?? null,
-            attachments: attached.map((p) => ({ name: p.name, mime: p.mime, bytes: toHex(p.bytes) })),
+            attachments: attached.map((p) => ({ name: p.name, mime: p.mime, bytes: p.bytes })),
         });
         onSent();
         input.current?.focus();

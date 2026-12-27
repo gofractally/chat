@@ -10,7 +10,7 @@ import { account, clientPlugin, dock, onlyInHome } from "@psibase/common-lib";
 
 import { App, routes } from "./app";
 import { vaultSeedStore } from "./identity";
-import type { Events, Methods } from "./plugin";
+import { project, type Calls, type Signals } from "./page";
 import { supervisorPeer } from "./supervisor-peer";
 import { supervisedRtc } from "./rtc/supervised";
 
@@ -29,7 +29,8 @@ const start = () => {
     void account.ready;
 
     // This page's own app's client plugin: nothing here names a service.
-    const plugin = clientPlugin<Methods, Events>({ transport: "pssz" });
+    const wire = clientPlugin<Calls, Signals>({ transport: "pssz", bytes: "binary" });
+    const plugin = { ...wire, ...project(wire) };
 
     const router = createBrowserRouter(routes);
     const rtc = supervisedRtc(plugin, supervisorPeer(undefined, dock), {

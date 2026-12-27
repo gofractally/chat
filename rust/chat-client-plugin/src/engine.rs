@@ -30,6 +30,7 @@ use chat_core::receive::{receive, Lookup, Membership, Received, Reject};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::seal::{self, OpenError};
 use chat_core::state::{self, StateMap};
+use chat_core::wire::{MessageKey, ReactionKey, ReceiptKey, StateKey, StateValue};
 use chat_core::wire::{
     self, Account, Body, GroupOps, GroupPicture, Message, PictureRef, Sealed, SignedOp, What,
 };
@@ -203,7 +204,7 @@ impl Core {
     pub fn known(&self, peer: Account) -> bool {
         let dm = conv::dm(self.me, peer);
         if self.convs.get(&dm).is_some_and(|row| !row.request)
-            || self.flag(&state_key("accept", &dm))
+            || self.flag(&StateKey::Accept(dm))
         {
             return true;
         }
@@ -227,7 +228,7 @@ impl Core {
             .filter(|picture| self.pictures.contains(&(*conv, picture.hash)))
             .cloned()
     }
-    pub fn flag(&self, key: &str) -> bool {
+    pub fn flag(&self, key: &StateKey) -> bool {
         self.state
             .as_ref()
             .is_some_and(|state| state.get(key).is_some())
@@ -239,20 +240,8 @@ impl Core {
     }
 }
 
-/// The key of a state entry about a conversation.
-pub fn state_key(what: &str, conv: &Id) -> String {
-    format!("{what}/{}", hex(conv))
-}
-
 pub fn hex(bytes: &[u8]) -> String {
     psio::hex::to_hex_lower(bytes)
-}
-
-pub fn id_of(text: &str) -> Result<Id> {
-    psio::hex::from_hex(text)
-        .ok()
-        .and_then(|bytes| <Id>::try_from(bytes).ok())
-        .ok_or_else(|| Error::new("an id is 32 hex digits"))
 }
 
 pub fn name(account: Account) -> String {
@@ -339,7 +328,7 @@ pub(crate) fn emit() -> events::api::Proxy<Notify> {
 }
 
 pub fn changed(conv: &Id) {
-    emit().changed(hex(conv));
+    emit().changed(*conv);
     // (Whatever a view reads again, the badge may be another for.)
     crate::badge::touched(conv);
     // (And an open query's answer.)
@@ -949,7 +938,7 @@ async fn arrived(identity: &Identity, conv: &Id, id: &Id, sent_ms: u64) -> Resul
         let moment = now.max(with(|core| {
             core.convs.get(conv).map_or(0, |row| row.last_at_ms)
         }));
-        set_state(identity, &at_key(conv, id), Some(&moment.to_le_bytes())).await?;
+        set_state(identity, &at_key(conv, id), Some(StateValue::Time(moment))).await?;
     }
     Ok(())
 }
@@ -987,7 +976,7 @@ pub async fn ensure_dm(identity: &Identity, peer: Account, by_me: bool) -> Resul
 /// WHETHER THE MAP CHANGED: false where what was held holds (an earlier
 /// time of a key whose earliest holds, a later saying of a reaction), and
 /// then nothing is written and nothing is sent.
-pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> Result<bool> {
+pub async fn set_state(identity: &Identity, key: &StateKey, value: Option<StateValue>) -> Result<bool> {
     let (before, entry) = with(|core| {
         let state = core.state.as_mut()?;
         let before = state.entry_of(key).cloned();
@@ -1005,72 +994,40 @@ pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> 
     Ok(true)
 }
 
-/// The key of the state entry that says when a message was first read, on
-/// any of the account's devices: `seen/<conv>/<message>`, the time as 8
-/// bytes. THE EARLIEST HOLDS (`chat_core::state`).
-pub fn seen_key(conv: &Id, id: &Id) -> String {
-    format!("{}{}/{}", chat_core::state::SEEN, hex(conv), hex(id))
+fn target(conv: &Id, message: &Id) -> MessageKey {
+    MessageKey { conv: *conv, message: *message }
 }
 
-/// The key of the state entry that says when a message whose sender's
-/// clock ran ahead first arrived at this account: `at/<conv>/<message>`,
-/// a time. THE EARLIEST HOLDS, and it is the message's place in its
-/// conversation on every device (`chat_core::order`).
-pub fn at_key(conv: &Id, id: &Id) -> String {
-    format!("{}{}/{}", state::AT, hex(conv), hex(id))
+pub fn seen_key(conv: &Id, id: &Id) -> StateKey {
+    StateKey::Seen(target(conv, id))
 }
 
-/// The keys of the TICKS under a message of the user's own: when `account`
-/// first had it (`got/<conv>/<message>/<account>`) and first read it
-/// (`readby/...`), each a time of which THE EARLIEST HOLDS. They are state
-/// like everything two devices of one account agree on, because the tick
-/// of a message that went over a channel is the channel's `ack`, which is
-/// no envelope that could be kept and handed on.
-pub fn tick_key(conv: &Id, id: &Id, account: Account, read: bool) -> String {
-    format!(
-        "{}{}/{}/{}",
-        if read { state::READ_BY } else { state::GOT },
-        hex(conv),
-        hex(id),
-        name(account)
-    )
+pub fn at_key(conv: &Id, id: &Id) -> StateKey {
+    StateKey::Arrived(target(conv, id))
 }
 
-/// The key of a REACTION: `react/<conv>/<message>/<account>/<emoji>`; its
-/// value a packed `wire::Reacted` (put or taken back, and when its author
-/// did so). WHAT ITS AUTHOR SAID LAST HOLDS.
-pub fn react_key(conv: &Id, id: &Id, by: Account, emoji: &str) -> String {
-    format!(
-        "{}{}/{}/{}/{emoji}",
-        state::REACT,
-        hex(conv),
-        hex(id),
-        name(by)
-    )
+pub fn tick_key(conv: &Id, id: &Id, account: Account, read: bool) -> StateKey {
+    let key = ReceiptKey { target: target(conv, id), account };
+    if read { StateKey::ReadBy(key) } else { StateKey::Got(key) }
 }
 
-/// What a key of a tick or a reaction names after its conversation: the
-/// message, the account, and (a reaction's) the emoji.
-fn parts_of(key: &str) -> Option<(Id, Account, &str)> {
-    let mut parts = key.splitn(5, '/').skip(2);
-    let id = id_of(parts.next()?).ok()?;
-    let by = account(parts.next()?).ok()?;
-    Some((id, by, parts.next().unwrap_or_default()))
+pub fn react_key(conv: &Id, id: &Id, by: Account, emoji: &str) -> StateKey {
+    StateKey::React(ReactionKey { target: target(conv, id), by, emoji: emoji.to_owned() })
 }
 
-/// The key of the state entry that says a message was deleted for me.
-pub fn del_key(conv: &Id, id: &Id) -> String {
-    format!("del/{}/{}", hex(conv), hex(id))
+pub fn del_key(conv: &Id, id: &Id) -> StateKey {
+    StateKey::Delete(target(conv, id))
 }
 
-/// The conversation a state entry is about (the 32 hex digits after its
-/// first `/`); zero: none. Which reconciliation space it is in.
-pub fn conv_of_key(key: &str) -> Id {
-    key.split('/')
-        .nth(1)
-        .filter(|part| part.len() == 32)
-        .and_then(|part| id_of(part).ok())
-        .unwrap_or([0; 16])
+/// A knock addresses a peer before any conversation exists.
+pub fn conv_of_key(key: &StateKey) -> Id {
+    match key {
+        StateKey::Accept(conv) | StateKey::Draft(conv) | StateKey::Block(conv) | StateKey::Safety(conv) => *conv,
+        StateKey::Seen(key) | StateKey::Delete(key) | StateKey::Arrived(key) => key.conv,
+        StateKey::Got(key) | StateKey::ReadBy(key) => key.target.conv,
+        StateKey::React(key) => key.target.conv,
+        StateKey::Knock(_) => [0; 16],
+    }
 }
 
 /// How many of the newest messages of a conversation are looked at to count the unread ones again.
@@ -1123,27 +1080,20 @@ pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result
     for entry in changed_entries {
         store::put::<store::State>(
             identity,
-            entry.key.as_bytes(),
+            &store::pack(&entry.key),
             &store::pack(&StateRow {
                 entry: entry.clone(),
             }),
         )
         .await?;
         let conv = conv_of_key(&entry.key);
-        let what = entry.key.split('/').next().unwrap_or_default();
-        match what {
-            "del" if !entry.deleted => {
-                if let Some(id) = entry
-                    .key
-                    .split('/')
-                    .nth(2)
-                    .and_then(|part| id_of(part).ok())
-                {
-                    erase_message(identity, &conv, &id, false).await?;
-                    recount.insert(conv);
-                }
+        let live = entry.value != StateValue::Deleted;
+        match &entry.key {
+            StateKey::Delete(key) if live => {
+                erase_message(identity, &conv, &key.message, false).await?;
+                recount.insert(conv);
             }
-            "accept" if !entry.deleted => {
+            StateKey::Accept(_) if live => {
                 if with(|core| {
                     core.convs
                         .get_mut(&conv)
@@ -1153,8 +1103,8 @@ pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result
                     save_conv(identity, &conv).await?;
                 }
             }
-            "block" if !entry.deleted => forget_conv(identity, &conv, false).await?,
-            "safety" if !entry.deleted => {
+            StateKey::Block(_) if live => forget_conv(identity, &conv, false).await?,
+            StateKey::Safety(_) if live => {
                 if with(|core| {
                     core.convs
                         .get_mut(&conv)
@@ -1164,40 +1114,25 @@ pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result
                     save_conv(identity, &conv).await?;
                 }
             }
-            "seen" => {
+            StateKey::Seen(_) => {
                 recount.insert(conv);
             }
-            // A TICK under a message of mine, learned on another device of mine: it is under it here too.
-            "got" | "readby" if !entry.deleted => {
-                if let Some((id, by, _)) = parts_of(&entry.key) {
-                    let me = with(|core| core.me);
-                    update(identity, &conv, &id, |msg| {
-                        receipt_in(msg, me, by, what == "readby")
-                    })
-                    .await?;
+            StateKey::Got(key) | StateKey::ReadBy(key) if live => {
+                let me = with(|core| core.me);
+                let read = matches!(&entry.key, StateKey::ReadBy(_));
+                update(identity, &conv, &key.target.message, |msg| {
+                    receipt_in(msg, me, key.account, read)
+                }).await?;
+            }
+            StateKey::React(key) => {
+                if let Some(said) = state::reacted(&entry) {
+                    update(identity, &conv, &key.target.message, |msg| {
+                        react_in(msg, key.by, &key.emoji, said.on)
+                    }).await?;
                 }
             }
-            // A REACTION as its author last said it.
-            "react" => {
-                if let (Some((id, by, emoji)), Some(said)) =
-                    (parts_of(&entry.key), state::reacted(&entry))
-                {
-                    update(identity, &conv, &id, |msg| {
-                        react_in(msg, by, emoji, said.on)
-                    })
-                    .await?;
-                }
-            }
-            // A line first arrived, on another device of mine, earlier than it says or than it did here: its place.
-            "at" => {
-                if let Some(id) = entry
-                    .key
-                    .split('/')
-                    .nth(2)
-                    .and_then(|part| id_of(part).ok())
-                {
-                    put_again(identity, &conv, &id).await?;
-                }
+            StateKey::Arrived(key) => {
+                put_again(identity, &conv, &key.message).await?;
             }
             _ => {}
         }
@@ -1627,7 +1562,7 @@ async fn place_inner(
         return Ok(Placed::Dropped(COPY));
     }
     let conv = message.conv;
-    if with(|core| core.flag(&state_key("block", &conv))) {
+    if with(|core| core.flag(&StateKey::Block(conv))) {
         store::put::<store::Replay>(identity, &env, &[]).await?;
         return Ok(Placed::Dropped("its conversation was declined"));
     }
@@ -1959,7 +1894,7 @@ pub async fn tick(
     if !set_state(
         identity,
         &tick_key(conv, id, account, read),
-        Some(&at_ms.to_le_bytes()),
+        Some(StateValue::Time(at_ms)),
     )
     .await?
     {
@@ -1982,9 +1917,8 @@ pub async fn react(
     on: bool,
     at_ms: u64,
 ) -> Result<bool> {
-    let value = wire::pack(&wire::Reacted { at_ms, on })
-        .map_err(|_| Error::new("a reaction is fixed-size"))?;
-    if !set_state(identity, &react_key(conv, target, by, emoji), Some(&value)).await? {
+    let value = StateValue::Reaction(wire::Reacted { at_ms, on });
+    if !set_state(identity, &react_key(conv, target, by, emoji), Some(value)).await? {
         return Ok(false);
     }
     update(identity, conv, target, |msg| react_in(msg, by, emoji, on)).await
@@ -2026,12 +1960,9 @@ fn dress(core: &Core, conv: &Id, msg: &mut Msg) {
             }
         }
     }
-    let of_it = format!("{}{}/{}/", state::REACT, hex(conv), hex(&msg.id));
-    for entry in known.prefix(&of_it) {
-        if let (Some((_, by, emoji)), Some(said)) = (parts_of(&entry.key), state::reacted(entry)) {
-            if said.on && !emoji.is_empty() {
-                react_in(msg, by, emoji, true);
-            }
+    for (key, said) in known.reactions(target(conv, &msg.id)) {
+        if said.on {
+            react_in(msg, key.by, &key.emoji, true);
         }
     }
 }
@@ -2163,14 +2094,7 @@ fn op_line(op: &SignedOp) -> (&'static str, String) {
         What::Remove(members) => (api::group_note::REMOVED, names(&members.members)),
         What::Leave => (api::group_note::LEFT, String::new()),
         What::Rename(rename) => (api::group_note::RENAMED, rename.name.clone()),
-        What::Picture(picture) => (
-            api::group_note::PICTURE,
-            if picture.is_none() {
-                String::new()
-            } else {
-                hex(&picture.hash)
-            },
-        ),
+        What::Picture(_) => (api::group_note::PICTURE, String::new()),
     }
 }
 
@@ -2287,6 +2211,10 @@ async fn apply_ops(
                 from: op.by,
                 sent_ms: op.op.at_ms,
                 kind: code::GROUP,
+                picture_hash: match &op.op.what {
+                    What::Picture(picture) if !picture.is_none() => Some(picture.hash),
+                    _ => None,
+                },
                 text,
                 state: code::SENT,
                 note: note.to_string(),
@@ -2523,8 +2451,8 @@ pub(crate) fn seal_packed(
 
 /// The key of the state entry that says `to` was knocked at: its value is
 /// what the knock signed (`KnockSigned`, packed), which its welcome answers.
-fn knock_key(to: Account) -> String {
-    format!("knock/{}", name(to))
+fn knock_key(to: Account) -> StateKey {
+    StateKey::Knock(to)
 }
 
 /// THE KNOCKS TO SEND NOW. An account with no chat key cannot be sealed
@@ -2580,8 +2508,7 @@ pub async fn knock_sent(identity: &Identity, to: Account) -> Result<()> {
     let Some(signed) = with(|core| core.knocking.remove(&to)) else {
         return Ok(());
     };
-    let packed = wire::pack(&signed).map_err(|_| Error::new("a knock is fixed-size"))?;
-    set_state(identity, &knock_key(to), Some(&packed))
+    set_state(identity, &knock_key(to), Some(StateValue::Knock(signed)))
         .await
         .map(|_| ())
 }
@@ -2667,7 +2594,10 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
                     core.state
                         .as_ref()
                         .and_then(|state| state.get(&knock_key(from)))
-                        .and_then(|value| wire::unpack::<wire::KnockSigned>(value).ok())
+                        .and_then(|value| match value {
+                            StateValue::Knock(signed) => Some(signed.clone()),
+                            _ => None,
+                        })
                 })
             });
             let Some(asked) = asked else { return Ok(()) };

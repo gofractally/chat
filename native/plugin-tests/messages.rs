@@ -3,7 +3,7 @@
 mod common;
 use common::*;
 
-fn two() -> (World, Peer, Peer, String) {
+fn two() -> (World, Peer, Peer, [u8; 16]) {
     let world = World::new();
     let (alice, bob) = (world.member("alice"), world.member("bob"));
     // Each has opened the conversation: neither is a stranger to the other.
@@ -29,8 +29,8 @@ fn a_text_arrives_is_acked_in_one_transaction_and_the_reply_does_not_leak_a_read
         ("hello bob", "sending", true)
     );
     let id = alice.release(call).unwrap();
-    assert_eq!(id, line.id);
-    assert_eq!(id.len(), 32, "an id is 16 bytes in hex");
+    assert_eq!(id, common::fixed(&line.id));
+    assert_eq!(id.len(), 16, "an id is 16 bytes");
     assert_eq!(alice.line(&conv, &id).state, "sent");
     assert_eq!(
         alice.transactions() - before.0,
@@ -47,9 +47,9 @@ fn a_text_arrives_is_acked_in_one_transaction_and_the_reply_does_not_leak_a_read
             got.text.as_str(),
             got.from.as_str(),
             got.mine,
-            got.id.as_str()
+            got.id.as_slice()
         ),
-        ("hello bob", "alice", false, id.as_str())
+        ("hello bob", "alice", false, id.as_slice())
     );
     let line = bob.conv(&conv).unwrap();
     assert_eq!(
@@ -267,7 +267,7 @@ fn a_reply_shows_what_it_answers_and_a_reaction_is_put_and_taken_back() {
     bob.react(&conv, &first, "+1", true);
     world.settle(&[&bob, &alice]);
     let line = alice.line(&conv, &reply);
-    assert_eq!(line.reply_to.as_deref(), Some(first.as_str()));
+    assert_eq!(line.reply_to.as_deref(), Some(first.as_slice()));
     assert_eq!(
         line.reply_preview.as_deref(),
         Some("shall we meet at noon?")
@@ -419,18 +419,18 @@ fn a_name_that_is_no_account_cannot_be_written_to() {
     let world = World::new();
     let alice = world.member("alice");
     let error = alice
-        .try_call::<_, String>("open_dm", ("dave".to_string(),))
+        .try_call::<_, [u8; 16]>("open_dm", ("dave".to_string(),))
         .unwrap_err();
     assert_eq!(error, "there is no account named dave");
     assert!(alice
-        .try_call::<_, String>("open_dm", ("Not A Name".to_string(),))
+        .try_call::<_, [u8; 16]>("open_dm", ("Not A Name".to_string(),))
         .is_err());
     assert!(alice.convs().is_empty());
 }
 
 /// What bob's account sent to alice that was a read receipt naming `id`, as alice's device took it:
 /// her line's state is `read`.
-fn read_by_bob(alice: &Peer, conv: &str, id: &str) -> bool {
+fn read_by_bob(alice: &Peer, conv: &[u8], id: &[u8]) -> bool {
     alice.line(conv, id).state == "read"
 }
 

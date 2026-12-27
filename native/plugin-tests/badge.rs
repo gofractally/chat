@@ -30,8 +30,8 @@ fn identity_of(user: &str) -> Identity {
 }
 
 /// The conversation of two accounts, as a view names it.
-fn dm(a: &str, b: &str) -> String {
-    psio::hex::to_hex_lower(&ids::dm(account(a), account(b)))
+fn dm(a: &str, b: &str) -> [u8; 16] {
+    ids::dm(account(a), account(b))
 }
 
 /// An id that begins with `first` (the twenty bits a notice's id takes of
@@ -120,12 +120,12 @@ fn heard(world: &World, peer: &Peer) -> Vec<Badge> {
     raised(peer)
 }
 
-fn notice(id: u64, title: &str, text: &str, conv: &str, at: u32) -> Notice {
+fn notice(id: u64, title: &str, text: &str, conv: &[u8], at: u32) -> Notice {
     Notice {
         id,
         title: title.to_string(),
         text: text.to_string(),
-        path: format!("/c/{conv}"),
+        path: format!("/c/{}", psio::hex::to_hex_lower(conv)),
         at,
     }
 }
@@ -317,7 +317,10 @@ fn a_notice_says_what_a_message_is_where_it_has_no_words() {
         world.settle(&[&alice]);
         let got = badge(&alice);
         assert_eq!((got.count, got.notices.len()), (1, 1), "{got:?}");
-        assert_eq!(got.notices[0].path, format!("/c/{with_bobby}"));
+        assert_eq!(
+            got.notices[0].path,
+            format!("/c/{}", psio::hex::to_hex_lower(with_bobby))
+        );
         if got.notices[0].text != says {
             wrong.push((n, got.notices[0].text.clone()));
         }
@@ -421,7 +424,7 @@ fn somebody_unknown_who_puts_alice_into_a_group_makes_a_request_with_a_notice_be
     let world = World::new();
     let (alice, dana) = (world.member(ALICE), world.member(DANA));
     raised(&alice);
-    let conv: String = dana.call(
+    let conv: [u8; 16] = dana.call(
         "create_group",
         (
             "Trip".to_string(),
@@ -444,7 +447,8 @@ fn somebody_unknown_who_puts_alice_into_a_group_makes_a_request_with_a_notice_be
         .rfind(|line| line.kind == "group" && line.from == DANA)
         .expect("a line of the group's log");
     let asked = notice(
-        (line.sent_ms << 20) | u64::from_str_radix(&line.id[..5], 16).unwrap(),
+        (line.sent_ms << 20)
+            | u64::from(u32::from_be_bytes([0, line.id[0], line.id[1], line.id[2]]) >> 4),
         "Trip to the coast",
         "Message request",
         &conv,
@@ -732,7 +736,7 @@ fn the_badge_is_answered_to_chats_own_view_and_declared_as_a_page_is_handed_it()
     let answer = alice.on(|host| host.raw("badge", psio::to_pssz(&())).unwrap());
     let value = format!(
         r#"{{"count":1,"notices":[{{"id":"1782578256544447710","title":"bobby-7302","text":"Lunch on Friday?","path":"/c/{}","at":1699999100}}]}}"#,
-        dm(ALICE, BOBBY)
+        psio::hex::to_hex_lower(dm(ALICE, BOBBY))
     );
     let (text, _) =
         pssz_to_json::<psio::IJson>(&schema, method.result.as_ref().unwrap(), &answer).unwrap();

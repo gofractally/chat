@@ -1,3 +1,4 @@
+import {argumentsFor, viewResult, viewSignal, type Calls, type Signals} from "../ui/src/page";
 // One Supervisor link carries two room memberships. Inspect both boundaries:
 // a room filtered out by Chat after delivery is already a privacy failure.
 import { type ChatPlugin, type Events, type Methods, fromHex, toHex } from "../ui/src/plugin";
@@ -31,11 +32,11 @@ function pixel(room: Color) {
 export default async function exercise({ user, plugin, onEvent, dock }: Frame) {
     const api: Pick<ChatPlugin, "call" | "on"> = {
         async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]) {
-            return (await plugin(method, args)) as Methods[K]["result"];
+            return viewResult(method, await plugin(method, argumentsFor(method, args)) as Calls[K]["result"]);
         },
         on<K extends keyof Events>(event: K, handler: (e: Events[K]) => void) {
             return onEvent((n, v) => {
-                if (n === event) handler(v as Events[K]);
+                if (n === event) handler(viewSignal<K>(v as Signals[K]));
             });
         },
     };
@@ -99,7 +100,7 @@ export default async function exercise({ user, plugin, onEvent, dock }: Frame) {
         async setup() {
             const seed = crypto.getRandomValues(new Uint8Array(32));
             try {
-                await api.call("unlock", { seed: toHex(seed) });
+                await api.call("unlock", { seed });
             } finally {
                 seed.fill(0);
             }

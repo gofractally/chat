@@ -1,3 +1,4 @@
+import {fromHex as pictureDigest} from "../ui/src/plugin";
 import { pictureUrl } from "../ui/src/components/face";
 import { fields, sources } from "./sources";
 //
@@ -650,7 +651,7 @@ describe("attachments", () => {
         expect(text(find("picked"))).toContain("dot.png");
         await press(find("send"));
         expect(plugin.made("send_text")).toEqual([
-            { conv: hex16(1), text: "", reply_to: null, attachments: [{ name: "dot.png", mime: "image/png", bytes: "0102ff" }, { name: "notes.txt", mime: "text/plain", bytes: "0908" }] },
+            { conv: hex16(1), text: "", reply_to: null, attachments: [{ name: "dot.png", mime: "image/png", bytes: new Uint8Array([1,2,255]) }, { name: "notes.txt", mime: "text/plain", bytes: new Uint8Array([9,8]) }] },
         ]);
         expect(find("picked")).toBeNull();
         const sent = plugin.conv(hex16(1)).messages.at(-1)!;
@@ -683,7 +684,7 @@ describe("attachments", () => {
 describe("a request", () => {
     const asked = () => {
         const plugin = talking().dm(9, "erin", { request: true });
-        plugin.say(9, "erin", "hello, I found your account", NOON - 500, { attachments: [{ index: 0, name: "me.png", mime: "image/png", size: 3 }], bytes: ["010203"] });
+        plugin.say(9, "erin", "hello, I found your account", NOON - 500, { attachments: [{ index: 0, name: "me.png", mime: "image/png", size: 3 }], bytes: [new Uint8Array([1,2,3])] });
         return plugin;
     };
 
@@ -1002,9 +1003,9 @@ describe("a group", () => {
         await choosePicture(new File([new Uint8Array([9, 8, 7, 6])], "dog.jpg", { type: "image/jpeg" }));
         await type(find<HTMLInputElement>("group-name"), "Pets");
         await press(find("group-create"));
-        expect(plugin.made("create_group")).toEqual([{ name: "Pets", members: [], picture: { mime: "image/webp", bytes: "09080706" } }]);
+        expect(plugin.made("create_group")).toEqual([{ name: "Pets", members: [], picture: { mime: "image/webp", bytes: new Uint8Array([9,8,7,6]) } }]);
         // Its sheet shows it (the bytes asked of the plugin once, by the hash its line says), and so does the list.
-        const hash = pictureHash("09080706");
+        const hash = pictureHash(new Uint8Array([9,8,7,6]));
         const conv = plugin.convs.at(-1)!.conv;
         expect(plugin.made("group_picture")).toEqual([{ conv }]);
         const drawn = find<HTMLImageElement>("picture-preview", find("info")!)!.getAttribute("src");
@@ -1024,17 +1025,17 @@ describe("a group", () => {
     it("lets any member change its picture later, or take it away, from its sheet", async () => {
         // (bob is the admin: alice is a member and no more.)
         const plugin = alice().group(3, "Garden", ["bob", "alice", "carol"], "bob");
-        plugin.conv(hex16(3)).picture = { hash: pictureHash("aa"), mime: "image/webp", bytes: "aa" };
-        plugin.say(3, "bob", pictureHash("aa"), NOON - 2000, { kind: "group", note: "picture" });
+        plugin.conv(hex16(3)).picture = { hash: pictureHash(new Uint8Array([170])), mime: "image/webp", bytes: new Uint8Array([170]) };
+        plugin.say(3, "bob", "", NOON - 2000, { kind: "group", note: "picture", picture_hash: pictureDigest(pictureHash(new Uint8Array([170]))) });
         await show(plugin, `/c/${hex16(3)}/info`);
         const first = find<HTMLImageElement>("picture-preview")!.getAttribute("src");
         expect(first).toMatch(/\.image\/webp\.1$/);
         expect(text(find("picture-choose"))).toBe("Change picture");
         await choosePicture(new File([new Uint8Array([5, 5])], "new.png", { type: "image/png" }));
-        expect(plugin.made("set_group_picture")).toEqual([{ conv: hex16(3), bytes: "0505", mime: "image/webp" }]);
+        expect(plugin.made("set_group_picture")).toEqual([{ conv: hex16(3), bytes: new Uint8Array([5,5]), mime: "image/webp" }]);
         const second = find<HTMLImageElement>("picture-preview")!.getAttribute("src");
         expect(second).toMatch(/\.image\/webp\.2$/);
-        expect(find<HTMLImageElement>("group-picture", row(3)!)!.dataset.hash).toBe(pictureHash("0505"));
+        expect(find<HTMLImageElement>("group-picture", row(3)!)!.dataset.hash).toBe(pictureHash(new Uint8Array([5,5])));
         // Taken away: the generated one again, here and in the list.
         await press(find("picture-remove"));
         expect(plugin.made("remove_group_picture")).toEqual([{ conv: hex16(3) }]);
@@ -1052,7 +1053,7 @@ describe("a group", () => {
     });
 
     it("shows a group one has left its picture and no way to change it", async () => {
-        const plugin = alice().group(3, "Garden", ["bob", "carol"], "bob", { left: true, picture: { hash: pictureHash("aa"), mime: "image/webp", bytes: "aa" } });
+        const plugin = alice().group(3, "Garden", ["bob", "carol"], "bob", { left: true, picture: { hash: pictureHash(new Uint8Array([170])), mime: "image/webp", bytes: new Uint8Array([170]) } });
         await show(plugin, `/c/${hex16(3)}/info`);
         expect(find("group-picture", find("info")!)).toBeTruthy();
         expect(find("picture-pick")).toBeNull();
@@ -1305,14 +1306,12 @@ describe("the account's chat key", () => {
         const { vault } = await show(plugin);
         const unlocked = plugin.made("unlock");
         expect(unlocked).toHaveLength(1);
-        const seed = unlocked[0].seed as string;
-        expect(seed).toMatch(/^[0-9a-f]{64}$/);
-        expect(seed).not.toBe("00".repeat(32));
-        // The file: what the vault sealed, of a document that holds the seed. Written BEFORE the plugin was given it.
+        const seed = unlocked[0].seed as Uint8Array;
+        expect(seed).toHaveLength(32);
+        expect(seed.some(b => b !== 0)).toBe(true);
         expect(vault.sealed).toBe(1);
-        expect(plugin.file!.startsWith("5e")).toBe(true);
-        const document_ = JSON.parse(new TextDecoder().decode(Uint8Array.from(plugin.file!.slice(2).match(/../g)!, (h) => parseInt(h, 16))));
-        expect(document_.values).toEqual({ seed });
+        expect(plugin.file![0]).toBe(0x5e);
+        expect(plugin.file!.slice(1)).toEqual(seed);
         const order = plugin.calls.map((c) => c.method).filter((m) => ["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"].includes(m));
         // (Looked for twice: when the page opened, which made nothing, and at the press of "Set up Chat".)
         expect(order).toEqual(["settings_read", "make_seed_needed", "settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"]);
@@ -1420,7 +1419,7 @@ describe("the account's chat key", () => {
         await act(async () => root.unmount());
         const plugin = new FakePlugin("alice");
         plugin.file = first.file;
-        plugin.chainSeed = "ee".repeat(32);
+        plugin.chainSeed = new Uint8Array([238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238]);
         plugin.keyVersion = 4;
         await show(plugin);
         expect(text(find("gate-mismatch"))).toContain("This device's chat key is not the one published for your account");
@@ -1433,13 +1432,13 @@ describe("the account's chat key", () => {
         expect(text(only[0])).toBe("Publish this device's key as @alice");
         await press(only[0]);
         expect(plugin.made("publish_keys")).toEqual([{}]);
-        expect(plugin.chainSeed).toBe(first.chainSeed);
+        expect(plugin.chainSeed).toEqual(first.chainSeed);
         expect(find("list")).toBeTruthy();
     });
 
     it("makes no key when the chain has one and the files have none, until the one press", async () => {
         const plugin = new FakePlugin("alice");
-        plugin.chainSeed = "ee".repeat(32);
+        plugin.chainSeed = new Uint8Array([238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238,238]);
         plugin.keyVersion = 2;
         const { vault } = await show(plugin);
         expect(text(find("gate-lost"))).toContain("Your account's chat key is not in your files");
@@ -1461,7 +1460,7 @@ describe("the account's chat key", () => {
     it("takes the seed that won when another device's key landed first", async () => {
         // The plugin holds a seed this device made; meanwhile another device wrote the file and published.
         const plugin = new FakePlugin("alice");
-        plugin.seed = "aa".repeat(32);
+        plugin.seed = new Uint8Array([170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170]);
         const other = new FakePlugin("alice");
         await show(other);
         await act(async () => root.unmount());

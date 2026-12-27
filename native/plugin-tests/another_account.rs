@@ -30,7 +30,7 @@ const CAROL: &str = "carol-5503";
 /// An account that never opened Chat: the one that signs in over the open seed.
 const DANA: &str = "dana-6614";
 /// A connection's id, as the page gives one.
-const CID: &str = "00000000000000a1";
+const CID: [u8; 8] = 0xa1u64.to_be_bytes();
 
 /// How the plugin words an account: its number's own text.
 fn worded(user: &str) -> String {
@@ -51,9 +51,9 @@ struct Scene {
     _others: Vec<Peer>,
     /// The first account's status, before Dana signed in.
     first: Status,
-    conv: String,
-    line: String,
-    group: String,
+    conv: [u8; 16],
+    line: [u8; 16],
+    group: [u8; 16],
 }
 
 impl Scene {
@@ -64,7 +64,7 @@ impl Scene {
         world.account(DANA);
         let conv = me.open_dm(BOBBY);
         let line = me.send(&conv, "For my eyes");
-        let group: String = me.call(
+        let group: [u8; 16] = me.call(
             "create_group",
             (
                 "Club".to_string(),
@@ -127,15 +127,15 @@ locked! {
     room_mute: |_s| (BOBBY.to_owned(),true);
     room_mutes: |_s| ();
     room_usage: |_s| ();
-    room_post: |_s| ("sandbox".to_owned(),vec![65u8],None::<String>,None::<chat_client_api::RoomImage>);
+    room_post: |_s| ("sandbox".to_owned(),vec![65u8],None::<[u8; 16]>,None::<chat_client_api::RoomImage>);
     room_set_work: |_s| ("sandbox".to_owned(),1u32);
     room_report_work: |_s| ("sandbox".to_owned(),1u32,1u32);
     room_work: |_s| (b"sandbox".to_vec(),0u32,BOBBY.to_owned(),0u32);
     room_work_head: |_s| (b"sandbox".to_vec(),);
     room_tips: |_s| ("sandbox".to_owned(),);
     room_missing: |_s| ("sandbox".to_owned(),4u32);
-    room_react: |_s| ("sandbox".to_owned(),String::new(),1u8,Vec::<u8>::new());
-    room_post_reserved: |_s| ("sandbox".to_owned(),vec![65u8],None::<String>,None::<chat_client_api::RoomImage>,vec![0u8]);
+    room_react: |_s| ("sandbox".to_owned(),[0u8;16],1u8,Vec::<u8>::new());
+    room_post_reserved: |_s| ("sandbox".to_owned(),vec![65u8],None::<[u8; 16]>,None::<chat_client_api::RoomImage>,vec![0u8]);
     room_verify: |_s| ("sandbox".to_owned(),BOBBY.to_owned(),vec![1u8]);
     room_follow: |_s| ("sandbox".to_owned(),true);
     room_follows: |_s| ();
@@ -156,7 +156,7 @@ locked! {
     conversation: |s| (s.conv.clone(),);
     messages: |s| (s.conv.clone(), Page::last(5));
     attachment: |s| (s.conv.clone(), s.line.clone(), 0u32);
-    send_text: |s| (s.conv.clone(), "Hi".to_string(), None::<String>, Vec::<OutAttachment>::new());
+    send_text: |s| (s.conv.clone(), "Hi".to_string(), None::<[u8; 16]>, Vec::<OutAttachment>::new());
     react: |s| (s.conv.clone(), s.line.clone(), "+".to_string(), true);
     delete_for_me: |s| (s.conv.clone(), s.line.clone());
     mark_read: |s| (s.conv.clone(),);
@@ -178,11 +178,11 @@ locked! {
     people: |_s| (String::new(),);
     people_in_contacts: |_s| ("bob".to_string(),);
     typing: |s| (s.conv.clone(), true);
-    rtc_local: |_s| (CID.to_string(), "v=0".to_string());
-    rtc_open: |_s| (CID.to_string(), vec![1u8; 32], vec![2u8; 32]);
-    rtc_frame: |_s| (CID.to_string(), vec![0u8; 8]);
-    rtc_closed: |_s| (CID.to_string(),);
-    rtc_failed: |_s| (CID.to_string(),);
+    rtc_local: |_s| (CID, "v=0".to_string());
+    rtc_open: |_s| (CID, vec![1u8; 32], vec![2u8; 32]);
+    rtc_frame: |_s| (CID, vec![0u8; 8]);
+    rtc_closed: |_s| (CID,);
+    rtc_failed: |_s| (CID,);
     knocks_out: |_s| ();
     knock_sent: |_s| (BOBBY.to_string(),);
     intro_state: |_s| (true,);
@@ -236,7 +236,11 @@ fn knock_for(carol: &Peer, to: &str) -> (String, String, Vec<u8>) {
     let conv = carol.open_dm(to);
     carol.send(&conv, "Do you have Chat?");
     let out: Vec<PeerOut> = carol.call("knocks_out", ());
-    (CAROL.to_string(), CID.to_string(), out[0].bytes.clone())
+    (
+        CAROL.to_string(),
+        "00000000000000a1".to_owned(),
+        out[0].bytes.clone(),
+    )
 }
 
 #[test]

@@ -10,14 +10,18 @@ import { roomController } from "../rooms/controller";
 import { isRoomFrame, isHint } from "../rooms/wire";
 
 type Plugin = Pick<ChatPlugin, "call" | "on">;
-type Channel = { account: string; route: PeerRoute; open: boolean; cid: string; early?: Uint8Array };
+type Channel = { account: string; route: PeerRoute; open: boolean; cid: Uint8Array; early?: Uint8Array };
 type Availability = "online" | "away" | "hidden";
-const introduction = "0000000000000000";
+const introduction = new Uint8Array(8);
+export function channelKey(cid: Uint8Array) {
+    if (cid.length !== 8) throw Error("Invalid channel identifier");
+    return new DataView(cid.buffer, cid.byteOffset, 8).getBigUint64(0, true);
+}
 const quiet = () => {};
 const fingerprint = (bytes: Uint8Array) => "a=fingerprint:sha-256 " + toHex(bytes).match(/../g)!.join(":") + "\r\n";
-function packet(cid: string, bytes: Uint8Array) {
+function packet(cid: Uint8Array, bytes: Uint8Array) {
     const payload = new Uint8Array(bytes.length + 8);
-    payload.set(fromHex(cid));
+    payload.set(cid);
     payload.set(bytes, 8);
     return payload;
 }
@@ -28,12 +32,12 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & 
         for (const f of listeners) f();
     };
     let media: ReturnType<typeof directMedia> | undefined;
-    const channels = new Map<string, Channel>();
+    const channels = new Map<bigint, Channel>();
     const availability = new Map<string, Availability>();
-    const valid = (c: Channel) => channels.get(c.cid) === c;
+    const valid = (c: Channel) => channels.get(channelKey(c.cid)) === c;
     const close = (c: Channel) => {
         if (!valid(c)) return;
-        channels.delete(c.cid);
+        channels.delete(channelKey(c.cid));
         void plugin.call(c.open ? "rtc_closed" : "rtc_failed", { cid: c.cid }).catch(quiet);
     };
     let active = false,
@@ -81,14 +85,14 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & 
             if (!valid(c) || c.open) return;
             if (fingerprintOf(description) !== toHex(c.route.remote)) return close(c);
             c.open = true;
-            await plugin.call("rtc_open", { cid: c.cid, fp_local: toHex(c.route.local), fp_remote: toHex(c.route.remote) });
+            await plugin.call("rtc_open", { cid: c.cid, fp_local: c.route.local, fp_remote: c.route.remote });
             if (c.early && valid(c)) {
                 const early = c.early;
                 delete c.early;
-                await plugin.call("rtc_frame", { cid: c.cid, bytes: toHex(early) });
+                await plugin.call("rtc_frame", { cid: c.cid, bytes: early });
             }
         };
-        const begin = async (cid: string, account: string, remote?: string) => {
+        const begin = async (cid: Uint8Array, account: string, remote?: string) => {
             try {
                 const instance = await plugin.call("rtc_instance", { cid });
                 if (!current() || !instance) return;
@@ -97,13 +101,13 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & 
                 if (route.instance !== instance || route.local.length !== 32 || route.remote.length !== 32)
                     throw Error("Invalid Supervisor binding");
                 const c = { cid, account, route, open: false };
-                channels.set(cid, c);
+                channels.set(channelKey(cid), c);
                 if (remote !== undefined && fingerprintOf(remote) !== toHex(route.remote)) return close(c);
                 await plugin.call("rtc_local", { cid, sdp: fingerprint(route.local) });
                 if (remote !== undefined) await open(c, remote);
             } catch {
                 if (current()) {
-                    channels.delete(cid);
+                    channels.delete(channelKey(cid));
                     await plugin.call("rtc_failed", { cid }).catch(quiet);
                 }
             }
@@ -130,10 +134,10 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & 
             if (e.kind === "data" && (isRoomFrame(e.data) || isHint(e.data))) return publicRooms.receive(e);
             if (e.kind !== "data" && e.kind !== "message" && e.kind !== "receipt") return calls.receive(e);
             if (e.data.length <= 8 || e.data.length > MAX_FRAME + 8) return;
-            const cid = toHex(e.data.subarray(0, 8)),
+            const cid = e.data.subarray(0, 8),
                 bytes = e.data.subarray(8);
-            if (cid === introduction && e.kind === "data") return receiveIntro?.({ ...e, data: bytes });
-            const c = channels.get(cid);
+            if (channelKey(cid) === 0n && e.kind === "data") return receiveIntro?.({ ...e, data: bytes });
+            const c = channels.get(channelKey(cid));
             if (!c || c.account !== e.from || c.route.instance !== e.instance) return;
             // Supervisor is already connected. A remote signed hello can arrive
             // while the local plugin is still processing the binding response.
@@ -143,16 +147,16 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & 
             }
             if (e.kind === "receipt") {
                 if (bytes.length !== 32) return;
-                return plugin.call("rtc_read", { cid, conv: toHex(bytes.subarray(0, 16)), id: toHex(bytes.subarray(16)) });
+                return plugin.call("rtc_read", { cid, conv: bytes.subarray(0, 16), id: bytes.subarray(16) });
             }
-            return plugin.call("rtc_frame", { cid, bytes: toHex(bytes) });
+            return plugin.call("rtc_frame", { cid, bytes });
         };
         const transmit =
             (kind: "data" | "message") =>
-            ({ cid, bytes }: { cid: string; bytes: string }) => {
-                const c = channels.get(cid);
+            ({ cid, bytes }: { cid: Uint8Array; bytes: Uint8Array }) => {
+                const c = channels.get(channelKey(cid));
                 if (!c?.open) return;
-                void write(c.account, packet(cid, fromHex(bytes)), c.route.instance, kind).catch(() => close(c));
+                void write(c.account, packet(cid, bytes), c.route.instance, kind).catch(() => close(c));
             };
         const stops = [
             publicRooms.start(user, deps.openRoom),
@@ -170,13 +174,13 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & 
             plugin.on("rtc_offer", ({ cid, account }) => void begin(cid, account)),
             plugin.on("rtc_answer", ({ cid, account, sdp }) => void begin(cid, account, sdp)),
             plugin.on("rtc_accept", ({ cid, sdp }) => {
-                const c = channels.get(cid);
+                const c = channels.get(channelKey(cid));
                 if (c) void open(c, sdp).catch(() => close(c));
             }),
             plugin.on("rtc_send", transmit("data")),
             plugin.on("rtc_message", transmit("message")),
             plugin.on("rtc_close", ({ cid }) => {
-                channels.delete(cid);
+                channels.delete(channelKey(cid));
             }),
             startPeer(plugin, port),
         ];
@@ -236,7 +240,7 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & 
             // also have completed before any receipt can identify a message.
             const verified = await plugin.call("channels", {});
             const c = [...channels.values()].find(
-                (c) => c.account === account && c.open && verified.some((v) => v.cid === c.cid && v.account === account && v.verified),
+                (c) => c.account === account && c.open && verified.some((v) => channelKey(v.cid) === channelKey(c.cid) && v.account === account && v.verified),
             );
             if (!c || epoch !== generation) return false;
             const bytes = fromHex(conv + id);

@@ -32,7 +32,7 @@ type Query {
   Null: there is no such conversation. Fails with `locked` as
   `conversations` does.
   """
-  conversation(conv: String!): ConvInfo
+  conversation(conv: [Int!]!): ConvInfo
   """
   The lines of one conversation, the oldest first: the `last` of
   them (at most 100; 30 where it is not given) before the line whose
@@ -42,7 +42,7 @@ type Query {
   the lines. Null: there is no such conversation. Fails with
   `locked` as `conversations` does.
   """
-  messages(conv: String!, last: Int, before: Int): MessageLineConnectionByInt
+  messages(conv: [Int!]!, last: Int, before: Int): MessageLineConnectionByInt
   """
   The accounts that knocked since the plugin started: each wants to
   write to the person, who has no chat key yet. Answered also before
@@ -68,7 +68,7 @@ type Status {
   "The version of the chain's key row for the account; 0: it has none."
   keyVersion: Int!
   "This device's id; empty before the first `unlock`."
-  device: String!
+  device: [Int!]!
   """
   How introductions travel: `provider` (the dock's introducer: no
   transaction), `chain` (the page is not in the dock: the chain's
@@ -96,8 +96,8 @@ type ConvLineEdgeByPlace {
 
 "A conversation as a list shows it."
 type ConvLine {
-  "The conversation's id: 32 hex digits."
-  conv: String!
+  "The conversation's id: 16 bytes."
+  conv: [Int!]!
   "A group; false: a conversation of two."
   group: Boolean!
   """
@@ -134,11 +134,11 @@ type ConvLine {
   waiting: Boolean!
   """
   A group's picture, where it has one and its bytes are on this
-  device: their SHA-256, 64 hex digits (`group_picture` gives the
+  device: their SHA-256, 32 bytes (`group_picture` gives the
   bytes; a view keeps them by this). None: a view draws the generated
   one. Always none for a request.
   """
-  picture: String
+  picture: [Int!]
 }
 
 type PageInfoByPlace {
@@ -150,8 +150,8 @@ type PageInfoByPlace {
 
 "One conversation: who is in it and how it stands."
 type ConvInfo {
-  "The conversation's id, 32 hex digits."
-  conv: String!
+  "The conversation's id, 16 bytes."
+  conv: [Int!]!
   "A group; false: a conversation of two (or of the user alone)."
   group: Boolean!
   """
@@ -180,7 +180,7 @@ type ConvInfo {
   "A group the user is no longer a member of: nothing can be sent."
   left: Boolean!
   "As `ConvLine::picture`."
-  picture: String
+  picture: [Int!]
   """
   EVERY other member has a verified direct channel to this device
   now: what is written goes over it, with no transaction. False
@@ -216,8 +216,8 @@ type MessageLineEdgeByInt {
 
 "One line of a conversation."
 type MessageLine {
-  "The message's id, 32 hex digits."
-  id: String!
+  "The message's id, 16 bytes."
+  id: [Int!]!
   """
   The account that wrote it (of a line that is no message: the
   account it is about, see `kind`).
@@ -240,7 +240,9 @@ type MessageLine {
   "What it says."
   text: String!
   "The id of the message it replies to, where it replies to one."
-  replyTo: String
+  replyTo: [Int!]
+  "Binary digest on a group picture change. Absent when removed."
+  pictureHash: [Int!]
   "The beginning of the message replied to, where it is on this device."
   replyPreview: String
   "The reactions it was given."

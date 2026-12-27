@@ -1,36 +1,16 @@
-// THE ACCOUNT'S CHAT SEED, and how the page brings the plugin from "started"
-// to "has the account's keys, and they are the ones the chain has"
-// (../../DESIGN.md, "Keys / WHERE THE SEED COMES FROM").
-//
-// The seed is 32 random bytes made once for the account. It is kept as the
-// app's settings file `identity` in the account's own Files
-// (`@<account>/apps/chat/identity`), SEALED BY THE VAULT with this app's
-// own key for the account (common-lib `openSettings`): every device that
-// has the passkey opens the same seed. The page opens it and hands it to
-// the plugin (`unlock`); the plugin derives every key from it.
-//
-// THE SEED IS NEVER KEPT IN THE CLEAR ON THE DEVICE. `openSettings` keeps a
-// copy of what it read in the cache it is given, for a page's first
-// picture; a seed is no picture, so the cache given here is memory of this
-// page only and nothing of it reaches `localStorage`. What that costs: the
-// vault opens the file at each start of the plugin (it asks nobody), and a
-// locked vault means no messages, which is said on a screen of its own.
-//
-// The steps are in `bootstrap`, over two small interfaces (the plugin's
-// four calls and `SeedStore`), so that the tests play every path without a
-// vault, a file or a chain.
-import { type SettingsFile, type SettingsSeal, openSettings } from "@psibase/common-lib";
-
-import { type ChatPlugin, type Hex, type Status, fromHex, toHex, why } from "./plugin";
+// A Chat identity is one PSSZ [u8; 32]. The page never serializes the seed
+// as text. Vault binds the sealed identity to this app, account and file.
+// A missing file permits setup. A malformed file must never trigger setup.
+import { type ChatPlugin, type Status, why } from "./plugin";
 
 /** The app's name in the account's files, and the file's: `@<account>/apps/chat/identity`. */
 export const APP = "chat";
 export const SEED_FILE = "identity";
 
-const SEED = /^[0-9a-f]{64}$/;
+const SEED_BYTES = 32;
 
 /** What the file says. `none`: there is no file, or it holds no seed. `locked`: the vault is locked in this browser. */
-export type SeedRead = { kind: "seed"; seed: Hex } | { kind: "none" } | { kind: "locked" } | { kind: "unreadable"; text: string };
+export type SeedRead = { kind: "seed"; seed: Uint8Array } | { kind: "none" } | { kind: "locked" } | { kind: "unreadable"; text: string };
 
 /**
  * Another app (Files) needs the person's word before the file can be written: its sentence, and what one button
@@ -56,7 +36,7 @@ export interface SeedStore {
     /** The file, read now (never from a copy on the device). Never rejects. */
     read(): Promise<SeedRead>;
     /** Seals and writes the seed. Rejects with `SeedNotSaved`. */
-    save(seed: Hex): Promise<void>;
+    save(seed: Uint8Array): Promise<void>;
 }
 
 /** Where the page stands. Everything but `ready` is a screen of its own (pages/gate.tsx). */
@@ -89,8 +69,8 @@ const status = (plugin: Calls) => plugin.call("status", {});
  * unlocked, and the page then asks again: without this each run would read the file and unlock once more.)
  */
 export type Memo = {
-    handed?: Hex;
-    reread?: string;
+    handed?: Uint8Array;
+    reread?: { seed?: Uint8Array; version: Status["key_version"] };
     /** THE PERSON PRESSED "Set up Chat": a first key may be made, saved and published. Over once it is published. */
     setup?: boolean;
 };
@@ -99,8 +79,8 @@ type Random = () => Uint8Array;
 const fresh: Random = () => crypto.getRandomValues(new Uint8Array(32));
 
 /** A new seed, in the account's file BEFORE anything is done with it: a key is never used whose seed is not kept. */
-const made = async (store: SeedStore, random: Random): Promise<{ seed: Hex } | Identity> => {
-    const seed = toHex(random());
+const made = async (store: SeedStore, random: Random): Promise<{ seed: Uint8Array } | Identity> => {
+    const seed = random();
     try {
         await store.save(seed);
         return { seed };
@@ -111,7 +91,7 @@ const made = async (store: SeedStore, random: Random): Promise<{ seed: Hex } | I
     }
 };
 
-const unlock = async (plugin: Calls, memo: Memo, seed: Hex): Promise<Status> => {
+const unlock = async (plugin: Calls, memo: Memo, seed: Uint8Array): Promise<Status> => {
     const now = await plugin.call("unlock", { seed });
     memo.handed = seed;
     return now;
@@ -142,7 +122,7 @@ export const bootstrap = async (plugin: Calls, store: SeedStore, memo: Memo = {}
             const file = await store.read();
             if (file.kind === "locked") return { kind: "locked" };
             if (file.kind === "unreadable") return { kind: "error", text: `Your chat key could not be read from your files: ${file.text}` };
-            let seed: Hex;
+            let seed: Uint8Array;
             if (file.kind === "seed") seed = file.seed;
             else {
                 if (!(await plugin.call("make_seed_needed", {}))) return { kind: "mismatch", lost: true };
@@ -166,15 +146,14 @@ export const bootstrap = async (plugin: Calls, store: SeedStore, memo: Memo = {}
             if (!now.mismatch) return { kind: "error", text: "Your chat key was not published. Try again." };
         }
         // OTHER KEYS ON THE CHAIN. The file is read again, once for this seed and these keys: the seed that won is there.
-        const asked = `${memo.handed ?? ""}.${now.key_version}`;
-        if (memo.reread === asked) return { kind: "mismatch", lost: false };
+        if (memo.reread && memo.reread.seed === memo.handed && memo.reread.version === now.key_version) return { kind: "mismatch", lost: false };
         const again = await store.read();
         if (again.kind === "locked") return { kind: "locked" };
-        if (again.kind === "seed" && again.seed !== memo.handed) {
+        if (again.kind === "seed" && !again.seed.every((b, i) => b === memo.handed?.[i])) {
             now = await unlock(plugin, memo, again.seed);
             if (now.published) return { kind: "ready" };
         }
-        memo.reread = `${memo.handed ?? ""}.${now.key_version}`;
+        memo.reread = { seed: memo.handed, version: now.key_version };
         return { kind: "mismatch", lost: false };
     } catch (e) {
         return { kind: "error", text: why(e) };
@@ -223,72 +202,25 @@ export const grantOf = (error: unknown): Grant | undefined => {
 };
 const lockedOf = (error: unknown) => (error as Failure | null)?.code === "locked";
 
-type SeedDocument = { seed: string };
-
-/**
- * THE SEED'S FILE, through common-lib `openSettings`:
- *   - `seal`: the vault's two calls for THIS app's data of this account under the name `identity`, through the
- *     supervisor (the key stays in the vault);
- *   - `store`: the file, read and written by this app's own client plugin (`settings_read` / `settings_write`),
- *     which asks the Files app's plugin for the app's folder of the account. A page reaches no other app.
- *   - `cache`: memory of this page (see the top of this file).
- * Each `read` opens the settings afresh, so it is the file as it is now.
- */
-export const vaultSeedStore = (plugin: Calls, vault: Vault, account: string): SeedStore => {
-    /** The last thing that went wrong under `openSettings`, which itself only says "not read". */
-    let failed: unknown;
-    const noting = async <T>(run: () => Promise<T>): Promise<T> => {
+export const vaultSeedStore = (plugin: Calls, vault: Vault, account: string): SeedStore => ({
+    async read() {
         try {
-            return await run();
+            const bytes = await plugin.call("settings_read", {});
+            if (bytes == null) return { kind: "none" };
+            const seed = await vault.unseal(SEED_FILE, bytes, account);
+            if (!(seed instanceof Uint8Array) || seed.length !== SEED_BYTES) throw Error("Invalid Chat identity.");
+            return { kind: "seed", seed };
         } catch (e) {
-            failed = e;
-            throw e;
+            return lockedOf(e) ? { kind: "locked" } : { kind: "unreadable", text: why(e) };
         }
-    };
-    const seal: SettingsSeal = {
-        seal: (plain) => noting(() => vault.seal(SEED_FILE, plain, account)),
-        open: (sealed) => noting(() => vault.unseal(SEED_FILE, sealed, account)),
-    };
-    const file: SettingsFile = {
-        read: () =>
-            noting(async () => {
-                const bytes = await plugin.call("settings_read", {});
-                return typeof bytes === "string" ? fromHex(bytes) : null;
-            }),
-        write: (bytes) => noting(async () => void (await plugin.call("settings_write", { bytes: toHex(bytes) }))),
-    };
-    const open = () => {
-        let kept: string | null = null;
-        return openSettings<SeedDocument>({
-            account,
-            app: APP,
-            name: SEED_FILE,
-            defaults: { seed: "" },
-            clean: (values) => (typeof values.seed === "string" && SEED.test(values.seed) ? { seed: values.seed } : {}),
-            cache: { read: () => kept, write: (text) => void (kept = text) },
-            seal,
-            store: file,
-            debounceMs: 0,
-        });
-    };
-    let settings = open();
-    return {
-        async read() {
-            failed = undefined;
-            settings = open();
-            if (!(await settings.load())) return lockedOf(failed) ? { kind: "locked" } : { kind: "unreadable", text: why(failed ?? "the file could not be read") };
-            const { seed } = settings.get();
-            return seed ? { kind: "seed", seed } : { kind: "none" };
-        },
-        async save(seed) {
-            failed = undefined;
-            try {
-                settings.set({ seed });
-                await settings.flush();
-            } catch (e) {
-                throw new SeedNotSaved(why(e), lockedOf(e), grantOf(e));
-            }
-            if (settings.unwritten) throw new SeedNotSaved(why(failed ?? "the file was not written"), lockedOf(failed), grantOf(failed));
-        },
-    };
-};
+    },
+    async save(seed) {
+        try {
+            if (!(seed instanceof Uint8Array) || seed.length !== SEED_BYTES) throw Error("Invalid Chat identity.");
+            const bytes = await vault.seal(SEED_FILE, seed, account);
+            await plugin.call("settings_write", { bytes });
+        } catch (e) {
+            throw new SeedNotSaved(why(e), lockedOf(e), grantOf(e));
+        }
+    },
+});

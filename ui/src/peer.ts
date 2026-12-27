@@ -1,7 +1,7 @@
 // Opaque Chat envelopes for the plugin's introduction and knock protocol.
 // The authenticated Supervisor port supplies both account and instance.
 // The page never takes either identity from the envelope.
-import { type ChatPlugin, type Hex, fromHex, toHex } from "./plugin";
+import { type ChatPlugin } from "./plugin";
 
 /** Transport for Chat introductions. */
 export interface PeerPort {
@@ -14,11 +14,11 @@ export interface PeerPort {
 export const startPeer = (plugin: Pick<ChatPlugin, "call" | "on">, port: PeerPort): (() => void) => {
     let over = false;
     const quiet = () => undefined;
-    const heard = (message: { from: string; instance: string; data: Uint8Array }) => void plugin.call("peer_in", { from: message.from, instance: message.instance, bytes: toHex(message.data) }).catch(quiet);
+    const heard = (message: { from: string; instance: string; data: Uint8Array }) => void plugin.call("peer_in", { from: message.from, instance: message.instance, bytes: message.data }).catch(quiet);
     /** The accounts a knock is on its way to. */
     const knocking = new Set<string>();
     const knock = async () => {
-        let out: { to: string; instance: string; bytes: Hex }[];
+        let out: { to: string; instance: string; bytes: Uint8Array }[];
         try {
             out = await plugin.call("knocks_out", {});
         } catch {
@@ -28,7 +28,7 @@ export const startPeer = (plugin: Pick<ChatPlugin, "call" | "on">, port: PeerPor
             if (over || knocking.has(one.to)) continue;
             knocking.add(one.to);
             // (The call is over when its time is up: the dock took it then, whoever was or was not there to hear.)
-            port.call(one.to, fromHex(one.bytes), { onReply: heard })
+            port.call(one.to , one.bytes, { onReply: heard })
                 .replies.then(() => plugin.call("knock_sent", { to: one.to }))
                 .catch(quiet)
                 .finally(() => knocking.delete(one.to));
@@ -39,7 +39,7 @@ export const startPeer = (plugin: Pick<ChatPlugin, "call" | "on">, port: PeerPor
         plugin.on(
             "peer_send",
             ({ to, instance, bytes }) =>
-                void port.send(to, fromHex(bytes), instance || undefined).catch((error: unknown) => {
+                void port.send(to , bytes, instance || undefined).catch((error: unknown) => {
                     const code = (error as { code?: unknown } | null)?.code;
                     if (!over && (code === "unreachable" || code === "no-instance")) void plugin.call("presence", { accounts: [{ account: to, online: false }] }).catch(quiet);
                 }),

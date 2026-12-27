@@ -1,7 +1,7 @@
 //! Public rooms. Authenticated prepared queries pin each admission decision to a
 //! single registry read. The peer link authenticates the relay, never the author.
 use crate::{
-    engine::{account, emit, hex, id_of, identity, name, with},
+    engine::{account, emit, identity, name, with},
     rand,
     room_pql::{access, browse, detail, peers},
 };
@@ -380,18 +380,18 @@ fn display(id: Id, post: RoomLine, bytes: Vec<u8>, pending: bool) -> RoomPost {
     RoomPost {
         mentioned: mentions::mentioned(&l),
         room: l.room,
-        id: hex(&id),
+        id,
         author: name(l.author),
         at_ms: l.at_ms,
         tick: l.tick,
         observed_ms: l.observed_ms,
         spent_at: l.spent_at,
         reaction: l.reaction,
-        parents: l.parents.iter().map(|p| hex(p)).collect(),
+        parents: l.parents.clone(),
         pending,
         receipt: l.receipt,
         text: l.text,
-        reply_to: l.reply_to.map(|id| hex(&id)),
+        reply_to: l.reply_to,
         image: l.image.map(|r| RoomImage {
             cid: r.cid.to_vec(),
             size: r.size,
@@ -659,10 +659,10 @@ async fn admit(
         let (batch, notify) = mentions::record(batch, l, id, live, &invalid).await?;
         if batch.commit().await? {
             if notify {
-                emit().room_mention(room.clone(), hex(&id), name(l.author))
+                emit().room_mention(room.clone(), id, name(l.author))
             }
             for (bad, _) in invalid {
-                emit().room_rejected(room.clone(), hex(&bad))
+                emit().room_rejected(room.clone(), bad)
             }
             return Ok(Some(display(id, post, bytes, f.pending(id))));
         }
@@ -671,7 +671,7 @@ async fn admit(
 pub async fn room_post(
     room: String,
     text: Vec<u8>,
-    reply_to: Option<String>,
+    reply_to: Option<[u8; 16]>,
     image: Option<RoomImage>,
 ) -> Result<RoomPost> {
     room_post_reserved(room, text, reply_to, image, vec![]).await
@@ -679,7 +679,7 @@ pub async fn room_post(
 pub async fn room_post_reserved(
     room: String,
     text: Vec<u8>,
-    reply_to: Option<String>,
+    reply_to: Option<[u8; 16]>,
     image: Option<RoomImage>,
     receipt: Vec<u8>,
 ) -> Result<RoomPost> {
@@ -687,7 +687,7 @@ pub async fn room_post_reserved(
 }
 pub async fn room_react(
     room: String,
-    reply_to: String,
+    reply_to: [u8; 16],
     reaction: u8,
     receipt: Vec<u8>,
 ) -> Result<RoomPost> {
@@ -699,7 +699,7 @@ pub async fn room_react(
 async fn publish_post(
     room: String,
     text: Vec<u8>,
-    reply_to: Option<String>,
+    reply_to: Option<[u8; 16]>,
     image: Option<RoomImage>,
     receipt: Vec<u8>,
     reaction: u8,
@@ -709,9 +709,8 @@ async fn publish_post(
     let reply_to = match reply_to {
         None => None,
         Some(parent) => {
-            let id = id_of(&parent)?;
-            if parent != hex(&id)
-                || room_get(room.clone(), id.to_vec())
+            let id = parent;
+            if room_get(room.clone(), id.to_vec())
                     .await?
                     .is_none_or(|p| reaction != 0 && p.reaction != 0)
             {

@@ -91,14 +91,16 @@ struct SdpT {
     sdp: String,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
-struct EntryT {
-    #[psio(max = 129)]
-    key: String,
-    #[psio(max = 8193)]
-    value: Vec<u8>,
-    lamport: u64,
-    device: [u8; 16],
-    deleted: bool,
+struct DraftTextT {
+    #[psio(max = 8001)]
+    text: String,
+}
+#[derive(PsszPack, PsszUnpack, Clone, Default)]
+struct ReactionKeyT {
+    target: MessageKey,
+    by: Account,
+    #[psio(max = 33)]
+    emoji: String,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
 struct CreateT {
@@ -284,23 +286,14 @@ fn every_unpack_refuses_a_field_over_its_bound() {
         sdp: s(n),
     };
     bounded::<CallSdp, _>("CallSdp.sdp", &call(MAX_SDP), &call(MAX_SDP + 1));
-    let entry = |k: usize, v: usize| EntryT {
-        key: s(k),
-        value: vec![0; v],
-        lamport: 1,
-        device: [0; 16],
-        deleted: false,
+    let draft = |n| DraftTextT { text: s(n) };
+    bounded::<DraftText, _>("DraftText.text", &draft(MAX_TEXT), &draft(MAX_TEXT + 1));
+    let reaction = |n| ReactionKeyT {
+        target: MessageKey::default(),
+        by: 5,
+        emoji: s(n),
     };
-    bounded::<Entry, _>(
-        "Entry.key",
-        &entry(MAX_STATE_KEY, 1),
-        &entry(MAX_STATE_KEY + 1, 1),
-    );
-    bounded::<Entry, _>(
-        "Entry.value",
-        &entry(1, MAX_STATE_VALUE),
-        &entry(1, MAX_STATE_VALUE + 1),
-    );
+    bounded::<ReactionKey, _>("ReactionKey.emoji", &reaction(MAX_EMOJI), &reaction(MAX_EMOJI + 1));
     let create = |n: usize, m: usize| CreateT {
         name: s(n),
         members: vec![5; m],

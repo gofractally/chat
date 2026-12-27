@@ -8,10 +8,9 @@
 //! RTCPeerConnection, file pickers).
 //!
 //! HOW VALUES ARE WRITTEN. An account is its name (`alice`). A conversation,
-//! a message, a call and a device are 16 bytes written as 32 lowercase hex
-//! digits (a `String` here, so that a view compares and keys by them as they
-//! are). Other bytes (`Vec<u8>`: the seed, an attachment) are hex text in
-//! JSON, as psio writes them. Times are milliseconds since 1970. Every list
+//! a message, a call and a device are fixed 16-byte values. The browser maps
+//! them to text only for view keys and routes. Media and sealed data use
+//! byte vectors. Times are milliseconds since 1970. Every list
 //! that can grow is a connection.
 //!
 //! WHO SUBMITS TRANSACTIONS. A host signs a transaction only when a call of
@@ -38,7 +37,7 @@ pub struct Room {
     pub name: String,
     pub title: String,
     pub description: String,
-    pub picture: String,
+    pub picture: Vec<u8>,
     pub accent: u32,
     pub creator: String,
     pub admins: Vec<String>,
@@ -82,7 +81,7 @@ pub struct RoomImage {
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomPost {
     pub room: String,
-    pub id: String,
+    pub id: [u8; 16],
     pub author: String,
     pub at_ms: u64,
     pub tick: u16,
@@ -92,11 +91,11 @@ pub struct RoomPost {
     /// Zero is a normal post. 1..=6 add a reaction to reply_to, 129..=134 remove it.
     pub reaction: u8,
     pub mentioned: bool,
-    pub parents: Vec<String>,
+    pub parents: Vec<[u8; 16]>,
     pub pending: bool,
     pub receipt: Vec<u8>,
     pub text: String,
-    pub reply_to: Option<String>,
+    pub reply_to: Option<[u8; 16]>,
     pub image: Option<RoomImage>,
     pub bytes: Vec<u8>,
 }
@@ -162,8 +161,7 @@ pub mod group_note {
     pub const REMOVED: &str = "removed";
     pub const LEFT: &str = "left";
     pub const RENAMED: &str = "renamed";
-    /// `from` changed the group's picture (`text`: the new one's hash, 64
-    /// hex digits) or took it away (`text` empty).
+    /// A group picture change. The digest is in `picture_hash`, absent for removal.
     pub const PICTURE: &str = "picture";
 }
 
@@ -220,7 +218,7 @@ pub struct Status {
     /// The version of the chain's key row for the account; 0: it has none.
     pub key_version: u32,
     /// This device's id; empty before the first `unlock`.
-    pub device: String,
+    pub device: Vec<u8>,
     /// How introductions travel: `provider` (the dock's introducer: no
     /// transaction), `chain` (the page is not in the dock: the chain's
     /// signal, a transaction each, THE FALLBACK), or `none` (the page has
@@ -245,8 +243,8 @@ pub struct Status {
     GraphqlObject,
 )]
 pub struct ConvLine {
-    /// The conversation's id: 32 hex digits.
-    pub conv: String,
+    /// The conversation's id: 16 bytes.
+    pub conv: Vec<u8>,
     /// A group; false: a conversation of two.
     pub group: bool,
     /// The other account of a conversation of two; none for a group. THE
@@ -274,10 +272,10 @@ pub struct ConvLine {
     /// chat key, or for a direct channel.
     pub waiting: bool,
     /// A group's picture, where it has one and its bytes are on this
-    /// device: their SHA-256, 64 hex digits (`group_picture` gives the
+    /// device: their SHA-256, 32 bytes (`group_picture` gives the
     /// bytes; a view keeps them by this). None: a view draws the generated
     /// one. Always none for a request.
-    pub picture: Option<String>,
+    pub picture: Option<Vec<u8>>,
 }
 
 /// One member of a conversation.
@@ -320,8 +318,8 @@ pub struct Member {
     GraphqlObject,
 )]
 pub struct ConvInfo {
-    /// The conversation's id, 32 hex digits.
-    pub conv: String,
+    /// The conversation's id, 16 bytes.
+    pub conv: Vec<u8>,
     /// A group; false: a conversation of two (or of the user alone).
     pub group: bool,
     /// A group's name, the other account's name, or "Notes to self".
@@ -342,7 +340,7 @@ pub struct ConvInfo {
     /// A group the user is no longer a member of: nothing can be sent.
     pub left: bool,
     /// As `ConvLine::picture`.
-    pub picture: Option<String>,
+    pub picture: Option<Vec<u8>>,
     /// EVERY other member has a verified direct channel to this device
     /// now: what is written goes over it, with no transaction. False
     /// where there is nobody else.
@@ -352,10 +350,10 @@ pub struct ConvInfo {
 /// A direct connection to a device of a different account.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Channel {
-    /// 8 bytes, 16 hex digits.
-    pub cid: String,
+    /// 8 bytes.
+    pub cid: [u8; 8],
     pub account: String,
-    pub device: String,
+    pub device: [u8; 16],
     /// The far side proved it is that account's device, on this very
     /// connection (`hello`/`proof` over its DTLS fingerprints).
     pub verified: bool,
@@ -426,8 +424,8 @@ pub struct AttachmentLine {
     GraphqlObject,
 )]
 pub struct MessageLine {
-    /// The message's id, 32 hex digits.
-    pub id: String,
+    /// The message's id, 16 bytes.
+    pub id: Vec<u8>,
     /// The account that wrote it (of a line that is no message: the
     /// account it is about, see `kind`).
     pub from: String,
@@ -444,7 +442,9 @@ pub struct MessageLine {
     /// What it says.
     pub text: String,
     /// The id of the message it replies to, where it replies to one.
-    pub reply_to: Option<String>,
+    pub reply_to: Option<Vec<u8>>,
+    /// Binary digest on a group picture change. Absent when removed.
+    pub picture_hash: Option<Vec<u8>>,
     /// The beginning of the message replied to, where it is on this device.
     pub reply_preview: Option<String>,
     /// The reactions it was given.
@@ -508,7 +508,7 @@ pub struct OutPicture {
 /// of `bytes`, which the plugin checked against the group's signed log.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Picture {
-    pub hash: String,
+    pub hash: [u8; 32],
     pub mime: String,
     pub bytes: Vec<u8>,
 }
@@ -557,17 +557,17 @@ interface! {
         fn room_ban(name: String, account: String, banned: bool);
         fn room_mutes() -> Vec<String>;
         fn room_mute(account: String, muted: bool);
-        fn room_post(room: String, text: Vec<u8>, reply_to: Option<String>, image: Option<RoomImage>) -> RoomPost;
+        fn room_post(room: String, text: Vec<u8>, reply_to: Option<[u8; 16]>, image: Option<RoomImage>) -> RoomPost;
         fn room_set_work(name: String, target: u32);
         fn room_report_work(name: String, bucket: u32, posts: u32);
         /// UTF-8 room name as bytes to select binary PSSZ on the browser bridge.
         fn room_work(name: Vec<u8>, revision: u32, account: String, window: u32) -> RoomWork;
         /// UTF-8 room name, binary 128-bit previous author reference.
         fn room_work_head(room: Vec<u8>) -> Vec<u8>;
-        fn room_tips(room: String) -> Vec<String>;
-        fn room_missing(room: String, limit: u32) -> Vec<String>;
-        fn room_react(room: String, reply_to: String, reaction: u8, receipt: Vec<u8>) -> RoomPost;
-        fn room_post_reserved(room: String, text: Vec<u8>, reply_to: Option<String>, image: Option<RoomImage>, receipt: Vec<u8>) -> RoomPost;
+        fn room_tips(room: String) -> Vec<[u8; 16]>;
+        fn room_missing(room: String, limit: u32) -> Vec<[u8; 16]>;
+        fn room_react(room: String, reply_to: [u8; 16], reaction: u8, receipt: Vec<u8>) -> RoomPost;
+        fn room_post_reserved(room: String, text: Vec<u8>, reply_to: Option<[u8; 16]>, image: Option<RoomImage>, receipt: Vec<u8>) -> RoomPost;
         fn room_verify(room: String, from: String, bytes: Vec<u8>) -> RoomPost;
         fn room_follow(room: String, enabled: bool);
         fn room_follows() -> Vec<String>;
@@ -615,7 +615,7 @@ interface! {
         /// it also does what [`refresh`](Api::refresh) does, after the
         /// rest, and is answered when that is done; where that read
         /// failed, with its failure.
-        fn opened(conv: String);
+        fn opened(conv: [u8; 16]);
         /// THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST. While the
         /// node sends the plugin its service's events this does nothing:
         /// they say all that changes. WHILE IT SENDS NONE (an item's
@@ -663,50 +663,50 @@ interface! {
         // ---- conversations and messages ----
         /// Newest first.
         fn conversations(page: Page) -> Connection<ConvLine>;
-        fn conversation(conv: String) -> ConvInfo;
+        fn conversation(conv: [u8; 16]) -> ConvInfo;
         /// Oldest first: `last: n` is the newest page, and `before` its
         /// start cursor the page above it.
-        fn messages(conv: String, page: Page) -> Connection<MessageLine>;
+        fn messages(conv: [u8; 16], page: Page) -> Connection<MessageLine>;
         /// Refused for a conversation that is still a request.
-        fn attachment(conv: String, id: String, index: u32) -> Vec<u8>;
+        fn attachment(conv: [u8; 16], id: [u8; 16], index: u32) -> Vec<u8>;
         /// The message's id. It is stored at once (`sending`); the call
         /// returns when its transaction was applied or refused (the
         /// line's `state` says which).
-        fn send_text(conv: String, text: String, reply_to: Option<String>, attachments: Vec<OutAttachment>) -> String;
-        fn react(conv: String, target: String, emoji: String, on: bool);
-        fn delete_for_me(conv: String, id: String);
+        fn send_text(conv: [u8; 16], text: String, reply_to: Option<[u8; 16]>, attachments: Vec<OutAttachment>) -> [u8; 16];
+        fn react(conv: [u8; 16], target: [u8; 16], emoji: String, on: bool);
+        fn delete_for_me(conv: [u8; 16], id: [u8; 16]);
         /// Everything in `conv` is read, now, ON THE DEVICE: no transaction
         /// and nothing over any carrier. WHEN each message was first
         /// read is kept for all of the account's devices (the state entry
         /// `seen/<conv>/<message>`), and THE EARLIEST TIME HOLDS: reading it
         /// again, here or on another device, changes nothing.
-        fn mark_read(conv: String);
+        fn mark_read(conv: [u8; 16]);
         /// When a message of somebody else was first read, on any device
         /// of the account (ms); 0: it was not.
-        fn seen_at(conv: String, id: String) -> u64;
-        fn set_draft(conv: String, text: String);
+        fn seen_at(conv: [u8; 16], id: [u8; 16]) -> u64;
+        fn set_draft(conv: [u8; 16], text: String);
         /// Tries a `failed` message again (one that waited 30 days for a
         /// chat key waits again).
-        fn retry(conv: String, id: String);
+        fn retry(conv: [u8; 16], id: [u8; 16]);
         /// The conversation with an account, made if there is none. ANY
         /// ACCOUNT THAT EXISTS: one with no chat key yet can be written
         /// to, and what is written waits (`state::WAITING`). The user's
         /// own account: "Notes to self". Refused for a name that is no
         /// account.
-        fn open_dm(account: String) -> String;
+        fn open_dm(account: String) -> [u8; 16];
         /// `members`: the OTHERS, none to 31 of them. With none the group
         /// is its creator alone (no transaction: there is nobody to tell)
         /// and people are added later (`add_members`). Every member named
         /// must have a chat key. `picture`: the group's picture from the
         /// start (as `set_group_picture`), in the same transaction.
-        fn create_group(name: String, members: Vec<String>, picture: Option<OutPicture>) -> String;
+        fn create_group(name: String, members: Vec<String>, picture: Option<OutPicture>) -> [u8; 16];
         /// The added get the group's whole log, and what is written from
         /// then on: nothing that was written before they joined. Each
         /// must have a chat key (an account that has not opened Chat yet
         /// is added after it has).
-        fn add_members(conv: String, members: Vec<String>);
-        fn remove_members(conv: String, members: Vec<String>);
-        fn rename_group(conv: String, name: String);
+        fn add_members(conv: [u8; 16], members: Vec<String>);
+        fn remove_members(conv: [u8; 16], members: Vec<String>);
+        fn rename_group(conv: [u8; 16], name: String);
         /// ANY MEMBER, as with the name. `bytes`: at most
         /// [`MAX_PICTURE_BYTES`]; `mime`: one of [`PICTURE_MIMES`]. A
         /// signed operation of the group's log names the picture by its
@@ -714,19 +714,19 @@ interface! {
         /// who changed it); the bytes go sealed to the members in the same
         /// message, never to the chain in the clear. One transaction (none
         /// in a group of the user alone).
-        fn set_group_picture(conv: String, bytes: Vec<u8>, mime: String);
+        fn set_group_picture(conv: [u8; 16], bytes: Vec<u8>, mime: String);
         /// Any member: the group has no picture any more (a view draws the
         /// generated one). Nothing where it has none.
-        fn remove_group_picture(conv: String);
+        fn remove_group_picture(conv: [u8; 16]);
         /// The group's picture (`ConvLine::picture` says there is one
         /// here). Refused for a conversation that is still a request.
-        fn group_picture(conv: String) -> Picture;
-        fn leave_group(conv: String);
-        fn accept_request(conv: String);
+        fn group_picture(conv: [u8; 16]) -> Picture;
+        fn leave_group(conv: [u8; 16]);
+        fn accept_request(conv: [u8; 16]);
         /// Deletes the conversation here; what comes for it later is
         /// dropped, until the user opens a conversation with that account.
-        fn decline_request(conv: String);
-        fn acknowledge_safety(conv: String);
+        fn decline_request(conv: [u8; 16]);
+        fn acknowledge_safety(conv: [u8; 16]);
         /// Who can be written to, at most 50, the user's own account first
         /// (`me`, where `filter` is empty or is part of its name or of
         /// "notes to self"): the accounts the user talks to whose name
@@ -771,7 +771,7 @@ interface! {
         fn knock_sent(to: String);
         /// The user is (not) writing in `conv`: said over the verified
         /// channels of its other members, to nobody else.
-        fn typing(conv: String, on: bool);
+        fn typing(conv: [u8; 16], on: bool);
         /// Whether the introducer can be reached: true in the dock with
         /// somebody signed in; false at the page's own address, where
         /// introductions fall back to the chain's signal. Said once by a
@@ -780,29 +780,29 @@ interface! {
         /// Home shares online status according to the other account's privacy settings.
         fn presence(accounts: Vec<Presence>);
         /// The local fingerprint description for an authenticated Supervisor route.
-        fn rtc_local(cid: String, sdp: String);
+        fn rtc_local(cid: [u8; 8], sdp: String);
         /// The data channel of `cid` is open; the SHA-256 DTLS fingerprints
         /// (32 bytes each) of this side's and the other side's certificate,
         /// read from the descriptions actually applied.
-        fn rtc_open(cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
+        fn rtc_open(cid: [u8; 8], fp_local: Vec<u8>, fp_remote: Vec<u8>);
         /// One frame that came over the channel of `cid`.
-        fn rtc_frame(cid: String, bytes: Vec<u8>);
-        fn rtc_closed(cid: String);
-        fn rtc_failed(cid: String);
+        fn rtc_frame(cid: [u8; 8], bytes: Vec<u8>);
+        fn rtc_closed(cid: [u8; 8]);
+        fn rtc_failed(cid: [u8; 8]);
         /// The connections to other devices, as they are now.
         fn channels() -> Vec<Channel>;
 
         /// Supervisor instance targeted by this signed introduction.
-        fn rtc_instance(cid: String) -> String;
+        fn rtc_instance(cid: [u8; 8]) -> String;
         /// Apply a permitted read receipt from a verified, live conversation.
-        fn rtc_read(cid: String, conv: String, id: String);
+        fn rtc_read(cid: [u8; 8], conv: [u8; 16], id: [u8; 16]);
         /// Call control arriving over Supervisor's authenticated app channel.
-        fn call_in(from: String, instance: String, kind: String, token: String, data: Vec<u8>);
-        fn call_start(conv: String, video: bool) -> String;
-        fn call_accept(call: String);
-        fn call_decline(call: String);
-        fn call_hangup(call: String);
-        fn call_sdp(call: String, cid: String, kind: String, sdp: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
+        fn call_in(from: String, instance: String, kind: String, token: Option<[u8; 16]>, data: Vec<u8>);
+        fn call_start(conv: [u8; 16], video: bool) -> [u8; 16];
+        fn call_accept(call: [u8; 16]);
+        fn call_decline(call: [u8; 16]);
+        fn call_hangup(call: [u8; 16]);
+        fn call_sdp(call: [u8; 16], cid: String, kind: String, sdp: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
     }
 }
 
@@ -822,7 +822,7 @@ pub mod events {
         pub trait Api = "chat.events" {
             /// Read that conversation's line and its thread again. An
             /// empty `conv`: the list of conversations.
-            fn changed(conv: String);
+            fn changed(conv: [u8; 16]);
             /// What `status()` answers changed.
             fn status();
             /// What `badge()` answers is another value now: the whole of it.
@@ -838,29 +838,29 @@ pub mod events {
             fn knock_wanted();
 
             /// `account` is (not) writing in `conv`: it said so over a verified channel.
-            fn typing(conv: String, account: String, on: bool);
+            fn typing(conv: [u8; 16], account: String, on: bool);
             /// Make an offer to that device (`rtc_local` with it).
-            fn rtc_offer(cid: String, account: String, device: String);
+            fn rtc_offer(cid: [u8; 8], account: String, device: [u8; 16]);
             /// Take this offer and make an answer (`rtc_local` with it).
-            fn rtc_answer(cid: String, account: String, device: String, sdp: String);
+            fn rtc_answer(cid: [u8; 8], account: String, device: [u8; 16], sdp: String);
             /// Take this answer.
-            fn rtc_accept(cid: String, sdp: String);
+            fn rtc_accept(cid: [u8; 8], sdp: String);
             /// One frame (at most 16 KiB) for the channel of `cid`.
-            fn rtc_send(cid: String, bytes: Vec<u8>);
+            fn rtc_send(cid: [u8; 8], bytes: Vec<u8>);
             /// The room's registry, membership or policy changed.
             fn room_changed(name: String);
             /// A late link or a conflicting reservation invalidated a displayed post.
-            fn room_rejected(room: String, id: String);
-            fn room_mention(room:String,id:String,author:String);
+            fn room_rejected(room: String, id: [u8; 16]);
+            fn room_mention(room: String, id: [u8; 16], author: String);
             /// One notification-eligible frame per visible message.
-            fn rtc_message(cid: String, bytes: Vec<u8>);
-            fn rtc_close(cid: String);
+            fn rtc_message(cid: [u8; 8], bytes: Vec<u8>);
+            fn rtc_close(cid: [u8; 8]);
 
             // ---- direct media and call control ----
-            fn call(call: String, conv: String, from: String, video: bool, state: String, reason: String, verified: bool, peers: Vec<CallPeer>);
-            fn call_sdp(call: String, cid: String, kind: String, sdp: String);
+            fn call(call: [u8; 16], conv: [u8; 16], from: String, video: bool, state: String, reason: String, verified: bool, peers: Vec<CallPeer>);
+            fn call_sdp(call: [u8; 16], cid: String, kind: String, sdp: String);
             /// One call-control packet for an authenticated Supervisor channel.
-            fn call_send(to: String, instance: String, kind: String, token: String, data: Vec<u8>);
+            fn call_send(to: String, instance: String, kind: String, token: [u8; 16], data: Vec<u8>);
         }
     }
 }

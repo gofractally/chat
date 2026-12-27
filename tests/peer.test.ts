@@ -12,7 +12,7 @@ const settle = async () => {
 const made = (more: { inDock?: boolean; sendFails?: string } = {}) => {
     const calls: { method: string; args: unknown }[] = [];
     const handlers = new Map<string, ((args: never) => void)[]>();
-    let knocks = [{ to: "dave", instance: "", bytes: "0a0b" }];
+    let knocks = [{ to: "dave", instance: "", bytes: new Uint8Array([10,11]) }];
     const plugin = {
         call: async (method: string, args: unknown) => {
             calls.push({ method, args });
@@ -56,14 +56,14 @@ describe("Chat and the peer introducer", () => {
         const t = made();
         await settle();
         t.arrive("alice", "00000000000000a1", [1, 2, 255]);
-        expect(t.calls.at(-1)).toEqual({ method: "peer_in", args: { from: "alice", instance: "00000000000000a1", bytes: "0102ff" } });
+        expect(t.calls.at(-1)).toEqual({ method: "peer_in", args: { from: "alice", instance: "00000000000000a1", bytes: new Uint8Array([1,2,255]) } });
     });
 
     it("sends what the plugin asks: to one instance, or to all of them", async () => {
         const t = made();
         await settle();
-        t.emit("peer_send", { to: "alice", instance: "00000000000000a1", bytes: "0c" });
-        t.emit("peer_send", { to: "alice", instance: "", bytes: "0d" });
+        t.emit("peer_send", { to: "alice", instance: "00000000000000a1", bytes: new Uint8Array([12]) });
+        t.emit("peer_send", { to: "alice", instance: "", bytes: new Uint8Array([13]) });
         expect(t.sent).toEqual([
             { account: "alice", bytes: [12], instance: "00000000000000a1" },
             { account: "alice", bytes: [13], instance: undefined },
@@ -74,7 +74,7 @@ describe("Chat and the peer introducer", () => {
         for (const [code, told] of [["unreachable", true], ["no-instance", true], ["rate", false], ["too-large", false]] as const) {
             const t = made({ sendFails: code });
             await settle();
-            t.emit("peer_send", { to: "alice", instance: "", bytes: "0d" });
+            t.emit("peer_send", { to: "alice", instance: "", bytes: new Uint8Array([13]) });
             await settle();
             expect(t.calls.filter((c) => c.method === "presence")).toEqual(told ? [{ method: "presence", args: { accounts: [{ account: "alice", online: false }] } }] : []);
         }
@@ -91,7 +91,7 @@ describe("Chat and the peer introducer", () => {
         expect(t.called).toHaveLength(1);
         // A welcome from one of dave's instances: the plugin's.
         t.called[0].reply("dave", "00000000000000d1", [7]);
-        expect(t.calls.at(-1)).toEqual({ method: "peer_in", args: { from: "dave", instance: "00000000000000d1", bytes: "07" } });
+        expect(t.calls.at(-1)).toEqual({ method: "peer_in", args: { from: "dave", instance: "00000000000000d1", bytes: new Uint8Array([7]) } });
         expect(t.calls.some((c) => c.method === "knock_sent")).toBe(false);
         t.called[0].end();
         await settle();
@@ -114,7 +114,7 @@ describe("Chat and the peer introducer", () => {
         await settle();
         t.stop();
         t.arrive("alice", "00000000000000a1", [1]);
-        t.emit("peer_send", { to: "alice", instance: "", bytes: "0d" });
+        t.emit("peer_send", { to: "alice", instance: "", bytes: new Uint8Array([13]) });
         expect(t.calls.some((c) => c.method === "peer_in")).toBe(false);
         expect(t.sent).toEqual([]);
     });

@@ -13,7 +13,7 @@ import { blobUrl, useBlobUrl } from "../hooks/use-blob";
 import { useChat } from "../hooks/use-chat";
 import { isPicture } from "../lib/attachments";
 import { clock, sizeOf } from "../lib/format";
-import { type AttachmentLine, type ChatPlugin, type Hex, type MessageLine, type MessageState, fromHex, ms, why } from "../plugin";
+import { type AttachmentLine, type ChatPlugin, type Hex, type MessageLine, type MessageState, ms, why } from "../plugin";
 import { REACTIONS } from "../rooms/emoji";
 
 export { REACTIONS };
@@ -27,7 +27,7 @@ const STATE_WORDS: Record<MessageState, string> = {
     failed: "Not sent",
 };
 
-const bytesOf = (plugin: ChatPlugin, conv: Hex, id: Hex, index: number) => async () => fromHex(await plugin.call("attachment", { conv, id, index }));
+const bytesOf = (plugin: ChatPlugin, conv: Hex, id: Hex, index: number) => async () => plugin.call("attachment", { conv, id, index });
 
 const Picture = ({ conv, id, at }: { conv: Hex; id: Hex; at: AttachmentLine }) => {
     const { plugin } = useChat();
@@ -99,7 +99,7 @@ const SystemLine = ({ line }: { line: MessageLine }) => {
     else if (line.note === "added") said = <>{who} added <Accounts names={namesIn(line.text)} /></>;
     else if (line.note === "removed") said = <>{who} removed <Accounts names={namesIn(line.text)} /></>;
     else if (line.note === "left") said = <>{who} left the group</>;
-    else if (line.note === "picture") said = line.text ? <>{who} changed the group’s picture</> : <>{who} removed the group’s picture</>;
+    else if (line.note === "picture") said = line.picture_hash ? <>{who} changed the group’s picture</> : <>{who} removed the group’s picture</>;
     else said = line.text;
     return (
         <li className="system" data-testid="system-line" data-mid={line.id} data-kind={line.kind}>

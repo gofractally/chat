@@ -1,4 +1,4 @@
-import { type CallLine, type ChatPlugin, fromHex, toHex } from "../plugin";
+import { type CallLine, type ChatPlugin, fromHex } from "../plugin";
 import type { LivePeer, LiveKind, PeerEvent } from "../supervisor-peer";
 import { fingerprintOf, fitted, gathered, configOf, routeOf } from "./live";
 import type { CallMedia, IceServers } from "./types";
@@ -130,13 +130,13 @@ export function directMedia(client: Client, transport: LivePeer, deps: MediaDeps
             if (current !== s) return;
             const value = pc.localDescription!;
             if (value.type !== "offer" && value.type !== "answer") throw Error("Unexpected session description");
-            await client.call("call_sdp", { call, cid, kind: value.type, sdp: fitted(value.sdp), fp_local: "", fp_remote: "" });
+            await client.call("call_sdp", { call, cid, kind: value.type, sdp: fitted(value.sdp), fp_local: new Uint8Array(), fp_remote: new Uint8Array() });
         }
         if (kind !== "start" && s === current) {
             const fp_local = fingerprintOf(pc.localDescription?.sdp),
                 fp_remote = fingerprintOf(pc.remoteDescription?.sdp);
             if (!fp_local || !fp_remote) throw Error("Missing call identity");
-            await client.call("call_sdp", { call, cid, kind: "bind", sdp: "", fp_local, fp_remote });
+            await client.call("call_sdp", { call, cid, kind: "bind", sdp: "", fp_local: fromHex(fp_local), fp_remote: fromHex(fp_remote) });
         }
     }
     async function capture(kind: "audio" | "video") {
@@ -208,7 +208,7 @@ export function directMedia(client: Client, transport: LivePeer, deps: MediaDeps
                     }
                     await transport.send(
                         to,
-                        fromHex(data),
+                        data,
                         instance || s?.instance || undefined,
                         kind as LiveKind,
                         kind === "signal" ? undefined : token,
@@ -229,7 +229,7 @@ export function directMedia(client: Client, transport: LivePeer, deps: MediaDeps
                     instance: event.instance,
                     token: event.call ?? "",
                     kind: event.kind,
-                    data: toHex(event.data),
+                    data: event.data,
                 })
                 .catch(async (error) => {
                     if (s && s.peer === event.from && s.instance === event.instance && s.line.state === "connecting" && event.kind === "signal")

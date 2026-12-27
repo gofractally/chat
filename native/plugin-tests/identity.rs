@@ -30,7 +30,7 @@ fn unlock_derives_the_keys_and_publish_sets_the_chains_row_in_one_transaction() 
     );
     assert_eq!(
         unlocked.device.len(),
-        32,
+        16,
         "a device id is made at the first unlock"
     );
     assert_eq!(alice.transactions(), 0, "unlocking publishes nothing");
@@ -88,7 +88,7 @@ fn a_row_of_another_seed_is_a_mismatch_and_is_not_published_over_by_itself() {
     );
     // Nothing is sent as an identity the chain does not vouch for.
     let refused = second
-        .try_call::<_, String>("open_dm", ("bob".to_string(),))
+        .try_call::<_, [u8; 16]>("open_dm", ("bob".to_string(),))
         .and_then(|conv| second.try_send(&conv, "hello"));
     assert!(refused
         .unwrap_err()
@@ -157,13 +157,15 @@ fn only_the_apps_own_view_is_answered_and_calls_require_valid_ids() {
     );
     // No call may start or end without a valid id, even from Chat.
     for (method, body) in [
-        ("call_start", psio::to_pssz(&(String::new(), true))),
-        ("call_hangup", psio::to_pssz(&(String::new(),))),
+        ("call_start", psio::to_pssz(&([0u8; 15], true))),
+        ("call_start", psio::to_pssz(&([0u8; 17], true))),
+        ("call_hangup", psio::to_pssz(&([0u8; 15],))),
+        ("call_hangup", psio::to_pssz(&([0u8; 17],))),
     ] {
-        assert_eq!(
-            alice.on(move |host| host.raw(method, body)).unwrap_err(),
-            "an id is 32 hex digits",
-            "{method}"
+        let error = alice.on(move |host| host.raw(method, body)).unwrap_err();
+        assert!(
+            error.starts_with(&format!("{method}: bad arguments: pssz:")),
+            "{error}"
         );
     }
 }

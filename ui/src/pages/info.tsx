@@ -21,7 +21,7 @@ import { PeoplePicker } from "../components/people-picker";
 import { PICTURE_SHOWN, PictureChooser } from "../components/picture-chooser";
 import { useChat, useInfo } from "../hooks/use-chat";
 import { GROUP_CAP } from "./new";
-import { type Hex, isConv, toHex, why } from "../plugin";
+import { type Hex, isConv, why } from "../plugin";
 
 const Info = ({ conv }: { conv: Hex }) => {
     const { plugin, user, rtc } = useChat();
@@ -95,7 +95,7 @@ const Info = ({ conv }: { conv: Hex }) => {
                                     shown={picture}
                                     placeholder={<GroupLetter id={conv} title={info.title} size={PICTURE_SHOWN} />}
                                     busy={busy}
-                                    onPick={(picked) => act(() => plugin.call("set_group_picture", { conv, bytes: toHex(picked.bytes), mime: picked.mime }))}
+                                    onPick={(picked) => act(() => plugin.call("set_group_picture", { conv, bytes: picked.bytes, mime: picked.mime }))}
                                     onRemove={() => void act(() => plugin.call("remove_group_picture", { conv }))}
                                 />
                             ) : (

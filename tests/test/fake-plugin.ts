@@ -1,3 +1,4 @@
+import {fromHex as pictureDigest} from "../../ui/src/plugin";
 // The client plugin, mocked at its API (../plugin.ts; ../../../DESIGN.md,
 // "The client plugin's API"): conversations in memory that answer as the
 // plugin does and every call written down, so that a test can say what the
@@ -23,17 +24,17 @@ type Conv = {
     left: boolean;
     draft: string;
     /** A group's picture: what was set, by its (played) hash. */
-    picture: { hash: string; mime: string; bytes: Hex } | null;
+    picture: { hash: string; mime: string; bytes: Uint8Array } | null;
     read_to: number;
-    messages: (MessageLine & { bytes?: Hex[] })[];
+    messages: (MessageLine & { bytes?: Uint8Array[] })[];
 };
 
 export const hex16 = (n: number): Hex => n.toString(16).padStart(32, "0");
 
 /** What stands for the SHA-256 of a picture's bytes here: 64 hex digits that differ where the bytes do. */
-export const pictureHash = (bytes: Hex): string => {
+export const pictureHash = (bytes: Uint8Array): string => {
     let h = 2166136261;
-    for (const c of bytes) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+    for (const c of bytes) h = Math.imul(h ^ c, 16777619);
     return (h >>> 0).toString(16).padStart(8, "0").repeat(8);
 };
 
@@ -57,12 +58,12 @@ export class FakePlugin implements ChatPlugin {
     /** What the person answers when Contacts asks (`people_in_contacts`): "put-off" is the dock's own Not now, "hop" a page of its own. */
     contactsAnswer: "allow" | "declined" | "put-off" | "hop" = "allow";
     // ---- identity ----
-    seed: Hex | null = null;
+    seed: Uint8Array | null = null;
     /** The seed whose keys the chain has for the account; null: it has no key row. */
-    chainSeed: Hex | null = null;
+    chainSeed: Uint8Array | null = null;
     keyVersion = 0;
-    /** The account's file `apps/chat/identity` (sealed bytes, hex). */
-    file: Hex | null = null;
+    /** The account's file `apps/chat/identity` (sealed bytes). */
+    file: Uint8Array | null = null;
     /** Work that waits for a transaction (`Status.pending`). */
     pending = 0;
     /** The typing and call methods answer as the plugin of today does: "not built yet". */
@@ -82,7 +83,7 @@ export class FakePlugin implements ChatPlugin {
     // ---- what a test puts there ----
 
     /** The account has its keys and they are the chain's: what most tests start from. */
-    ready(seed: Hex = "11".repeat(32)) {
+    ready(seed: Uint8Array = new Uint8Array(32).fill(17)) {
         this.seed = this.chainSeed = seed;
         this.keyVersion = 1;
         return this;
@@ -120,7 +121,7 @@ export class FakePlugin implements ChatPlugin {
         return this;
     }
     /** A line of conversation `n`. `at`: ms; a text of somebody else's counts as unread until `mark_read`. */
-    say(n: number, from: string, text: string, at: number, more: Partial<MessageLine & { bytes: Hex[] }> = {}) {
+    say(n: number, from: string, text: string, at: number, more: Partial<MessageLine & { bytes: Uint8Array[] }> = {}) {
         const conv = this.conv(hex16(n));
         const line = { id: hex16(this.nextId++), from, mine: from === this.user, sent_ms: at, kind: "text" as const, text, reply_to: null, reply_preview: null, reactions: [], attachments: [], state: "sent" as const, note: "", ...more };
         conv.messages.push(line);
@@ -203,8 +204,8 @@ export class FakePlugin implements ChatPlugin {
         return {
             user: this.user,
             unlocked: this.seed !== null,
-            published: this.seed !== null && this.seed === this.chainSeed,
-            mismatch: this.seed !== null && this.chainSeed !== null && this.seed !== this.chainSeed,
+            published: this.seed !== null && this.seed.every((b,i) => b === this.chainSeed?.[i]),
+            mismatch: this.seed !== null && this.chainSeed !== null && !this.seed.every((b,i) => b === this.chainSeed?.[i]),
             key_version: this.keyVersion,
             device: this.seed === null ? "" : "d1".repeat(16),
             introducer: "none",
@@ -222,7 +223,7 @@ export class FakePlugin implements ChatPlugin {
                 case "make_seed_needed":
                     return this.chainSeed === null;
                 case "unlock":
-                    if (!/^[0-9a-f]{64}$/.test(a.seed)) throw new Error("a chat seed is 32 bytes");
+                    if (!((args as { seed?: unknown }).seed instanceof Uint8Array) || (args as { seed: Uint8Array }).seed.length !== 32) throw new Error("a chat seed is 32 bytes");
                     this.seed = a.seed;
                     this.emit("status", {});
                     this.emit("changed", { conv: "" });
@@ -289,7 +290,7 @@ export class FakePlugin implements ChatPlugin {
                         note: unopened.length ? `${unopened.join(", ")} has not opened Chat yet. This waits on this device and is sent the first time they open Chat.` : "",
                         reply_to: s.reply_to,
                         reply_preview: answered?.text ?? null,
-                        attachments: s.attachments.map((at, index) => ({ index, name: at.name, mime: at.mime, size: at.bytes.length / 2 })),
+                        attachments: s.attachments.map((at, index) => ({ index, name: at.name, mime: at.mime, size: at.bytes.length })),
                         bytes: s.attachments.map((at) => at.bytes),
                     });
                     this.emit("changed", { conv: c.conv });
@@ -356,9 +357,9 @@ export class FakePlugin implements ChatPlugin {
                     this.group(n, g.name, [this.user, ...g.members]);
                     this.say(n, this.user, g.name, (this.now += 1000), { kind: "group", note: "created" });
                     if (g.picture) {
-                        if (g.picture.bytes.length / 2 > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
+                        if (g.picture.bytes.length > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
                         this.conv(hex16(n)).picture = { hash: pictureHash(g.picture.bytes), ...g.picture };
-                        this.say(n, this.user, pictureHash(g.picture.bytes), (this.now += 1000), { kind: "group", note: "picture" });
+                        this.say(n, this.user, "", (this.now += 1000), { kind: "group", note: "picture", picture_hash: pictureDigest(pictureHash(g.picture.bytes)) });
                     }
                     this.emit("changed", { conv: hex16(n) });
                     return hex16(n);
@@ -392,9 +393,9 @@ export class FakePlugin implements ChatPlugin {
                     const g = args as Methods["set_group_picture"]["args"];
                     const c = this.conv(g.conv);
                     if (!c.members.includes(this.user)) throw new Error("you are not a member of this group any more");
-                    if (g.bytes.length / 2 > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
+                    if (g.bytes.length > 8192) throw new Error("a group's picture is 1 to 8192 bytes: the view makes it small before it is set");
                     c.picture = { hash: pictureHash(g.bytes), mime: g.mime, bytes: g.bytes };
-                    this.say(Number.parseInt(g.conv, 16), this.user, c.picture.hash, (this.now += 1000), { kind: "group", note: "picture" });
+                    this.say(Number.parseInt(g.conv, 16), this.user, "", (this.now += 1000), { kind: "group", note: "picture", picture_hash: pictureDigest(c.picture.hash) });
                     this.emit("changed", { conv: c.conv });
                     return null;
                 }

@@ -1,6 +1,7 @@
 // The test doubles here exercise races that are hard to reproduce with real peers.
 // tests/peer.users.json uses real WebRTC and separate plugin instances.
 import { suite } from "../spec";
+import { transport } from "../transport";
 import { fromHex, type ChatPlugin } from "../../ui/src/plugin";
 import type { LivePeer, PeerEvent } from "../../ui/src/supervisor-peer";
 import { supervisedRtc } from "../../ui/src/rtc/supervised";
@@ -9,7 +10,7 @@ const tick = async () => {
     for (let i = 0; i < 30; i++) await Promise.resolve();
 };
 const instance = "12".repeat(8),
-    cid = "cd".repeat(8),
+    cid = new Uint8Array(8).fill(0xcd),
     conv = "ab".repeat(16),
     id = "ef".repeat(16);
 const local = fromHex("01".repeat(32)),
@@ -17,6 +18,7 @@ const local = fromHex("01".repeat(32)),
 const sdp = (octet = "02") => "a=fingerprint:sha-256 " + Array(32).fill(octet).join(":") + "\r\n";
 const offer = { cid, account: "bob", device: "de".repeat(16) };
 function setup() {
+    const payloads: Uint8Array[] = [];
     const called: { name: string; args: unknown }[] = [];
     const sent: { account: string; instance?: string; kind?: string }[] = [];
     const events = new Map<string, (args: unknown) => void>();
@@ -53,7 +55,8 @@ function setup() {
         async connect() {
             return { local, remote, instance };
         },
-        async send(account, _data, instance, kind) {
+        async send(account, data, instance, kind) {
+            payloads.push(data);
             sent.push({ account, instance, kind });
         },
         onMessage(f) {
@@ -82,7 +85,7 @@ function setup() {
     const stop = rtc.start(plugin, "alice");
     const emit = (event: string, args: unknown) => events.get(event)?.(args);
     const receive = (args: Partial<PeerEvent> = {}) =>
-        incoming?.({ from: "bob", instance, kind: "data", call: "", data: fromHex(cid + "beef"), ...args });
+        incoming?.({ from: "bob", instance, kind: "data", call: "", data: Uint8Array.of(...cid, 0xbe, 0xef), ...args });
     const get = (name: string) => called.filter((c) => c.name === name).map((c) => c.args);
     const offerChannel = async () => {
         emit("rtc_offer", offer);
@@ -100,6 +103,7 @@ function setup() {
         receive,
         get,
         sent,
+        payloads,
         offerChannel,
         connect,
         unverified: () => {
@@ -118,8 +122,8 @@ it("passes the Supervisor fingerprints to the plugin and preserves an early hell
     expect(x.get("rtc_frame")).toEqual([]);
     x.emit("rtc_accept", { cid, sdp: sdp() });
     await tick();
-    expect(x.get("rtc_open")).toEqual([{ cid, fp_local: "01".repeat(32), fp_remote: "02".repeat(32) }]);
-    expect(x.get("rtc_frame")).toEqual([{ cid, bytes: "beef" }]);
+    expect(x.get("rtc_open")).toEqual([{ cid, fp_local: new Uint8Array([1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]), fp_remote: new Uint8Array([2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2]) }]);
+    expect(x.get("rtc_frame")).toEqual([{ cid, bytes: new Uint8Array([190,239]) }]);
     x.stop();
 });
 it("drops a wrong fingerprint even when the named sender is authentic", async () => {
@@ -154,26 +158,28 @@ it("enforces receipt access separately from delivery and skips closed channels",
     x.close();
     expect(await x.rtc.seen!("bob", conv, id)).toBe(false);
     expect(x.sent).toEqual([{ instance, account: "bob", kind: "receipt" }]);
+    expect(x.payloads).toEqual([transport.receipt]);
     x.stop();
 });
 it("binds a receipt to the authenticated account and device", async () => {
     const x = setup();
     await x.connect();
-    const data = fromHex(cid + conv + id);
+    const data = transport.receipt;
     x.receive({ kind: "receipt", data, from: "carol" });
     x.receive({ kind: "receipt", data, instance: "ff".repeat(8) });
     x.receive({ kind: "receipt", data: data.subarray(1) });
     x.receive({ kind: "receipt", data });
-    expect(x.get("rtc_read")).toEqual([{ cid, conv, id }]);
+    expect(x.get("rtc_read")).toEqual([{ cid, conv: fromHex(conv), id: fromHex(id) }]);
     x.stop();
 });
 it("keeps message notifications distinct from handshake and delivery frames", async () => {
     const x = setup();
     await x.connect();
-    x.emit("rtc_send", { cid, bytes: "beef" });
-    x.emit("rtc_message", { cid, bytes: "cafe" });
+    x.emit("rtc_send", { cid, bytes: Uint8Array.of(1, 2) });
+    x.emit("rtc_message", { cid, bytes: new Uint8Array([202,254]) });
     await tick();
     expect(x.sent.map((s) => s.kind)).toEqual(["data", "message"]);
+    expect(x.payloads[0]).toEqual(transport.channel);
     x.stop();
 });
 it("does not infer online status from a verified connection", async () => {
@@ -188,7 +194,7 @@ it("removes every live listener when the account signs out", async () => {
     await x.connect();
     x.stop();
     x.receive();
-    x.emit("rtc_send", { cid, bytes: "beef" });
+    x.emit("rtc_send", { cid, bytes: Uint8Array.of(1, 2) });
     await tick();
     expect(x.get("rtc_frame")).toEqual([]);
     expect(x.sent).toEqual([]);

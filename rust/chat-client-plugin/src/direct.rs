@@ -41,7 +41,7 @@
 //!   - `typing`.
 //! Supervisor independently handles same-account replication of sealed rows.
 
-use crate::engine::{self, changed, emit, hex, identity, lock, name, with, Placed, Source};
+use crate::engine::{self, changed, emit, identity, lock, name, with, Placed, Source};
 use crate::rand;
 use crate::store::{code, OutRow};
 use chat_client_api as api;
@@ -132,12 +132,6 @@ fn d<R>(f: impl FnOnce(&mut Direct) -> R) -> R {
     DIRECT.with(|direct| f(&mut direct.borrow_mut()))
 }
 
-fn cid_of(text: &str) -> Result<Cid> {
-    psio::hex::from_hex(text)
-        .ok()
-        .and_then(|bytes| Cid::try_from(bytes).ok())
-        .ok_or_else(|| Error::new("a connection's id is 16 hex digits"))
-}
 
 /// Everything is forgotten (another seed was opened). Nothing is said.
 pub fn forget() {
@@ -198,8 +192,8 @@ pub fn online(account: Account) -> bool {
     })
 }
 
-pub fn remote(cid: &str, verified: bool) -> Result<(Account, String)> {
-    let cid = cid_of(cid)?;
+pub fn remote(cid: &Cid, verified: bool) -> Result<(Account, String)> {
+    let cid = *cid;
     d(|direct| {
         direct
             .sessions
@@ -216,9 +210,9 @@ pub fn channels() -> Vec<api::Channel> {
             .sessions
             .iter()
             .map(|(cid, session)| api::Channel {
-                cid: hex(cid),
+                cid: *cid,
                 account: name(session.account),
-                device: hex(&session.device),
+                device: session.device,
                 verified: session.stage == Stage::Verified,
                 via: if session.chain { "chain" } else { "provider" }.to_string(),
                 intro_out: session.intro_out,
@@ -233,7 +227,7 @@ pub fn channels() -> Vec<api::Channel> {
 
 fn frame(cid: &Cid, message: &ChatWire) {
     match schema::pack(message) {
-        Ok(bytes) => emit().rtc_send(hex(cid), bytes),
+        Ok(bytes) => emit().rtc_send(*cid, bytes),
         Err(_) => pcp::log("chat: a frame was not packed"),
     }
 }
@@ -244,9 +238,9 @@ fn send_mail(cid: &Cid, bytes: &[u8], shown: bool) {
     // for delivery, reactions, typing, or every part of a large envelope.
     let send = |bytes: Vec<u8>, first: bool| {
         if shown && first {
-            emit().rtc_message(hex(cid), bytes);
+            emit().rtc_message(*cid, bytes);
         } else {
-            emit().rtc_send(hex(cid), bytes);
+            emit().rtc_send(*cid, bytes);
         }
     };
     if wire::fits_frame(bytes.len()) {
@@ -407,7 +401,7 @@ fn sweep(now: u64) {
     });
     for cid in stale {
         d(|direct| direct.sessions.remove(&cid));
-        emit().rtc_close(hex(&cid));
+        emit().rtc_close(cid);
     }
 }
 
@@ -422,7 +416,7 @@ pub async fn intro_state(up: bool) -> Result<()> {
         std::mem::take(&mut direct.sessions).into_keys().collect()
     });
     for cid in &old {
-        emit().rtc_close(hex(cid));
+        emit().rtc_close(*cid);
     }
     if let Ok(identity) = identity() {
         let _guard = lock().await;
@@ -711,7 +705,7 @@ pub async fn intro_in(
                 // THE LOWER DEVICE ID OFFERS.
                 let cid = rand::bytes::<8>()?;
                 open_session(cid, from, theirs, instance, chain, Stage::Offering, now);
-                emit().rtc_offer(hex(&cid), name(from), hex(&theirs));
+                emit().rtc_offer(cid, name(from), theirs);
             } else if intro.to_device.is_none() {
                 // It offers: it is told that this device is here, and which it is.
                 match send_intro(
@@ -752,7 +746,7 @@ pub async fn intro_in(
                 Stage::Answering,
                 now,
             );
-            emit().rtc_answer(hex(&intro.cid), name(from), hex(&theirs), sdp);
+            emit().rtc_answer(intro.cid, name(from), theirs, sdp);
         }
         IntroWhat::Answer(Sdp { sdp }) => {
             let ours = d(|direct| {
@@ -765,7 +759,7 @@ pub async fn intro_in(
                 Some(())
             });
             if ours.is_some() {
-                emit().rtc_accept(hex(&intro.cid), sdp);
+                emit().rtc_accept(intro.cid, sdp);
             }
         }
         IntroWhat::Bye => {
@@ -814,7 +808,7 @@ async fn drop_session(identity: &Identity, cid: &Cid) -> Result<()> {
     let Some(session) = d(|direct| direct.sessions.remove(cid)) else {
         return Ok(());
     };
-    emit().rtc_close(hex(cid));
+    emit().rtc_close(*cid);
     gone(identity, session.account, session.stage == Stage::Verified).await
 }
 
@@ -833,8 +827,8 @@ async fn gone(identity: &Identity, account: Account, was_verified: bool) -> Resu
 // ------------------------------------------------- what the page reports
 
 /// The offer or the answer the page made for `cid`, with its candidates.
-pub async fn rtc_local(cid: &str, sdp: String) -> Result<()> {
-    let cid = cid_of(cid)?;
+pub async fn rtc_local(cid: &Cid, sdp: String) -> Result<()> {
+    let cid = *cid;
     let Ok(identity) = identity() else {
         return Ok(());
     };
@@ -890,8 +884,8 @@ pub async fn rtc_local(cid: &str, sdp: String) -> Result<()> {
 
 /// The data channel of `cid` is open: this side's `hello`, which names the
 /// two DTLS fingerprints the page read from the descriptions it applied.
-pub async fn rtc_open(cid: &str, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
-    let cid = cid_of(cid)?;
+pub async fn rtc_open(cid: &Cid, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
+    let cid = *cid;
     let Ok(identity) = identity() else {
         return Ok(());
     };
@@ -929,8 +923,8 @@ pub async fn rtc_open(cid: &str, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Resul
     Ok(())
 }
 
-pub async fn rtc_closed(cid: &str) -> Result<()> {
-    let cid = cid_of(cid)?;
+pub async fn rtc_closed(cid: &Cid) -> Result<()> {
+    let cid = *cid;
     let Some(session) = d(|direct| direct.sessions.remove(&cid)) else {
         return Ok(());
     };
@@ -942,8 +936,8 @@ pub async fn rtc_closed(cid: &str) -> Result<()> {
 }
 
 /// One frame of the channel `cid`.
-pub async fn rtc_frame(cid: &str, bytes: Vec<u8>) -> Result<()> {
-    let cid = cid_of(cid)?;
+pub async fn rtc_frame(cid: &Cid, bytes: Vec<u8>) -> Result<()> {
+    let cid = *cid;
     let Ok(identity) = identity() else {
         return Ok(());
     };
@@ -1089,7 +1083,7 @@ async fn channel(identity: &Identity, cid: &Cid, bytes: &[u8]) -> Result<()> {
                 }
             });
             if member {
-                emit().typing(hex(&typing.conv), name(account), typing.on);
+                emit().typing(typing.conv, name(account), typing.on);
             }
             Ok(())
         }

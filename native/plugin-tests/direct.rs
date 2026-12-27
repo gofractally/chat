@@ -34,13 +34,13 @@ struct Net<'a> {
     nodes: Vec<Node<'a>>,
     // Source commits consumed by each simulated Supervisor connection.
     cursors: BTreeMap<(usize, usize), usize>,
-    links: BTreeMap<String, Link>,
+    links: BTreeMap<[u8; 8], Link>,
     /// Somebody is in the middle of every channel that opens now: each side sees another certificate.
     mitm: bool,
     /// Frames of these types are lost on the way.
     lose: Vec<&'static str>,
     /// Every frame that travelled: (from node, cid, type).
-    frames: Vec<(usize, String, String)>,
+    frames: Vec<(usize, [u8; 8], String)>,
     /// Bytes each node handed to the introducer for another account, and how many blobs.
     intro_bytes: Vec<usize>,
     intro_blobs: Vec<usize>,
@@ -51,8 +51,8 @@ struct Net<'a> {
 }
 
 /// A page's description: `what` ("offer", "answer") of a connection, and the candidates that make it long.
-fn description(what: &str, cid: &str, pad: usize) -> String {
-    let mut sdp = format!("{what} of {cid}");
+fn description(what: &str, cid: &[u8; 8], pad: usize) -> String {
+    let mut sdp = format!("{what} of {cid:?}");
     let mut n = 0u32;
     while sdp.len() < pad {
         // (Nothing that repeats: sealing does not make it smaller, and neither would anything on the way.)
@@ -74,8 +74,8 @@ fn description(what: &str, cid: &str, pad: usize) -> String {
     sdp
 }
 
-fn fingerprint(cid: &str, node: usize) -> Vec<u8> {
-    chat_core::keys::digest(cid.as_bytes(), &[node as u8]).to_vec()
+fn fingerprint(cid: &[u8; 8], node: usize) -> Vec<u8> {
+    chat_core::keys::digest(cid, &[node as u8]).to_vec()
 }
 
 impl<'a> Net<'a> {
@@ -96,7 +96,7 @@ impl<'a> Net<'a> {
     /// The page of a node is closed, cleanly: the other ends of its channels hear it.
     fn close(&mut self, at: usize) {
         self.nodes[at].open = false;
-        let cids: Vec<String> = self
+        let cids: Vec<[u8; 8]> = self
             .links
             .iter()
             .filter(|(_, link)| link.offerer == at || link.answerer == Some(at))
@@ -133,7 +133,7 @@ impl<'a> Net<'a> {
         self.nodes[at].peer.done("intro_state", (true,));
     }
 
-    fn other(&self, cid: &str, at: usize) -> Option<usize> {
+    fn other(&self, cid: &[u8; 8], at: usize) -> Option<usize> {
         let link = self.links.get(cid)?;
         let other = if link.offerer == at {
             link.answerer?
@@ -221,7 +221,7 @@ impl<'a> Net<'a> {
                         any = true;
                     }
                     "rtc_offer" => {
-                        let (cid, _account, _device): (String, String, String) =
+                        let (cid, _account, _device): ([u8; 8], String, [u8; 16]) =
                             psio::from_pssz(&body).unwrap();
                         self.links.insert(
                             cid.clone(),
@@ -238,7 +238,7 @@ impl<'a> Net<'a> {
                         any = true;
                     }
                     "rtc_answer" => {
-                        let (cid, _account, _device, sdp): (String, String, String, String) =
+                        let (cid, _account, _device, sdp): ([u8; 8], String, [u8; 16], String) =
                             psio::from_pssz(&body).unwrap();
                         assert_eq!(
                             sdp,
@@ -257,7 +257,7 @@ impl<'a> Net<'a> {
                         any = true;
                     }
                     "rtc_accept" => {
-                        let (cid, sdp): (String, String) = psio::from_pssz(&body).unwrap();
+                        let (cid, sdp): ([u8; 8], String) = psio::from_pssz(&body).unwrap();
                         assert_eq!(
                             sdp,
                             description("answer", &cid, self.pad),
@@ -284,7 +284,7 @@ impl<'a> Net<'a> {
                         any = true;
                     }
                     "rtc_send" | "rtc_message" => {
-                        let (cid, bytes): (String, Vec<u8>) = psio::from_pssz(&body).unwrap();
+                        let (cid, bytes): ([u8; 8], Vec<u8>) = psio::from_pssz(&body).unwrap();
                         assert!(bytes.len() <= wire::MAX_FRAME, "a frame is at most 16 KiB");
                         let kind = open_envelope(&bytes).unwrap().r#type;
                         self.frames.push((at, cid.clone(), kind.clone()));
@@ -297,7 +297,7 @@ impl<'a> Net<'a> {
                         }
                     }
                     "rtc_close" => {
-                        let (cid,): (String,) = psio::from_pssz(&body).unwrap();
+                        let (cid,): ([u8; 8],) = psio::from_pssz(&body).unwrap();
                         if let Some(link) = self.links.remove(&cid) {
                             let other = if link.offerer == at {
                                 link.answerer
@@ -361,12 +361,12 @@ fn verified(peer: &Peer, with: &str) -> usize {
 fn transactions(world: &World) -> usize {
     world.chain(|chain| chain.applied.len())
 }
-fn typings(peer: &Peer) -> Vec<(String, String, bool)> {
+fn typings(peer: &Peer) -> Vec<([u8; 16], String, bool)> {
     peer.on(|host| {
         host.events
             .iter()
             .filter(|(name, _)| name == "typing")
-            .map(|(_, body)| psio::from_pssz::<(String, String, bool)>(body).unwrap())
+            .map(|(_, body)| psio::from_pssz::<([u8; 16], String, bool)>(body).unwrap())
             .collect()
     })
 }
@@ -407,7 +407,7 @@ fn mail_at(from: &str, to: &str, text: &str, id: u8, sent_ms: u64) -> Vec<u8> {
 }
 
 /// alice and bob, who know each other, each with a page open in the dock, and a verified channel between them.
-fn connected<'a>(world: &World, net: &mut Net<'a>, alice: &'a Peer, bob: &'a Peer) -> String {
+fn connected<'a>(world: &World, net: &mut Net<'a>, alice: &'a Peer, bob: &'a Peer) -> [u8; 16] {
     let conv = alice.open_dm("bob");
     assert_eq!(bob.open_dm("alice"), conv);
     world.settle(&[alice, bob]);
@@ -452,7 +452,10 @@ fn two_accounts_that_know_each_other_get_a_verified_channel_with_no_transaction(
     // Each names the OTHER's device: the one its hello proved.
     assert_eq!(
         (hers[0].device.clone(), his[0].device.clone()),
-        (bob.status().device, alice.status().device)
+        (
+            common::fixed(&bob.status().device),
+            common::fixed(&alice.status().device)
+        )
     );
     assert!(alice.info(&conv).direct && bob.info(&conv).direct);
     // A working connection does not grant access to presence.
@@ -534,8 +537,7 @@ fn a_hello_signed_with_another_key_is_refused_and_nothing_is_taken_before_the_pr
         <[u8; 32]>::try_from(fingerprint(&cid, a)).unwrap(),
         <[u8; 32]>::try_from(fingerprint(&cid, b)).unwrap(),
     );
-    let bob_device =
-        <[u8; 16]>::try_from(psio::hex::from_hex(&bob.status().device).unwrap()).unwrap();
+    let bob_device = <[u8; 16]>::try_from(bob.status().device).unwrap();
 
     // BEFORE THE PROOF NOTHING BUT THE HANDSHAKE IS TAKEN: real mail of bob's, typing, an ack.
     let mail = mail_of("bob", "alice", "too early", 7);
@@ -586,21 +588,21 @@ fn home_decline_is_bound_to_the_call_and_peer() {
     let (alice, bob) = (world.member("alice"), world.member("bob"));
     let mut net = Net::default();
     let conv = connected(&world, &mut net, &alice, &bob);
-    let call: String = alice.call("call_start", (conv, false));
-    let decline = |from: &str, token: String| {
+    let call: [u8; 16] = alice.call("call_start", (conv, false));
+    let decline = |from: &str, token: [u8; 16]| {
         alice.try_done(
             "call_in",
             (
                 from.to_owned(),
                 "0000000000000012".to_owned(),
                 "decline".to_owned(),
-                token,
+                Some(token),
                 Vec::<u8>::new(),
             ),
         )
     };
     assert!(decline("carol", call.clone()).is_err());
-    assert!(decline("bob", "01".repeat(16)).is_err());
+    assert!(decline("bob", [1; 16]).is_err());
     decline("bob", call.clone()).unwrap();
     assert!(decline("bob", call).is_err());
 }
@@ -783,7 +785,7 @@ fn a_message_too_large_for_the_mailbox_waits_and_goes_in_parts_when_a_channel_is
         (got.text.as_str(), got.attachments[0].size),
         ("a picture", 100_000)
     );
-    let bytes: Vec<u8> = bob.call("attachment", (conv.clone(), got.id.clone(), 0u32));
+    let bytes: Vec<u8> = bob.call("attachment", (conv.clone(), common::fixed(&got.id), 0u32));
     assert_eq!(bytes, picture);
     assert_eq!(transactions(&world), before, "not one transaction");
 
@@ -993,15 +995,15 @@ fn where_there_is_no_introducer_the_chains_signal_introduces_and_each_step_is_a_
 
 // ------------------------------------------------ two devices of one account
 
-fn sorted(mut texts: Vec<String>) -> Vec<String> {
+fn sorted<T: Ord>(mut texts: Vec<T>) -> Vec<T> {
     texts.sort();
     texts
 }
-fn seen_at(peer: &Peer, conv: &str, id: &str) -> u64 {
-    peer.call("seen_at", (conv.to_string(), id.to_string()))
+fn seen_at(peer: &Peer, conv: &[u8], id: &[u8]) -> u64 {
+    peer.call("seen_at", (common::fixed(conv), common::fixed(id)))
 }
-fn draft(peer: &Peer, conv: &str, text: &str) {
-    peer.done("set_draft", (conv.to_string(), text.to_string()))
+fn draft(peer: &Peer, conv: &[u8], text: &str) {
+    peer.done("set_draft", (common::fixed(conv), text.to_string()))
 }
 /// A second device of `user`: the same seed, nothing kept.
 fn second_device(world: &World, user: &str) -> Peer {
@@ -1039,7 +1041,7 @@ fn two_devices_of_one_account_converge_both_ways_and_stay_equal_with_no_transact
     alice.done("delete_for_me", (conv.clone(), deleted.clone()));
     draft(&alice, &conv, "half a thought");
     // ... a group and its log (made, renamed), with a message of hers and one of bob's ...
-    let group: String = alice.call(
+    let group: [u8; 16] = alice.call(
         "create_group",
         (
             "trio".to_string(),
@@ -1371,7 +1373,7 @@ fn the_earliest_time_a_message_was_read_holds_on_every_device() {
 // ------------------------------------------------ what the fixes of stage C are
 
 /// Everything a thread shows, line by line: who, what, its ticks, its reactions.
-fn shown(peer: &Peer, conv: &str) -> Vec<(String, String, String, Vec<(String, Vec<String>)>)> {
+fn shown(peer: &Peer, conv: &[u8]) -> Vec<(String, String, String, Vec<(String, Vec<String>)>)> {
     peer.lines(conv)
         .into_iter()
         .map(|line| {

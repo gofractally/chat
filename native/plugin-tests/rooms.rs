@@ -105,7 +105,7 @@ fn text(peer: &Peer, text: &str) -> Result<RoomPost, String> {
         (
             room(),
             text.as_bytes().to_vec(),
-            None::<String>,
+            None::<[u8; 16]>,
             None::<RoomImage>,
         ),
     )
@@ -114,7 +114,7 @@ fn receive(peer: &Peer, from: &str, bytes: &[u8]) -> Result<RoomPost, String> {
     peer.try_call("room_remember", (room(), from.to_owned(), bytes.to_vec()))
 }
 fn id(post: &RoomPost) -> Vec<u8> {
-    psio::hex::from_hex(&post.id).unwrap()
+    post.id.to_vec()
 }
 fn get(peer: &Peer, post: &RoomPost) -> Option<RoomPost> {
     peer.call("room_get", (room(), id(post)))
@@ -135,7 +135,12 @@ fn photo(bytes: &[u8]) -> RoomImage {
 fn image(peer: &Peer, bytes: &[u8]) -> Result<RoomPost, String> {
     peer.try_call(
         "room_post",
-        (room(), Vec::<u8>::new(), None::<String>, Some(photo(bytes))),
+        (
+            room(),
+            Vec::<u8>::new(),
+            None::<[u8; 16]>,
+            Some(photo(bytes)),
+        ),
     )
 }
 
@@ -370,7 +375,7 @@ fn a_local_reply_requires_a_retained_visible_parent_in_the_room_but_history_can_
     let bob = world.member("bob");
     let carol = world.member("carol");
     let parent = text(&alice, "first").unwrap();
-    let reply = |room: String, id: String| {
+    let reply = |room: String, id: [u8; 16]| {
         bob.try_call::<_, RoomPost>(
             "room_post",
             (room, b"second".to_vec(), Some(id), None::<RoomImage>),
@@ -380,7 +385,18 @@ fn a_local_reply_requires_a_retained_visible_parent_in_the_room_but_history_can_
     receive(&bob, "alice", &parent.bytes).unwrap();
     let initial = usage(&bob);
     assert!(reply("different".into(), parent.id.clone()).is_err());
-    assert!(reply(room(), "x".into()).is_err());
+    // A one-byte reply id cannot pass the plugin's fixed-width argument decoder.
+    assert!(bob
+        .try_call::<_, RoomPost>(
+            "room_post",
+            (
+                room(),
+                b"second".to_vec(),
+                Some([1u8; 1]),
+                None::<RoomImage>
+            ),
+        )
+        .is_err());
     bob.done("room_mute", ("alice".to_owned(), true));
     assert!(reply(room(), parent.id.clone()).is_err());
     bob.done("room_mute", ("alice".to_owned(), false));
@@ -400,10 +416,10 @@ fn a_local_reply_requires_a_retained_visible_parent_in_the_room_but_history_can_
     assert_eq!(get(&carol, &second), Some(second));
 }
 
-fn tips(peer: &Peer) -> Vec<String> {
+fn tips(peer: &Peer) -> Vec<[u8; 16]> {
     peer.call("room_tips", (room(),))
 }
-fn missing(peer: &Peer) -> Vec<String> {
+fn missing(peer: &Peer) -> Vec<[u8; 16]> {
     peer.call("room_missing", (room(), 32u32))
 }
 
@@ -521,7 +537,7 @@ fn reserve(a: &Peer, receipt: Vec<u8>) -> Result<RoomPost, String> {
         (
             room(),
             b"work".to_vec(),
-            None::<String>,
+            None::<[u8; 16]>,
             None::<RoomImage>,
             receipt,
         ),
@@ -774,7 +790,7 @@ fn signed_live_mentions_notify_once_skip_backfill_and_survive_restart() {
         .filter(|(n, _)| n == "room_mention")
         .collect::<Vec<_>>();
     assert_eq!(events.len(), 1);
-    let body: (String, String, String) = psio::from_pssz(&events[0].1).unwrap();
+    let body: (String, [u8; 16], String) = psio::from_pssz(&events[0].1).unwrap();
     assert_eq!(body, (room(), mention.id.clone(), "alice".into()));
     assert_eq!(
         badges(&b),

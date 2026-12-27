@@ -23,7 +23,7 @@ fn three() -> (World, Peer, Peer, Peer) {
     (world, alice, bob, carol)
 }
 
-fn members(peer: &Peer, conv: &str) -> Vec<String> {
+fn members(peer: &Peer, conv: &[u8]) -> Vec<String> {
     peer.info(conv)
         .members
         .into_iter()
@@ -32,7 +32,7 @@ fn members(peer: &Peer, conv: &str) -> Vec<String> {
 }
 
 /// The lines of a group that say what was done to it: (who, what, with what).
-fn notes(peer: &Peer, conv: &str) -> Vec<(String, String, String)> {
+fn notes(peer: &Peer, conv: &[u8]) -> Vec<(String, String, String)> {
     peer.lines(conv)
         .into_iter()
         .filter(|line| line.kind == "group")
@@ -40,7 +40,7 @@ fn notes(peer: &Peer, conv: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-fn group(alice: &Peer, name: &str, with: &[&str]) -> String {
+fn group(alice: &Peer, name: &str, with: &[&str]) -> [u8; 16] {
     alice.call(
         "create_group",
         (
@@ -330,7 +330,7 @@ fn a_group_made_by_a_stranger_is_a_request() {
 fn nobody_is_put_in_a_group_without_a_chat_key_and_a_group_holds_at_most_32() {
     let (_world, alice, _bob, _carol) = three();
     let refused = alice
-        .try_call::<_, String>(
+        .try_call::<_, [u8; 16]>(
             "create_group",
             (
                 "Ghosts".to_string(),
@@ -342,7 +342,7 @@ fn nobody_is_put_in_a_group_without_a_chat_key_and_a_group_holds_at_most_32() {
     assert!(refused.contains("no chat key"), "{refused}");
     assert!(alice.convs().iter().all(|line| !line.group));
     assert!(alice
-        .try_call::<_, String>(
+        .try_call::<_, [u8; 16]>(
             "create_group",
             (
                 String::new(),
@@ -353,7 +353,7 @@ fn nobody_is_put_in_a_group_without_a_chat_key_and_a_group_holds_at_most_32() {
         .is_err());
     let many: Vec<String> = (0..32).map(|at| format!("member{at}")).collect();
     assert!(alice
-        .try_call::<_, String>(
+        .try_call::<_, [u8; 16]>(
             "create_group",
             (
                 "Crowd".to_string(),

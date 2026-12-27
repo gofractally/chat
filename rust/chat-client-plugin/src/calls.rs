@@ -3,7 +3,7 @@
 //! before the UI can enable a microphone or camera.
 use crate::{
     conv_row,
-    engine::{emit, hex, id_of, identity, name, with},
+    engine::{emit, identity, name, with},
     rand,
 };
 use chat_client_api::CallPeer;
@@ -60,8 +60,8 @@ impl Session {
             with(|core| core.me)
         };
         emit().call(
-            hex(&self.call),
-            hex(&self.conv),
+            self.call,
+            self.conv,
             name(from),
             self.video,
             state.into(),
@@ -80,7 +80,7 @@ impl Session {
             name(self.peer),
             self.instance.clone(),
             kind.into(),
-            hex(&self.call),
+            self.call,
             bytes,
         );
         Ok(())
@@ -107,7 +107,7 @@ impl Session {
     }
 }
 
-fn validate(conv: &str) -> Result<(Id, Account)> {
+fn validate(conv: &Id) -> Result<(Id, Account)> {
     identity()?;
     let (id, row) = conv_row(conv)?;
     if row.request
@@ -121,7 +121,7 @@ fn validate(conv: &str) -> Result<(Id, Account)> {
     }
     Ok((id, row.peer))
 }
-pub fn start(conv: &str, video: bool) -> Result<String> {
+pub fn start(conv: &Id, video: bool) -> Result<Id> {
     let (conv, peer) = validate(conv)?;
     CURRENT.with(|cell| {
         let mut state = cell.borrow_mut();
@@ -139,15 +139,15 @@ pub fn start(conv: &str, video: bool) -> Result<String> {
             local: None,
             remote: None,
         };
-        let token = hex(&s.call);
+        let token = s.call;
         s.announce(None);
         s.control("invite", CallWhat::Ring(Ring { conv, video }))?;
         *state = Some(s);
         Ok(token)
     })
 }
-pub fn respond(token: &str, what: CallWhat) -> Result<()> {
-    let call = id_of(token)?;
+pub fn respond(token: &Id, what: CallWhat) -> Result<()> {
+    let call = *token;
     CURRENT.with(|cell| {
         let mut state = cell.borrow_mut();
         let s = state
@@ -176,13 +176,13 @@ pub fn respond(token: &str, what: CallWhat) -> Result<()> {
         }
     })
 }
-pub fn input(from: Account, instance: String, kind: &str, token: &str, data: &[u8]) -> Result<()> {
+pub fn input(from: Account, instance: String, kind: &str, token: Option<Id>, data: &[u8]) -> Result<()> {
     if instance.len() != 16 || !instance.bytes().all(|x| x.is_ascii_hexdigit()) {
         return Err(unavailable());
     }
     let packet = if data.is_empty() && matches!(kind, "decline" | "cancel") {
         ChatWire::Call(Call {
-            call: id_of(token)?,
+            call: token.ok_or_else(|| Error::new("missing call id"))?,
             what: if kind == "decline" {
                 CallWhat::Decline
             } else {
@@ -202,7 +202,7 @@ pub fn input(from: Account, instance: String, kind: &str, token: &str, data: &[u
             what: CallWhat::Ring(ring),
         }) = &packet
         {
-            if kind != "invite" || id_of(token)? != *call || validate(&hex(&ring.conv))?.1 != from {
+            if kind != "invite" || token != Some(*call) || validate(&ring.conv)?.1 != from {
                 return Err(unavailable());
             }
             let s = Session {
@@ -227,7 +227,7 @@ pub fn input(from: Account, instance: String, kind: &str, token: &str, data: &[u
             .as_mut()
             .filter(|s| s.peer == from && (s.instance.is_empty() || s.instance == instance))
             .ok_or_else(unavailable)?;
-        if kind != "signal" && id_of(token)? != s.call {
+        if kind != "signal" && token != Some(s.call) {
             return Err(unavailable());
         }
         let progress = s.phase == Phase::Connecting && kind == "signal";
@@ -238,7 +238,7 @@ pub fn input(from: Account, instance: String, kind: &str, token: &str, data: &[u
                     s.phase = Phase::Connecting;
                     s.announce(None);
                     emit().call_sdp(
-                        hex(&call),
+                        call,
                         s.instance.clone(),
                         "start".into(),
                         String::new(),
@@ -260,12 +260,12 @@ pub fn input(from: Account, instance: String, kind: &str, token: &str, data: &[u
                     && s.conv == o.conv
                     && s.video == o.offer.video =>
             {
-                emit().call_sdp(hex(&s.call), instance, "offer".into(), o.offer.sdp);
+                emit().call_sdp(s.call, instance, "offer".into(), o.offer.sdp);
             }
             ChatWire::CallAnswer(a)
                 if progress && !s.incoming && s.call == a.call && s.video == a.answer.video =>
             {
-                emit().call_sdp(hex(&s.call), instance, "answer".into(), a.answer.sdp);
+                emit().call_sdp(s.call, instance, "answer".into(), a.answer.sdp);
             }
             ChatWire::CallBind(b) if progress && b.call == s.call && s.remote.is_none() => {
                 s.remote = Some(b);
@@ -280,14 +280,14 @@ pub fn input(from: Account, instance: String, kind: &str, token: &str, data: &[u
     })
 }
 pub fn sdp(
-    token: &str,
+    token: &Id,
     instance: &str,
     kind: &str,
     sdp: String,
     fp_local: Vec<u8>,
     fp_remote: Vec<u8>,
 ) -> Result<()> {
-    let call = id_of(token)?;
+    let call = *token;
     let identity = identity()?;
     CURRENT.with(|cell| {
         let mut state = cell.borrow_mut();

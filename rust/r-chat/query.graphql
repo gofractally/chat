@@ -200,7 +200,7 @@ type Room {
   name: String!
   title: String!
   description: String!
-  picture: String!
+  picture: [Int!]!
   accent: Int!
   creator: AccountNumber!
   admins: [AccountNumber!]!

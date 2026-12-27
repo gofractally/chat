@@ -58,8 +58,9 @@ pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
 pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
 /// Bytes of an SDP.
 pub const MAX_SDP: usize = 12_000;
-pub const MAX_STATE_KEY: usize = 128;
-pub const MAX_STATE_VALUE: usize = 8192;
+/// Largest state key (reaction) and value (draft), including PSSZ framing.
+pub const MAX_STATE_KEY: usize = MAX_EMOJI + 64;
+pub const MAX_STATE_VALUE: usize = MAX_TEXT + 16;
 /// The most bytes of one part: a `Frame::Part` of this size is within `MAX_FRAME`.
 pub const MAX_PART_BYTES: usize = 16_000;
 /// The bytes of one part of an introduction sent through `chat::signal`:
@@ -228,20 +229,77 @@ pub struct Sdp {
     pub sdp: String,
 }
 
-/// One entry of the last-writer-wins state map. The stamp is
-/// `(lamport, device)`; a deleted entry has an empty value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Entry {
-    #[psio(max = 128)]
-    pub key: String,
-    #[psio(max = 8192)]
-    pub value: Vec<u8>,
-    pub lamport: u64,
-    pub device: Id,
-    pub deleted: bool,
+/// The IDs are fixed-width binary fields. Their derived order keeps all
+/// reactions to a given message together for a bounded range lookup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct MessageKey {
+    pub conv: Id,
+    pub message: Id,
 }
 
-/// THE VALUE OF A `react/` ENTRY of the state map (`crate::state`): whether
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct ReceiptKey {
+    pub target: MessageKey,
+    pub account: Account,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ReactionKey {
+    pub target: MessageKey,
+    pub by: Account,
+    #[psio(max = 32)]
+    pub emoji: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub enum StateKey {
+    Draft(Id),
+    Accept(Id),
+    Block(Id),
+    Safety(Id),
+    Delete(MessageKey),
+    Seen(MessageKey),
+    Arrived(MessageKey),
+    Got(ReceiptKey),
+    ReadBy(ReceiptKey),
+    React(ReactionKey),
+    Knock(Account),
+}
+
+impl Default for StateKey {
+    fn default() -> Self { Self::Draft(Id::default()) }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct DraftText {
+    #[psio(max = 8000)]
+    pub text: String,
+}
+
+/// A tombstone carries only its tag. The key determines which values are
+/// valid, checked before accepting a row from storage or another device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub enum StateValue {
+    #[default]
+    Deleted,
+    Flag,
+    Draft(DraftText),
+    Time(u64),
+    Reaction(Reacted),
+    Knock(KnockSigned),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Entry {
+    pub key: StateKey,
+    pub value: StateValue,
+    pub lamport: u64,
+    pub device: Id,
+}
+
+/// THE VALUE OF A `StateKey::React` ENTRY of the state map (`crate::state`): whether
 /// the reaction is put or taken back, and when its author did so (the
 /// author's clock, never later than when this account first heard of it).
 /// The latest `at_ms` holds.

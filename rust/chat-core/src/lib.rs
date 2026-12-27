@@ -24,6 +24,7 @@ pub mod schema;
 pub mod seal;
 pub mod state;
 pub mod store;
+pub mod transport;
 pub mod wire;
 
 pub use keys::{Identity, PinnedKey, PublicKeys};

@@ -30,12 +30,12 @@ fn only_sealed_rows_cross_and_a_reopen_skips_old_attachments() {
         mime: "application/octet-stream".into(),
         bytes: data.clone(),
     };
-    let id: String = mac.call(
+    let id: [u8; 16] = mac.call(
         "send_text",
         (
             notes.clone(),
             "secret note".to_string(),
-            None::<String>,
+            None::<[u8; 16]>,
             vec![attachment],
         ),
     );

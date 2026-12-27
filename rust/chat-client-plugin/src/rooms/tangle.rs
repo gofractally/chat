@@ -174,16 +174,16 @@ impl Frontier {
         Ok(invalid)
     }
 }
-pub async fn room_tips(room: String) -> Result<Vec<String>> {
+pub async fn room_tips(room: String) -> Result<Vec<[u8; 16]>> {
     Ok(frontier(&room)
         .await?
         .eligible()
         .await?
         .iter()
-        .map(|id| hex(id))
+        .copied()
         .collect())
 }
-pub async fn room_missing(room: String, limit: u32) -> Result<Vec<String>> {
+pub async fn room_missing(room: String, limit: u32) -> Result<Vec<[u8; 16]>> {
     let mut f = frontier(&room).await?;
     let muted = muted().await?;
     f.waiting
@@ -197,5 +197,5 @@ pub async fn room_missing(room: String, limit: u32) -> Result<Vec<String>> {
             break;
         }
     }
-    Ok(ids.iter().map(|id| hex(id)).collect())
+    Ok(ids.iter().copied().collect())
 }

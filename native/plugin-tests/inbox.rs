@@ -40,8 +40,8 @@ fn identity_of(user: &str) -> Identity {
 }
 
 /// The conversation of two accounts, as a view names it.
-fn dm(a: &str, b: &str) -> String {
-    psio::hex::to_hex_lower(&conv::dm(account(a), account(b)))
+fn dm(a: &str, b: &str) -> [u8; 16] {
+    conv::dm(account(a), account(b))
 }
 
 /// A text of `from` for `to`, sealed and in its envelope, made outside any device.
@@ -142,8 +142,8 @@ fn missed(peer: &Peer) {
 }
 
 /// Whether the plugin has this conversation (a request too).
-fn has(peer: &Peer, conv: &str) -> bool {
-    peer.try_done("opened", (conv.to_string(),)).is_ok()
+fn has(peer: &Peer, conv: &[u8]) -> bool {
+    peer.try_done("opened", (common::fixed(conv),)).is_ok()
 }
 
 /// The user and Bobby, both with their keys on the chain; the user's device has heard it all.

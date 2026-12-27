@@ -1,3 +1,5 @@
+import {channelKey} from "../ui/src/rtc/supervised";
+import {argumentsFor, viewResult, viewSignal, type Calls, type Signals} from "../ui/src/page";
 // PsiDE starts one copy in each user's frame. The Chat plugin signs introductions,
 // verifies both DTLS fingerprints and decides when a message has been delivered.
 // Only the page's peer and WebRTC adapters move bytes between the endpoints.
@@ -17,8 +19,8 @@ type Text = Peer & { text: string };
 
 export default async function chat({ user, dock, plugin, onEvent }: Frame) {
     const threads = new Map<string, string>();
-    const frames = new Map<string, number>();
-    const opened = new Set<string>();
+    const frames = new Map<bigint, number>();
+    const opened = new Set<bigint>();
     let introductions = 0;
     let fault = "";
     let stop: (() => void) | undefined;
@@ -27,13 +29,13 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
     const client: Pick<ChatPlugin, "call" | "on"> = {
         async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]) {
             if (method === "peer_in") introductions++;
-            if ("cid" in args && typeof args.cid === "string") {
-                if (method === "rtc_frame") frames.set(args.cid, (frames.get(args.cid) ?? 0) + 1);
-                if (method === "rtc_open") opened.add(args.cid);
+            if ("cid" in args && args.cid instanceof Uint8Array) {
+                if (method === "rtc_frame") frames.set(channelKey(args.cid), (frames.get(channelKey(args.cid)) ?? 0) + 1);
+                if (method === "rtc_open") opened.add(channelKey(args.cid));
                 if (method === "rtc_failed" || method === "rtc_closed") fault = method;
             }
             try {
-                return (await plugin(method, args)) as Methods[K]["result"];
+                return viewResult(method, await plugin(method, argumentsFor(method, args)) as Calls[K]["result"]);
             } catch (error) {
                 fault = method + " failed";
                 throw error;
@@ -41,7 +43,7 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
         },
         on<K extends keyof Events>(event: K, receive: (args: Events[K]) => void) {
             return onEvent((name, value) => {
-                if (name === event) receive(value as Events[K]);
+                if (name === event) receive(viewSignal<K>(value as Signals[K]));
             });
         },
     };
@@ -63,11 +65,11 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
     };
     const verified = async (account: string) =>
         (await client.call("channels", {})).find(
-            (c) => c.account === account && c.verified && c.account !== user && c.via === "provider" && opened.has(c.cid),
+            (c) => c.account === account && c.verified && c.account !== user && c.via === "provider" && opened.has(channelKey(c.cid)),
         );
     const messages = async (conv: string) => (await client.call("messages", { conv, page: first(10) })).edges.map(({ node }) => node);
-    const incoming = (cid: string) => frames.get(cid) ?? 0;
-    const checkpoint = new Map<string, number>();
+    const incoming = (cid: Uint8Array) => frames.get(channelKey(cid)) ?? 0;
+    const checkpoint = new Map<bigint, number>();
     const totalFrames = () => [...frames.values()].reduce((n, value) => n + value, 0);
     let baseline = 0;
 
@@ -104,7 +106,7 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
         async provision() {
             const bytes = crypto.getRandomValues(new Uint8Array(32));
             try {
-                await client.call("unlock", { seed: toHex(bytes) });
+                await client.call("unlock", { seed: bytes });
             } finally {
                 bytes.fill(0);
             }
@@ -132,7 +134,7 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
             await client.call("conversation", { conv });
             const channel = await until("a verified channel to " + account, () => verified(account));
             const { direct } = await client.call("conversation", { conv });
-            checkpoint.set(channel.cid, incoming(channel.cid));
+            checkpoint.set(channelKey(channel.cid), incoming(channel.cid));
             return { account: channel.account, verified: channel.verified, via: channel.via, direct };
         },
         async send({ account, text }: Text) {
@@ -145,7 +147,7 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
                 const sent = (await messages(conv)).find((line) => line.id === id && line.mine);
                 if (sent?.state === "delivered") {
                     const count = incoming(channel.cid);
-                    checkpoint.set(channel.cid, count);
+                    checkpoint.set(channelKey(channel.cid), count);
                     return { state: sent.state, frame: count > before };
                 }
             });
@@ -155,7 +157,7 @@ export default async function chat({ user, dock, plugin, onEvent }: Frame) {
             if (!channel) throw new Error("No verified WebRTC channel from " + account);
             const lines = await messages(thread(account));
             const matches = lines.filter((line) => !line.mine && line.kind === "text" && line.from === account && line.text === text);
-            return { matches: matches.length, frame: incoming(channel.cid) > (checkpoint.get(channel.cid) ?? Infinity), total: lines.length };
+            return { matches: matches.length, frame: incoming(channel.cid) > (checkpoint.get(channelKey(channel.cid)) ?? Infinity), total: lines.length };
         },
         async presence({ account }: Peer) {
             return { status: await rtc.status!(account) };

@@ -15,8 +15,8 @@
 //!   status: Status
 //!   conversations(first: Int, after: Place): ConvLineConnectionByPlace
 //!   requests(first: Int, after: Place): ConvLineConnectionByPlace
-//!   conversation(conv: String!): ConvInfo
-//!   messages(conv: String!, last: Int, before: Int): MessageLineConnectionByInt
+//!   conversation(conv: [Int!]!): ConvInfo
+//!   messages(conv: [Int!]!, last: Int, before: Int): MessageLineConnectionByInt
 //!   knocks: [String!]
 //! }
 //! ```

@@ -118,7 +118,7 @@ pub async fn redact(identity: &Identity, key: &[u8]) -> Result<()> {
 }
 
 fn mark_key(entry: &Entry) -> Vec<u8> {
-    [&entry.device[..], entry.key.as_bytes()].concat()
+    store::pack(&(entry.device, &entry.key))
 }
 
 /// Keep each writer's contribution separately. Supervisor's last write policy
@@ -126,7 +126,7 @@ fn mark_key(entry: &Entry) -> Vec<u8> {
 pub async fn record(identity: &Identity, row: &StateRow) -> Result<()> {
     let bytes = store::pack(row);
     let shared = store::sealed::<Marks>(identity, &mark_key(&row.entry), &bytes)?;
-    let local = store::sealed::<State>(identity, row.entry.key.as_bytes(), &bytes)?;
+    let local = store::sealed::<State>(identity, &store::pack(&row.entry.key), &bytes)?;
     Batch::new().put(&local).put(&shared).commit().await?;
     Ok(())
 }

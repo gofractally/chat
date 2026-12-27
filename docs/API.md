@@ -52,16 +52,20 @@ The [page entry](../ui/src/main.tsx) obtains the current app's plugin through th
 
 ```ts
 import { clientPlugin } from "@psibase/common-lib";
-import type { Methods, Events } from "./plugin";
+import type { Calls, Signals } from "./page";
 
-const plugin = clientPlugin<Methods, Events>();
+const plugin = clientPlugin<Calls, Signals>({transport: "pssz", bytes: "binary"});
 const state = await plugin.call("status", {});
 const stop = plugin.on("changed", ({ conv }) => {
-    // Refresh this conversation, or the whole list when conv is empty.
+    // Refresh the conversation identified by the 16 bytes in conv.
 });
 // On teardown
 stop();
 ```
+
+[The binary interface](../rust/chat-client-api/src/lib.rs) uses fixed 16-byte conversation, message, call and device identifiers. Shared GraphQL output records use byte vectors for these fields because the query codec uses lists. A device ID is empty before first unlock. Channel IDs are eight bytes. Picture digests are 32 bytes. A picture change has a separate optional `picture_hash` field. Removal leaves it absent. IDs become display keys in [the view adapter](../ui/src/page.ts). Media, sealed data and peer payloads stay binary. Text routes, opaque cursors, browser SDP and Supervisor instance labels have their own formats.
+
+Chat passes exactly 32 seed bytes to Vault under the name `identity`. The sealed PSSZ record contains the version, 12-byte nonce and authenticated ciphertext. An invalid file is unreadable and never counts as an absent file. Use a fresh development profile with this format.
 
 | Task | Calls and events |
 | --- | --- |
@@ -76,7 +80,7 @@ stop();
 | Start or end a call | `call_start` takes a direct conversation and video flag. Use the returned token for `call_accept`, `call_decline` or `call_hangup`. Handle `call` events to display progress and verification. `call_send` carries outgoing packets. `call_in` receives Supervisor-authenticated control packets. |
 | Connect media | [Direct media](../ui/src/rtc/direct-media.ts) exchanges descriptions through `call_sdp` only after acceptance. The [plugin](../rust/chat-client-plugin/src/calls.rs) signs and verifies both applied DTLS fingerprints, bound to the call ID. Only after verification may an explicit unmute or camera action start capture. |
 
-Supervisor sends binary data with an eight-byte Chat channel ID prefix. A zero ID denotes an introduction. Only visible messages use the notification-eligible message kind. A read packet contains a 16-byte conversation ID and 16-byte message ID. Its sender and instance come from Supervisor. Receiving a message or opening a connection never implies presence.
+The [peer transport schema and framing rules](Transport.md) cover direct channels, public room frames and local notification payloads. Supervisor sends binary data with an eight-byte Chat channel ID prefix. A zero ID denotes an introduction. Only visible messages use the notification-eligible message kind. A read packet contains a 16-byte conversation ID and 16-byte message ID. Its sender and instance come from Supervisor. Receiving a message or opening a connection never implies presence.
 
 
 ## Public rooms
@@ -93,7 +97,7 @@ The client plugin uses [prepared PQL](../rust/chat-client-plugin/src/room_pql.rs
 | `room_peers`, `room_eligible` | The caller must be a current member of this exact room. A fresh random cursor samples up to 50 other members from the room’s 160-bit account-name hash index, wrapping once and checking at most 200 rows. The plugin removes local mutes. Membership, signing key and ban checks come from the same registry read. |
 | `room_routes` | Pass `name` and 1–12 candidate `accounts`. One prepared `roomAccess` read checks the caller and candidates. Returns the original spelling of each eligible destination in input order, omitting the caller, duplicates, mutes, exclusions and accounts without keys. Membership is checked again for each batch. |
 | `room_mute`, `room_mutes` | Set or list up to 1,024 muted accounts on this device. The mute list is local to the signed-in account. |
-| `room_post` | Supply UTF-8 `text` bytes, an optional `reply_to` and an optional image descriptor. For a local reply the parent must have a canonical lowercase 16-byte hex ID and be retained and readable in this room before signing. A remote reply may arrive before its parent during paged history retrieval. The plugin signs and retains the post. Text is bounded to 2,000 bytes and may be empty only with an image. |
+| `room_post` | Supply UTF-8 `text` bytes, an optional `reply_to` and an optional image descriptor. For a local reply the parent must have a 16-byte ID and be retained and readable in this room before signing. A remote reply may arrive before its parent during paged history retrieval. The plugin signs and retains the post. Text is bounded to 2,000 bytes and may be empty only with an image. |
 | `room_set_work`, `room_report_work` | An admin configures `name, target` (0 disables, otherwise up to 10,000 events/second) and reports `name, bucket, posts` for the last complete UTC 30-second bucket. |
 | `room_work`, `room_work_head` | Use a UTF-8 byte array for the name (`name` and `room`, respectively) to select binary transport. Quote arguments also include `account`, `revision` and `window`. Zero selects the current values. The head returns the local author's previous spend as 16 bytes. |
 | `room_post_reserved` | Same as `room_post` with the additional 41-byte `receipt`. See [issue and spend](TANGLE.md). |
@@ -107,11 +111,13 @@ The client plugin uses [prepared PQL](../rust/chat-client-plugin/src/room_pql.rs
 | `room_image_put`, `room_image` | Address by room and retained post ID. The plugin checks the signed CIDv1 raw SHA-256 digest, length (1–262,144 bytes) and PNG, JPEG or WebP signature. It reads only the local blockstore. |
 | `room_usage` | Reserved bytes of the device's 16 MiB public history budget for this account, across rooms. Includes envelope, index allowance and signed image sizes before download. Identical blocks are stored once, with a conservative reservation per reference. Eviction drops oldest posts and deletes unreferenced blocks. |
 
-A `RoomPost` exposes lowercase hex `id`, `parents` and `reply_to` for rendering. `observed_ms` is the local observation. `at_ms, tick, id` sort the signed record. `pending` identifies missing context. `spent_at` gives chain seconds for a reservation, otherwise zero. `reaction` is zero for ordinary posts. `reactions` is a local UI projection of signed operations. The envelope, image CID, binary method arguments and image data are `Uint8Array`. Relay the original signed envelope. Recreating it from display fields loses the signature.
+A `RoomPost` carries 16-byte IDs in `id`, `parents` and optional `reply_to`. The view formats them for indexing and navigation. `observed_ms` is the local observation. `at_ms, tick, id` sort the signed record. `pending` identifies missing context. `spent_at` gives chain seconds for a reservation, otherwise zero. `reaction` is zero for ordinary posts. `reactions` is a local UI projection of signed operations. The envelope, image CID, binary method arguments and image data are `Uint8Array`. Relay the original signed envelope. Recreating it from display fields loses the signature.
 
 Slow mode compares the signed timestamp against retained posts by the same author in the room, both before and after the proposed timestamp. This applies equally to local sends, relayed posts and older pages. It is a peer-enforced spacing rule. Clocks and retained history vary between peers, and a sender can choose a historical timestamp. Receivers reject posts dated before the room was created or more than two minutes into the future. The service neither orders public posts nor proves when the author actually sent them.
 
 ## Shared history
+
+Each [state entry](../rust/chat-core/src/wire.rs) pairs a typed `StateKey` with a typed `StateValue`. The key distinguishes drafts, consent, safety, deletion, message timestamps, delivery and read receipts, reactions and knocks. Device counters, writer IDs and deletion stamps keep their earlier ordering rules.
 
 [The plugin](../rust/chat-client-plugin/src/history.rs) opts into Supervisor replication using three persistent tables. Each row uses the Chat identity's storage seal. The table name and opaque primary key are authenticated. A network node has no plaintext copy of this history. Device discovery and transport belong to Supervisor. Chat opens a peer channel only to a different account.
 

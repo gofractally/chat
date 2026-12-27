@@ -1,18 +1,22 @@
 use super::common;
 use chat_core::state::{compare, StateMap};
 use chat_core::store::{open_row, seal_row, StoreError};
-use chat_core::wire::{self, Entry, Reacted, MAX_STATE_KEY, MAX_STATE_VALUE};
+use chat_core::wire::{
+    self, Entry, DraftText, MessageKey, Reacted, ReactionKey, ReceiptKey, StateKey, StateValue,
+};
 use common::*;
 use std::cmp::Ordering;
 
-fn entry(key: &str, value: &[u8], lamport: u64, device: u8, deleted: bool) -> Entry {
-    Entry {
-        key: key.into(),
-        value: value.to_vec(),
-        lamport,
-        device: [device; 16],
-        deleted,
-    }
+fn entry(key: &StateKey, value: StateValue, lamport: u64, device: u8) -> Entry {
+    Entry { key: key.clone(), value, lamport, device: [device; 16] }
+}
+
+fn draft(value: &str) -> StateValue {
+    StateValue::Draft(DraftText { text: value.to_owned() })
+}
+
+fn key(id: u8) -> StateKey {
+    StateKey::Draft([id; 16])
 }
 
 /// Entries that conflict in every way: the same key at different stamps,
@@ -20,16 +24,16 @@ fn entry(key: &str, value: &[u8], lamport: u64, device: u8, deleted: bool) -> En
 /// value, and one stamp used twice with different content.
 fn conflicting() -> Vec<Entry> {
     vec![
-        entry("read/a", b"1", 1, 1, false),
-        entry("read/a", b"2", 2, 2, false),
-        entry("read/a", b"3", 2, 1, false),
-        entry("draft/b", b"hello", 3, 1, false),
-        entry("draft/b", b"", 4, 2, true),
-        entry("pin/c", b"", 5, 1, true),
-        entry("pin/c", b"x", 6, 3, false),
-        entry("dup/d", b"p", 7, 1, false),
-        entry("dup/d", b"q", 7, 1, false),
-        entry("dup/d", b"", 7, 1, true),
+        entry(&key(1), draft("1"), 1, 1),
+        entry(&key(1), draft("2"), 2, 2),
+        entry(&key(1), draft("3"), 2, 1),
+        entry(&key(2), draft("hello"), 3, 1),
+        entry(&key(2), StateValue::Deleted, 4, 2),
+        entry(&key(3), StateValue::Deleted, 5, 1),
+        entry(&key(3), draft("x"), 6, 3),
+        entry(&key(4), draft("p"), 7, 1),
+        entry(&key(4), draft("q"), 7, 1),
+        entry(&key(4), StateValue::Deleted, 7, 1),
     ]
 }
 
@@ -61,14 +65,14 @@ fn merge_gives_the_same_map_for_every_order_of_arrival() {
     let all = conflicting();
     let expected = merged(&[&all]);
     assert_eq!(
-        expected.get("read/a"),
-        Some(&b"2"[..]),
+        expected.get(&key(1)),
+        Some(&draft("2")),
         "lamport 2 on device 2 is the last writer"
     );
-    assert_eq!(expected.get("draft/b"), None, "the later tombstone wins");
+    assert_eq!(expected.get(&key(2)), None, "the later tombstone wins");
     assert_eq!(
-        expected.get("pin/c"),
-        Some(&b"x"[..]),
+        expected.get(&key(3)),
+        Some(&draft("x")),
         "a later value wins over a tombstone"
     );
     assert_eq!(expected.len(), 4);
@@ -138,25 +142,25 @@ fn merge_is_commutative_associative_and_idempotent_over_maps() {
 fn set_and_delete_stamp_with_a_clock_that_passes_everything_seen() {
     let mut phone = StateMap::new([1; 16]);
     let mut laptop = StateMap::new([2; 16]);
-    let e1 = phone.set("read/a", b"10").unwrap();
+    let e1 = phone.set(&key(1), draft("10")).unwrap();
     assert_eq!((e1.lamport, e1.device), (1, [1; 16]));
     assert_eq!(laptop.merge(&[e1.clone()]), vec![e1.clone()]);
     assert_eq!(laptop.clock(), 1);
     // The laptop writes after having seen it: its stamp is later, it wins everywhere.
-    let e2 = laptop.set("read/a", b"20").unwrap();
+    let e2 = laptop.set(&key(1), draft("20")).unwrap();
     assert_eq!(e2.lamport, 2);
     phone.merge(&[e2.clone()]);
-    assert_eq!(phone.get("read/a"), Some(&b"20"[..]));
+    assert_eq!(phone.get(&key(1)), Some(&draft("20")));
     // An old entry arriving again changes nothing.
     assert!(phone.merge(&[e1.clone()]).is_empty());
     // Both write without seeing each other: the same lamport, the device decides, on both.
-    let p = phone.set("draft", b"from phone").unwrap();
-    let l = laptop.set("draft", b"from laptop").unwrap();
+    let p = phone.set(&key(5), draft("from phone")).unwrap();
+    let l = laptop.set(&key(5), draft("from laptop")).unwrap();
     assert_eq!(p.lamport, l.lamport);
     assert_eq!(compare(&p, &l), Ordering::Less);
     phone.merge(&[l.clone()]);
     laptop.merge(&[p.clone()]);
-    assert_eq!(phone.get("draft"), Some(&b"from laptop"[..]));
+    assert_eq!(phone.get(&key(5)), Some(&draft("from laptop")));
     assert_eq!(phone.snapshot(), laptop.snapshot());
 }
 
@@ -164,30 +168,30 @@ fn set_and_delete_stamp_with_a_clock_that_passes_everything_seen() {
 fn a_delete_leaves_a_tombstone_that_wins_over_older_values_and_loses_to_newer() {
     let mut phone = StateMap::new([1; 16]);
     let mut laptop = StateMap::new([2; 16]);
-    let set = phone.set("pin/x", b"1").unwrap();
+    let set = phone.set(&key(6), draft("1")).unwrap();
     laptop.merge(&[set.clone()]);
-    let del = laptop.delete("pin/x").unwrap();
-    assert!(del.deleted && del.value.is_empty());
-    assert_eq!(laptop.get("pin/x"), None);
+    let del = laptop.delete(&key(6)).unwrap();
+    assert_eq!(del.value, StateValue::Deleted);
+    assert_eq!(laptop.get(&key(6)), None);
     assert_eq!(laptop.len(), 1, "the tombstone is kept");
     // The phone gets the delete, then the old value again (a third device was offline).
     phone.merge(&[del.clone()]);
-    assert_eq!(phone.get("pin/x"), None);
+    assert_eq!(phone.get(&key(6)), None);
     assert!(phone.merge(&[set.clone()]).is_empty());
-    assert_eq!(phone.get("pin/x"), None);
+    assert_eq!(phone.get(&key(6)), None);
     // A device that only ever saw the value, then the tombstone.
     let mut tablet = StateMap::new([3; 16]);
     tablet.merge(&[set]);
     tablet.merge(&[del.clone()]);
     assert_eq!(tablet.snapshot(), phone.snapshot());
     // Setting it again later brings it back.
-    let again = phone.set("pin/x", b"2").unwrap();
+    let again = phone.set(&key(6), draft("2")).unwrap();
     assert!(again.lamport > del.lamport);
     laptop.merge(&[again]);
-    assert_eq!(laptop.get("pin/x"), Some(&b"2"[..]));
-    // A tombstone that carries a value is the same tombstone.
+    assert_eq!(laptop.get(&key(6)), Some(&draft("2")));
+    // A malformed value cannot resurrect a tombstone.
     let mut odd = del.clone();
-    odd.value = b"ghost".to_vec();
+    odd.value = StateValue::Flag;
     assert!(tablet.merge(&[odd]).is_empty());
 }
 
@@ -195,27 +199,28 @@ fn a_delete_leaves_a_tombstone_that_wins_over_older_values_and_loses_to_newer() 
 fn entries_that_are_not_well_formed_are_skipped_and_digests_find_entries() {
     let mut m = StateMap::new([1; 16]);
     assert!(
-        m.merge(&[entry("k", b"v", 0, 1, false)]).is_empty(),
+        m.merge(&[entry(&key(7), draft("v"), 0, 1)]).is_empty(),
         "lamport 0"
     );
     assert!(
-        m.merge(&[entry("k", b"v", u64::MAX, 1, false)]).is_empty(),
+        m.merge(&[entry(&key(7), draft("v"), u64::MAX, 1)]).is_empty(),
         "a stamp that would stop the clock"
     );
-    assert!(m
-        .merge(&[entry(&"k".repeat(MAX_STATE_KEY + 1), b"v", 1, 1, false)])
-        .is_empty());
-    assert!(m
-        .merge(&[entry("k", &vec![0; MAX_STATE_VALUE + 1], 1, 1, false)])
-        .is_empty());
+    let oversized = StateKey::React(ReactionKey {
+        emoji: "x".repeat(wire::MAX_EMOJI + 1),
+        ..Default::default()
+    });
+    assert!(m.merge(&[entry(&oversized, StateValue::Deleted, 1, 1)]).is_empty());
+    assert!(m.merge(&[entry(&key(1), draft(&"v".repeat(wire::MAX_TEXT + 1)), 1, 1)]).is_empty());
+    assert!(m.merge(&[entry(&key(1), StateValue::Time(1), 800, 1)]).is_empty());
     assert!(m.is_empty());
-    assert_eq!(m.set(&"k".repeat(MAX_STATE_KEY + 1), b"v"), None);
+    assert_eq!(m.delete(&oversized), None);
     assert_eq!(m.clock(), 0);
 
-    let e = m.set("a", b"1").unwrap();
-    assert_eq!(m.entry_of("a"), Some(&e));
-    let e2 = m.set("a", b"2").unwrap();
-    assert_eq!(m.entry_of("a"), Some(&e2));
+    let e = m.set(&key(8), draft("1")).unwrap();
+    assert_eq!(m.entry_of(&key(8)), Some(&e));
+    let e2 = m.set(&key(8), draft("2")).unwrap();
+    assert_eq!(m.entry_of(&key(8)), Some(&e2));
     let stored = wire::pack(&e2).unwrap();
     assert_eq!(wire::unpack::<Entry>(&stored).unwrap(), e2);
 }
@@ -286,213 +291,110 @@ fn a_row_opens_only_under_its_table_its_key_and_its_store_key() {
     );
 }
 
-fn seen(key: &str, at: u64, lamport: u64, device: u8) -> Entry {
-    entry(key, &at.to_le_bytes(), lamport, device, false)
+
+const TARGET: MessageKey = MessageKey { conv: [0xab;16], message: [0xcd;16] };
+
+#[test]
+fn observations_keep_the_earliest_valid_time_in_every_arrival_order() {
+    let receipt = ReceiptKey { target: TARGET, account: 27 };
+    for key in [
+        StateKey::Seen(TARGET), StateKey::Arrived(TARGET),
+        StateKey::Got(receipt), StateKey::ReadBy(receipt)
+    ] {
+        let all = [
+            entry(&key, StateValue::Time(5000), 3, 1),
+            entry(&key, StateValue::Time(1000), 9, 2),
+            entry(&key, StateValue::Time(400), 1, 3),
+            entry(&key, StateValue::Deleted, 50, 1),
+            entry(&key, draft("malformed"), 60, 1),
+        ];
+        let mut rng = Rng(7);
+        for _ in 0..50 {
+            let mut order = all.to_vec();
+            rng.shuffle(&mut order);
+            let map = merged(&[&order]);
+            assert_eq!(map.time(&key), Some(400));
+            assert_eq!(map.clock(), 50);
+        }
+        let mut map = merged(&[&all[..2]]);
+        assert_eq!(map.set(&key, StateValue::Time(6000)).unwrap(), all[1]);
+        map.set(&key, StateValue::Time(10)).unwrap();
+        assert_eq!(map.time(&key), Some(10));
+        // Shared devices can interleave state kinds without changing merge rules.
+        let newer = entry(&StateKey::Draft(TARGET.conv), draft("two"), 2, 2);
+        let older = entry(&StateKey::Draft(TARGET.conv), draft("one"), 1, 1);
+        let left = merged(&[&all[..2], &[older.clone(),newer.clone()]]);
+        let right = merged(&[&[newer,older], &all[..2]]);
+        assert_eq!(left.snapshot(),right.snapshot());
+        assert_eq!(left.time(&key), Some(1000));
+        assert_eq!(left.get(&StateKey::Draft(TARGET.conv)), Some(&draft("two")));
+    }
+    let safety = StateKey::Safety(TARGET.conv);
+    // A safety acknowledgement is an ordinary Lamport-ordered change.
+    let map = merged(&[&[entry(&safety, StateValue::Time(1),1,1), entry(&safety, StateValue::Time(9),2,1)]]);
+    assert_eq!(map.time(&safety), Some(9));
+}
+
+fn reaction(target: MessageKey, by: u64, emoji: &str) -> StateKey {
+    StateKey::React(ReactionKey { target, by, emoji: emoji.to_string() })
+}
+
+fn said(at_ms: u64, on: bool) -> StateValue {
+    StateValue::Reaction(Reacted { at_ms, on })
 }
 
 #[test]
-fn the_earliest_read_time_of_a_message_holds_whichever_device_wrote_it_and_in_any_order() {
-    let key = "seen/00112233445566778899aabbccddeeff/ffeeddccbbaa99887766554433221100";
-    // Device 2 read it first (time 1000) but stamped it LATER than device 1's reading at 5000.
-    let late = seen(key, 5_000, 3, 1);
-    let early = seen(key, 1_000, 9, 2);
-    let earlier_still = seen(key, 400, 1, 3);
-    let tomb = entry(key, b"", 50, 1, true);
-    let junk = entry(key, b"abc", 60, 1, false);
+fn the_latest_reaction_holds_across_devices_and_late_replays() {
+    let key = reaction(TARGET, 5, "👍");
     let all = [
-        late.clone(),
-        early.clone(),
-        earlier_still.clone(),
-        tomb.clone(),
-        junk.clone(),
+        entry(&key, said(1000, true), 50, 2),
+        entry(&key, said(2000, false), 3, 1),
+        entry(&key, StateValue::Deleted, 99, 3),
+        entry(&key, StateValue::Flag, 98, 3),
+        entry(&key, said(1000, true), 60, 4),
     ];
-    let mut rng = Rng(7);
+    let mut rng = Rng(11);
     for _ in 0..50 {
         let mut order = all.to_vec();
         rng.shuffle(&mut order);
-        let map = merged(&[&order]);
-        assert_eq!(
-            map.time(key),
-            Some(400),
-            "the earliest holds, not the last written: {order:?}"
-        );
+        let mut map = merged(&[&order]);
+        assert_eq!(map.said(&key), Some(Reacted { at_ms:2000, on:false }));
+        assert_eq!(map.set(&key, said(1500,true)).unwrap(), all[1]);
+        map.set(&key, said(2001,true)).unwrap();
+        assert_eq!(map.said(&key), Some(Reacted { at_ms:2001, on:true }));
     }
-    // Without the earliest: the next earliest; a tombstone or what is no time never wins over a time.
-    assert_eq!(
-        merged(&[&[tomb.clone(), late.clone(), junk.clone(), early.clone()]]).time(key),
-        Some(1_000)
-    );
-    assert_eq!(merged(&[&[tomb.clone(), junk.clone()]]).time(key), None);
-    // Reading again later on this device changes nothing, and `set` answers the entry that holds.
-    let mut map = StateMap::new([4; 16]);
-    map.merge(&[early.clone()]);
-    let held = map.set(key, &9_999u64.to_le_bytes()).unwrap();
-    assert_eq!((map.time(key), held), (Some(1_000), early.clone()));
-    // An earlier reading here does hold.
-    map.set(key, &10u64.to_le_bytes()).unwrap();
-    assert_eq!(map.time(key), Some(10));
-    // Two devices that exchange everything agree (the snapshot is the same), and any other key is last-writer-wins as before.
-    let a = merged(&[
-        &[late.clone(), entry("draft/x", b"one", 1, 1, false)],
-        &[early.clone(), entry("draft/x", b"two", 2, 2, false)],
-    ]);
-    let b = merged(&[
-        &[early, entry("draft/x", b"two", 2, 2, false)],
-        &[late, entry("draft/x", b"one", 1, 1, false)],
-    ]);
-    assert_eq!(a.snapshot(), b.snapshot());
-    assert_eq!(
-        (a.time(key), a.get("draft/x")),
-        (Some(1_000), Some(&b"two"[..]))
-    );
+    assert_eq!(merged(&[&all[..2], &all[2..]]).snapshot(), merged(&[&all[2..], &all[..2]]).snapshot());
 }
 
 #[test]
-fn the_ticks_under_a_message_and_a_late_message_s_arrival_are_times_of_which_the_earliest_holds() {
-    let (conv, message) = (
-        "00112233445566778899aabbccddeeff",
-        "ffeeddccbbaa99887766554433221100",
-    );
-    for key in [
-        format!("got/{conv}/{message}/bob"),
-        format!("readby/{conv}/{message}/bob"),
-        format!("at/{conv}/{message}"),
-    ] {
-        // Stamped later, said earlier: the earlier holds, in either order, and a tombstone never takes it away.
-        let (late, early, tomb) = (
-            seen(&key, 9_000, 1, 1),
-            seen(&key, 2_000, 7, 2),
-            entry(&key, b"", 99, 3, true),
-        );
-        for order in [
-            [late.clone(), early.clone(), tomb.clone()],
-            [tomb.clone(), early.clone(), late.clone()],
-            [early.clone(), tomb.clone(), late.clone()],
-        ] {
-            assert_eq!(merged(&[&order]).time(&key), Some(2_000), "{key}");
+fn reaction_range_is_bounded_by_both_ids() {
+    let mut map = StateMap::new([3;16]);
+    for target in [TARGET, MessageKey { conv: [0;16], ..TARGET }, MessageKey { message: [0xff;16], ..TARGET }] {
+        for by in [3,2] {
+            map.set(&reaction(target,by,"👍"), said(1,true)).unwrap();
         }
-        assert!(chat_core::state::is_earliest(&key) && !chat_core::state::is_latest(&key));
     }
-    // What only looks like one of them is last-writer-wins as everything else is.
-    let other = "gotten/x";
-    assert_eq!(
-        merged(&[&[seen(other, 2_000, 1, 1), seen(other, 9_000, 2, 2)]]).time(other),
-        Some(9_000)
-    );
-    // The entries of one message are found together, by the beginning of their keys.
-    let map = merged(&[&[
-        seen(&format!("got/{conv}/{message}/bob"), 1, 1, 1),
-        seen(&format!("got/{conv}/{message}/carol"), 2, 2, 1),
-        seen(&format!("got/{conv}/0000/bob"), 3, 3, 1),
-        seen("draft/x", 4, 4, 1),
-    ]]);
-    let beginning = format!("got/{conv}/{message}/");
-    let found: Vec<&str> = map
-        .prefix(&beginning)
-        .map(|entry| entry.key.rsplit('/').next().unwrap())
-        .collect();
-    assert_eq!(found, ["bob", "carol"]);
-    assert_eq!(map.prefix("nothing/").count(), 0);
-}
-
-fn reaction(key: &str, at_ms: u64, on: bool, lamport: u64, device: u8) -> Entry {
-    entry(
-        key,
-        &wire::pack(&Reacted { at_ms, on }).unwrap(),
-        lamport,
-        device,
-        false,
-    )
+    let found = map.reactions(TARGET).map(|(k,_)| k.by).collect::<Vec<_>>();
+    assert_eq!(found, [2,3]);
+    assert_eq!(map.reactions(MessageKey::default()).count(), 0);
 }
 
 #[test]
-fn of_a_reaction_what_its_author_said_last_holds_in_whatever_order_the_devices_heard_it() {
-    let key =
-        "react/00112233445566778899aabbccddeeff/ffeeddccbbaa99887766554433221100/bob/\u{1f44d}";
-    assert!(chat_core::state::is_latest(key) && !chat_core::state::is_earliest(key));
-    // bob put it (at 1000) and took it back (at 2000). One device heard both; another heard only the first,
-    // and wrote it down with a LATER stamp, as a device whose clock of stamps is ahead does.
-    let put = reaction(key, 1_000, true, 50, 2);
-    let back = reaction(key, 2_000, false, 3, 1);
-    let tomb = entry(key, b"", 99, 3, true);
-    let junk = entry(key, b"\x01", 98, 3, false);
-    let mut rng = Rng(11);
-    for _ in 0..50 {
-        let mut order = vec![
-            put.clone(),
-            back.clone(),
-            tomb.clone(),
-            junk.clone(),
-            reaction(key, 1_000, true, 60, 4),
-        ];
-        rng.shuffle(&mut order);
-        assert_eq!(
-            merged(&[&order]).said(key),
-            Some(Reacted {
-                at_ms: 2_000,
-                on: false
-            }),
-            "taken back holds: {order:?}"
-        );
+fn binary_state_keys_are_unambiguous_and_fit_their_bounds() {
+    let longest = reaction(TARGET, u64::MAX, &"e".repeat(wire::MAX_EMOJI));
+    let keys = [
+        StateKey::Draft(TARGET.conv), StateKey::Accept(TARGET.conv), StateKey::Block(TARGET.conv),
+        StateKey::Seen(TARGET), StateKey::Delete(TARGET), StateKey::Arrived(TARGET), longest,
+    ];
+    let mut unique = std::collections::BTreeSet::new();
+    for key in keys {
+        let bytes = psio::to_pssz(&key);
+        assert!(bytes.windows(16).any(|part| part == TARGET.conv));
+        assert!(bytes.len() <= wire::MAX_STATE_KEY);
+        assert_eq!(psio::from_pssz::<StateKey>(&bytes).unwrap(), key);
+        assert!(unique.insert(bytes));
     }
-    // Put again, later: it is on again. `set` answers the entry that holds.
-    let mut map = merged(&[&[put.clone(), back.clone()]]);
-    let held = map
-        .set(
-            key,
-            &wire::pack(&Reacted {
-                at_ms: 1_500,
-                on: true,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    assert_eq!(
-        (held, map.said(key)),
-        (
-            back.clone(),
-            Some(Reacted {
-                at_ms: 2_000,
-                on: false
-            })
-        )
-    );
-    map.set(
-        key,
-        &wire::pack(&Reacted {
-            at_ms: 2_001,
-            on: true,
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        map.said(key),
-        Some(Reacted {
-            at_ms: 2_001,
-            on: true
-        })
-    );
-    // Two devices that exchange everything agree, and what is no reaction never wins over one.
-    let (a, b) = (
-        merged(&[&[put.clone(), tomb.clone()], &[back.clone(), junk.clone()]]),
-        merged(&[&[junk, back], &[tomb, put]]),
-    );
-    assert_eq!(a.snapshot(), b.snapshot());
-    assert_eq!(
-        a.said(key),
-        Some(Reacted {
-            at_ms: 2_000,
-            on: false
-        })
-    );
-    // The longest key there can be is within a key's bound: two ids, the longest account name and the longest emoji.
-    let longest = format!(
-        "react/{}/{}/{}/{}",
-        "0".repeat(32),
-        "0".repeat(32),
-        "a".repeat(18),
-        "e".repeat(wire::MAX_EMOJI)
-    );
-    assert!(longest.len() <= MAX_STATE_KEY, "{}", longest.len());
+    let largest = entry(&key(1), draft(&"d".repeat(wire::MAX_TEXT)), 1, 2);
+    let packed = wire::pack(&largest).unwrap();
+    assert_eq!(wire::unpack::<Entry>(&packed).unwrap(), largest);
 }

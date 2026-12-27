@@ -2,6 +2,8 @@
 // exposes each ordinary Rust #[test] function in a disposable Wasm module.
 // The names are available during discovery before rustc runs.
 import schema from "../site/message-schema?bytes";
+import transport from "../site/transport-schema.pssz?bytes";
+import vectors from "./transport.pssz?bytes";
 import { suite } from "./spec";
 
 const names = "site/chat-tests.wasm";
@@ -54,6 +56,11 @@ async function runCase(symbol: string) {
         proc_exit(code: number) { throw new Error("Rust test exited with status " + code); },
     };
     const env = {
+        matches_transport(ptr: number, len: number, fixture: number) {
+            const expected = fixture === 1 ? vectors : transport;
+            const bytes = new Uint8Array(memory.buffer, ptr, len);
+            return Number(bytes.length === expected.length && bytes.every((b, i) => b === expected[i]));
+        },
         matches_site_schema(ptr: number, len: number) {
             const bytes = new Uint8Array(memory.buffer, ptr, len);
             return Number(bytes.length === schema.length && bytes.every((b, i) => b === schema[i]));

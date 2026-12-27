@@ -1,4 +1,4 @@
-//! CHAT'S MESSAGE SCHEMA: every message Chat sends to Chat, on every
+//! CHAT'S MESSAGE SCHEMA: ChatWire messages on every
 //! carrier, declared once (`psibase_client_plugin::messages!`). The chain's
 //! mailbox (`chat::send`'s body), the peer introducer (`dock.peer`), a
 //! signalling event (`chat::signal`'s data) and a frame of a direct channel
@@ -7,6 +7,10 @@
 //! published document ([`published`]) is the file `/message-schema` of
 //! Chat's site (`../site-settings/message-schema`, which a test keeps equal
 //! to what the types here say).
+//!
+//! Supervisor channel framing, public room exchanges and notification
+//! payloads have distinct layouts. Their types live in [`crate::transport`]
+//! and are published at `/transport-schema.pssz` alongside this document.
 //!
 //! CLEAR OR SEALED, truthfully:
 //! - SEALED (`mail`, `intro`): the body is a [`Sealed`]: signed by the
@@ -143,6 +147,11 @@ pub enum Refused {
 /// The bytes the app's site serves at `/message-schema`.
 pub fn published() -> Vec<u8> {
     ChatWire::published()
+}
+
+/// A PSSZ schema for outer frames and their parts, without ChatWire wrapping.
+pub fn published_transport() -> Vec<u8> {
+    psio::to_pssz(&crate::transport::schema())
 }
 
 /// The envelope of a message.

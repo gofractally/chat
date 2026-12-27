@@ -8,14 +8,14 @@ import { type Memo, type SeedRead, type SeedStore, SeedNotSaved, bootstrap, publ
 import type { ChatPlugin, Status } from "../ui/src/plugin";
 import { FakePlugin } from "./test/fake-plugin";
 
-const SEED_A = "aa".repeat(32);
-const SEED_B = "bb".repeat(32);
+const SEED_A = new Uint8Array(32).fill(0xaa);
+const SEED_B = new Uint8Array(32).fill(0xbb);
 const random = () => new Uint8Array(32).fill(0xaa);
 
 /** A plugin of four calls: the chain has the keys of `chain` (null: none). */
-const pluginOf = (chain: string | null, more: { user?: string; held?: string | null; publishes?: boolean } = {}) => {
+const pluginOf = (chain: Uint8Array | null, more: { user?: string; held?: Uint8Array | null; publishes?: boolean } = {}) => {
     const state = { held: more.held ?? null, chain, version: chain ? 1 : 0, calls: [] as string[] };
-    const call = async (method: string, args: { seed?: string }) => {
+    const call = async (method: string, args: { seed?: Uint8Array }) => {
         state.calls.push(method);
         if (method === "make_seed_needed") return state.chain === null;
         if (method === "unlock") state.held = args.seed!;
@@ -24,14 +24,14 @@ const pluginOf = (chain: string | null, more: { user?: string; held?: string | n
             state.version++;
         }
         if (method !== "status" && method !== "unlock" && method !== "publish_keys") return null;
-        const published = state.held !== null && state.held === state.chain;
+        const published = state.held !== null && state.held.every((b,i) => state.chain?.[i] === b);
         return { user: more.user ?? "alice", unlocked: state.held !== null, published, mismatch: state.held !== null && state.chain !== null && !published, key_version: state.version, device: "", introducer: "none", pending: 0 } satisfies Status;
     };
     return { plugin: { call } as unknown as Pick<ChatPlugin, "call">, state };
 };
 
 /** A store that answers each read with the next of `reads` (the last one again after that). */
-const storeOf = (reads: SeedRead[], save: (seed: string) => void = () => undefined) => {
+const storeOf = (reads: SeedRead[], save: (seed: Uint8Array) => void = () => undefined) => {
     const log: string[] = [];
     const store: SeedStore = {
         read: async () => (log.push("read"), reads.length > 1 ? reads.shift()! : reads[0]),
@@ -48,7 +48,7 @@ describe("bootstrap", () => {
         expect(await bootstrap(plugin, store, memo, random)).toEqual({ kind: "ready" });
         expect(log).toEqual(["read", `save ${SEED_A}`]);
         expect(state.calls).toEqual(["status", "make_seed_needed", "unlock", "publish_keys"]);
-        expect(state.chain).toBe(SEED_A);
+        expect(state.chain).toEqual(SEED_A);
         // The press was for that key: it is over.
         expect(memo.setup).toBe(false);
     });
@@ -119,7 +119,7 @@ describe("bootstrap", () => {
         expect(await bootstrap(plugin, store, { handed: SEED_A }, random)).toEqual({ kind: "ready" });
         expect(log).toEqual(["read"]);
         expect(state.calls).toEqual(["status", "unlock"]);
-        expect(state.held).toBe(SEED_B);
+        expect(state.held).toEqual(SEED_B);
     });
 
     it("makes no seed when the chain has keys and the files have none: the seed is elsewhere, or lost", async () => {
@@ -132,7 +132,7 @@ describe("bootstrap", () => {
         expect(await publishThisDevice(plugin, store, {}, random)).toEqual({ kind: "ready" });
         expect(log).toEqual(["read", `save ${SEED_A}`]);
         expect(state.calls).toEqual(["status", "make_seed_needed", "status", "unlock", "publish_keys"]);
-        expect(state.chain).toBe(SEED_A);
+        expect(state.chain).toEqual(SEED_A);
     });
 
     it("says mismatch and publishes nothing when the file's seed is still not the chain's; asked again, it reads nothing more", async () => {
@@ -146,11 +146,11 @@ describe("bootstrap", () => {
         expect(await bootstrap(plugin, store, memo, random)).toEqual({ kind: "mismatch", lost: false });
         expect(log).toEqual(["read", "read"]);
         expect(state.calls).toEqual(["status", "unlock", "status"]);
-        expect(state.chain).toBe(SEED_B);
+        expect(state.chain).toEqual(SEED_B);
         // The one press: nothing is made, this device's key is published.
         expect(await publishThisDevice(plugin, store, memo, random)).toEqual({ kind: "ready" });
         expect(log).toEqual(["read", "read"]);
-        expect(state.chain).toBe(SEED_A);
+        expect(state.chain).toEqual(SEED_A);
     });
 
     it("stays on the mismatch screen when the one press did not publish", async () => {
@@ -164,18 +164,18 @@ describe("bootstrap", () => {
     });
 });
 
-describe("the seed's file (openSettings over the vault and the plugin's file)", () => {
+describe("the seed's file (binary identity through the vault and the plugin's file)", () => {
     const vaultOf = () => ({
         locked: false,
         async seal(name: string, bytes: Uint8Array, account: string) {
             if (this.locked) throw Object.assign(new Error("locked"), { code: "locked" });
-            return new TextEncoder().encode(`${name}/${account}:${new TextDecoder().decode(bytes)}`);
+            return new Uint8Array([...new TextEncoder().encode(`${name}/${account}:`), ...bytes]);
         },
         async unseal(name: string, sealed: Uint8Array, account: string) {
             if (this.locked) throw Object.assign(new Error("locked"), { code: "locked" });
             const text = new TextDecoder().decode(sealed);
             if (!text.startsWith(`${name}/${account}:`)) throw Object.assign(new Error("not sealed for this app, account and name"), { code: "refused" });
-            return new TextEncoder().encode(text.slice(`${name}/${account}:`.length));
+            return sealed.slice(`${name}/${account}:`.length);
         },
     });
 
@@ -186,9 +186,8 @@ describe("the seed's file (openSettings over the vault and the plugin's file)", 
         expect(await store.read()).toEqual({ kind: "none" });
         await store.save(SEED_A);
         expect(plugin.made("settings_write")).toHaveLength(1);
-        const stored = new TextDecoder().decode(Uint8Array.from(plugin.file!.match(/../g)!, (h) => parseInt(h, 16)));
-        expect(stored.startsWith("identity/alice:")).toBe(true);
-        expect(JSON.parse(stored.slice("identity/alice:".length)).values).toEqual({ seed: SEED_A });
+        const prefix = new TextEncoder().encode("identity/alice:");
+        expect(plugin.file).toEqual(new Uint8Array([...prefix, ...SEED_A]));
         // Another page of the account (another device): a store of its own, the same file.
         expect(await vaultSeedStore(plugin, vault, "alice").read()).toEqual({ kind: "seed", seed: SEED_A });
         expect(await store.read()).toEqual({ kind: "seed", seed: SEED_A });
@@ -228,11 +227,11 @@ describe("the seed's file (openSettings over the vault and the plugin's file)", 
         await expect(vaultSeedStore(plugin, vault, "alice").save(SEED_B)).rejects.toMatchObject({ locked: false, grant: undefined });
     });
 
-    it("never takes something that is not 32 bytes of hex for a seed", async () => {
+    it("rejects a sealed document with the wrong width", async () => {
         const plugin = new FakePlugin("alice");
         const vault = vaultOf();
-        const sealed = await vault.seal("identity", new TextEncoder().encode(JSON.stringify({ v: 1, at: 5, values: { seed: "xyz" } })), "alice");
-        plugin.file = Array.from(sealed, (b) => b.toString(16).padStart(2, "0")).join("");
-        expect(await vaultSeedStore(plugin, vault, "alice").read()).toEqual({ kind: "none" });
+        const sealed = await vault.seal("identity", new Uint8Array(31), "alice");
+        plugin.file = sealed;
+        expect(await vaultSeedStore(plugin, vault, "alice").read()).toEqual({ kind: "unreadable", text: "Invalid Chat identity." });
     });
 });

@@ -33,8 +33,9 @@ use api::ApiHandler;
 use chat_core::wire::{
     self, Account, Attachment, Body, Create, Members, Name, PictureRef, React, Text, What,
 };
+use chat_core::wire::{DraftText, StateKey, StateValue};
 use chat_core::{conv as ids, Id};
-use engine::{account, changed, hex, id_of, identity, lock, mine, name, state_key, with};
+use engine::{account, changed, hex, identity, lock, mine, name, with};
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result,
 };
@@ -134,11 +135,7 @@ pub(crate) fn status_of(core: &engine::Core, user: &str) -> api::Status {
         published: core.published(),
         mismatch: core.mismatch(),
         key_version: core.chain_row.as_ref().map_or(0, |row| row.0),
-        device: if core.identity.is_some() {
-            hex(&core.device)
-        } else {
-            String::new()
-        },
+        device: core.identity.as_ref().map(|_| core.device.to_vec()).unwrap_or_default(),
         introducer: direct::introducer().to_string(),
         pending: core.pending(),
     }
@@ -152,8 +149,7 @@ async fn status_now() -> Result<api::Status> {
         status.device = pcp::Table::<store::Device>::new()
             .get(&user)
             .await?
-            .map(|row| hex(&row.id))
-            .unwrap_or_default();
+            .map(|row| row.id.to_vec()).unwrap_or_default();
     }
     Ok(status)
 }
@@ -196,14 +192,15 @@ pub(crate) fn message_line(
     say: Words,
 ) -> api::MessageLine {
     api::MessageLine {
-        id: hex(&msg.id),
+        id: msg.id.to_vec(),
         from: say(msg.from),
         mine: msg.from == me,
         // (The time it stands at: never one that has not come yet.)
         sent_ms: at_ms,
         kind: kind_word(msg.kind).to_string(),
         text: msg.text,
-        reply_to: msg.reply_to.map(|id| hex(&id)),
+        picture_hash: msg.picture_hash.map(|hash| hash.to_vec()),
+        reply_to: msg.reply_to.map(|id| id.to_vec()),
         reply_preview: msg.reply_preview,
         reactions: msg
             .reactions
@@ -251,7 +248,7 @@ pub(crate) fn title_of(me: Account, row: &ConvRow, say: Words) -> String {
 
 pub(crate) fn conv_line(core: &engine::Core, row: &ConvRow, say: Words) -> api::ConvLine {
     api::ConvLine {
-        conv: hex(&row.id),
+        conv: row.id.to_vec(),
         group: row.group,
         peer: (!row.group).then(|| say(row.peer)),
         title: title_of(core.me, row, say),
@@ -271,11 +268,11 @@ pub(crate) fn conv_line(core: &engine::Core, row: &ConvRow, say: Words) -> api::
 
 /// A group's picture, for a view: the hash of the one its log names, where
 /// the bytes are here. Nothing of a request is shown before it is accepted.
-fn picture_of(core: &engine::Core, row: &ConvRow) -> Option<String> {
+fn picture_of(core: &engine::Core, row: &ConvRow) -> Option<Vec<u8>> {
     if !row.group || row.request {
         return None;
     }
-    core.picture(&row.id).map(|picture| hex(&picture.hash))
+    core.picture(&row.id).map(|picture| picture.hash.to_vec())
 }
 
 /// What a view may give as a group's picture: small, and a picture.
@@ -341,8 +338,8 @@ fn page_of<T>(all: Vec<(String, T)>, page: &Page) -> Result<Connection<T>> {
     })
 }
 
-fn conv_row(conv: &str) -> Result<(Id, ConvRow)> {
-    let id = id_of(conv)?;
+fn conv_row(conv: &Id) -> Result<(Id, ConvRow)> {
+    let id = *conv;
     with(|core| core.convs.get(&id).cloned())
         .map(|row| (id, row))
         .ok_or_else(|| Error::new("no such conversation"))
@@ -425,7 +422,7 @@ async fn open_conv(id: &Id, row: &ConvRow) -> BTreeMap<String, (String, String)>
 /// `said`: an account's name and picture as Profiles says them, asked by
 /// the text of the account's number. `say`: how the answer says an account.
 pub(crate) fn conv_info(
-    conv: String,
+    conv: [u8; 16],
     id: &Id,
     row: &ConvRow,
     said: impl Fn(&str) -> (String, String),
@@ -436,8 +433,11 @@ pub(crate) fn conv_info(
         let draft = core
             .state
             .as_ref()
-            .and_then(|state| state.get(&state_key("draft", id)))
-            .map(|text| String::from_utf8_lossy(text).into_owned());
+            .and_then(|state| state.get(&StateKey::Draft(*id)))
+            .and_then(|value| match value {
+                StateValue::Draft(draft) => Some(draft.text.clone()),
+                _ => None,
+            });
         (
             core.me,
             picture_of(core, row),
@@ -452,7 +452,7 @@ pub(crate) fn conv_info(
         )
     });
     api::ConvInfo {
-        conv,
+        conv: conv.to_vec(),
         group: row.group,
         title,
         admin,
@@ -748,7 +748,7 @@ impl ApiHandler for Chat {
         &self,
         room: String,
         text: Vec<u8>,
-        reply_to: Option<String>,
+        reply_to: Option<[u8; 16]>,
         image: Option<api::RoomImage>,
     ) -> Result<api::RoomPost> {
         crate::me()?;
@@ -783,12 +783,12 @@ impl ApiHandler for Chat {
         let room = String::from_utf8(room).map_err(|_| Error::new("Invalid room name"))?;
         rooms::room_work_head(room).await
     }
-    async fn room_tips(&self, room: String) -> Result<Vec<String>> {
+    async fn room_tips(&self, room: String) -> Result<Vec<[u8; 16]>> {
         crate::me()?;
         engine::mine()?;
         rooms::room_tips(room).await
     }
-    async fn room_missing(&self, room: String, limit: u32) -> Result<Vec<String>> {
+    async fn room_missing(&self, room: String, limit: u32) -> Result<Vec<[u8; 16]>> {
         crate::me()?;
         engine::mine()?;
         rooms::room_missing(room, limit).await
@@ -796,7 +796,7 @@ impl ApiHandler for Chat {
     async fn room_react(
         &self,
         room: String,
-        reply_to: String,
+        reply_to: [u8; 16],
         reaction: u8,
         receipt: Vec<u8>,
     ) -> Result<api::RoomPost> {
@@ -808,7 +808,7 @@ impl ApiHandler for Chat {
         &self,
         room: String,
         text: Vec<u8>,
-        reply_to: Option<String>,
+        reply_to: Option<[u8; 16]>,
         image: Option<api::RoomImage>,
         receipt: Vec<u8>,
     ) -> Result<api::RoomPost> {
@@ -988,7 +988,7 @@ impl ApiHandler for Chat {
         live::serve(query).await
     }
 
-    async fn opened(&self, conv: String) -> Result<()> {
+    async fn opened(&self, conv: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         identity()?;
@@ -1106,7 +1106,7 @@ impl ApiHandler for Chat {
         page_of(all, &page)
     }
 
-    async fn conversation(&self, conv: String) -> Result<api::ConvInfo> {
+    async fn conversation(&self, conv: [u8; 16]) -> Result<api::ConvInfo> {
         me()?;
         mine()?;
         identity()?;
@@ -1121,7 +1121,7 @@ impl ApiHandler for Chat {
         ))
     }
 
-    async fn messages(&self, conv: String, page: Page) -> Result<Connection<api::MessageLine>> {
+    async fn messages(&self, conv: [u8; 16], page: Page) -> Result<Connection<api::MessageLine>> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1198,7 +1198,7 @@ impl ApiHandler for Chat {
         })
     }
 
-    async fn attachment(&self, conv: String, id: String, index: u32) -> Result<Vec<u8>> {
+    async fn attachment(&self, conv: [u8; 16], id: [u8; 16], index: u32) -> Result<Vec<u8>> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1206,7 +1206,6 @@ impl ApiHandler for Chat {
         if row.request {
             return Err(Error::new("accept the request to open what it carries"));
         }
-        let id = id_of(&id)?;
         store::get::<store::Attach>(&identity, &store::key_attach(&conv, &id, index))
             .await?
             .ok_or_else(|| Error::new("no such attachment"))
@@ -1216,11 +1215,11 @@ impl ApiHandler for Chat {
 
     async fn send_text(
         &self,
-        conv: String,
+        conv: [u8; 16],
         text: String,
-        reply_to: Option<String>,
+        reply_to: Option<[u8; 16]>,
         attachments: Vec<api::OutAttachment>,
-    ) -> Result<String> {
+    ) -> Result<[u8; 16]> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1252,7 +1251,6 @@ impl ApiHandler for Chat {
                 )));
             }
         }
-        let reply_to = reply_to.map(|id| id_of(&id)).transpose()?;
         let (id, others) = {
             let _guard = lock().await;
             let (conv, row) = conv_row(&conv)?;
@@ -1310,8 +1308,8 @@ impl ApiHandler for Chat {
             let bytes: Vec<Vec<u8>> = attachments.into_iter().map(|a| a.bytes).collect();
             engine::append_own(&identity, &conv, line, &bytes).await?;
             // What was being written is sent.
-            if with(|core| core.flag(&state_key("draft", &conv))) {
-                engine::set_state(&identity, &state_key("draft", &conv), None).await?;
+            if with(|core| core.flag(&StateKey::Draft(conv))) {
+                engine::set_state(&identity, &StateKey::Draft(conv), None).await?;
             }
             changed(&conv);
             (id, to_all)
@@ -1325,10 +1323,10 @@ impl ApiHandler for Chat {
         if let Err(error) = engine::flush().await {
             pcp::log(&format!("chat: not sent: {error}"));
         }
-        Ok(hex(&id))
+        Ok(id)
     }
 
-    async fn react(&self, conv: String, target: String, emoji: String, on: bool) -> Result<()> {
+    async fn react(&self, conv: [u8; 16], target: [u8; 16], emoji: String, on: bool) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1338,7 +1336,6 @@ impl ApiHandler for Chat {
                 wire::MAX_EMOJI
             )));
         }
-        let target = id_of(&target)?;
         {
             let _guard = lock().await;
             let (conv, row) = conv_row(&conv)?;
@@ -1365,22 +1362,21 @@ impl ApiHandler for Chat {
         engine::flush().await.map(|_| ())
     }
 
-    async fn delete_for_me(&self, conv: String, id: String) -> Result<()> {
+    async fn delete_for_me(&self, conv: [u8; 16], id: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
-        let id = id_of(&id)?;
         let _guard = lock().await;
         let (conv, _) = conv_row(&conv)?;
         if !engine::erase_message(&identity, &conv, &id, true).await? {
             return Err(Error::new("no such message"));
         }
-        engine::set_state(&identity, &engine::del_key(&conv, &id), Some(&[1])).await?;
+        engine::set_state(&identity, &engine::del_key(&conv, &id), Some(StateValue::Flag)).await?;
         changed(&conv);
         Ok(())
     }
 
-    async fn mark_read(&self, conv: String) -> Result<()> {
+    async fn mark_read(&self, conv: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1417,9 +1413,9 @@ impl ApiHandler for Chat {
                 }
             }
             // WHEN EACH WAS READ, for every device of the account: the earliest time holds.
-            let now = pcp::now_ms().to_le_bytes();
+            let now = pcp::now_ms();
             for id in &seen {
-                engine::set_state(&identity, &engine::seen_key(&conv, id), Some(&now)).await?;
+                engine::set_state(&identity, &engine::seen_key(&conv, id), Some(StateValue::Time(now))).await?;
             }
             with(|core| {
                 if let Some(row) = core.convs.get_mut(&conv) {
@@ -1433,15 +1429,15 @@ impl ApiHandler for Chat {
         Ok(())
     }
 
-    async fn seen_at(&self, conv: String, id: String) -> Result<u64> {
+    async fn seen_at(&self, conv: [u8; 16], id: [u8; 16]) -> Result<u64> {
         me()?;
         mine()?;
         identity()?;
-        let key = engine::seen_key(&id_of(&conv)?, &id_of(&id)?);
+        let key = engine::seen_key(&conv, &id);
         Ok(with(|core| core.state.as_ref().and_then(|state| state.time(&key))).unwrap_or(0))
     }
 
-    async fn set_draft(&self, conv: String, text: String) -> Result<()> {
+    async fn set_draft(&self, conv: [u8; 16], text: String) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1453,14 +1449,14 @@ impl ApiHandler for Chat {
         }
         let _guard = lock().await;
         let (conv, _) = conv_row(&conv)?;
-        let key = state_key("draft", &conv);
+        let key = StateKey::Draft(conv);
         if text.is_empty() && !with(|core| core.flag(&key)) {
             return Ok(());
         }
         let another = engine::set_state(
             &identity,
             &key,
-            (!text.is_empty()).then_some(text.as_bytes()),
+            (!text.is_empty()).then_some(StateValue::Draft(DraftText { text })),
         )
         .await?;
         // (An open query that shows the conversation says its draft.)
@@ -1470,11 +1466,10 @@ impl ApiHandler for Chat {
         Ok(())
     }
 
-    async fn retry(&self, conv: String, id: String) -> Result<()> {
+    async fn retry(&self, conv: [u8; 16], id: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
-        let id = id_of(&id)?;
         {
             let _guard = lock().await;
             let (conv, _) = conv_row(&conv)?;
@@ -1516,7 +1511,7 @@ impl ApiHandler for Chat {
         engine::flush().await.map(|_| ())
     }
 
-    async fn open_dm(&self, account: String) -> Result<String> {
+    async fn open_dm(&self, account: String) -> Result<[u8; 16]> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1531,8 +1526,8 @@ impl ApiHandler for Chat {
         }
         engine::ensure_dm(&identity, peer, true).await?;
         // Opening it is accepting it, and takes back a decline.
-        if with(|core| core.flag(&state_key("block", &conv))) {
-            engine::set_state(&identity, &state_key("block", &conv), None).await?;
+        if with(|core| core.flag(&StateKey::Block(conv))) {
+            engine::set_state(&identity, &StateKey::Block(conv), None).await?;
         }
         let was_request = with(|core| {
             core.convs
@@ -1540,14 +1535,14 @@ impl ApiHandler for Chat {
                 .map(|row| std::mem::replace(&mut row.request, false))
         }) == Some(true);
         // (Said as state, so it is no request on another device of the user's either, whichever line reaches it first.)
-        if peer != user && !with(|core| core.flag(&state_key("accept", &conv))) {
-            engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
+        if peer != user && !with(|core| core.flag(&StateKey::Accept(conv))) {
+            engine::set_state(&identity, &StateKey::Accept(conv), Some(StateValue::Flag)).await?;
         }
         if was_request {
             engine::save_conv(&identity, &conv).await?;
         }
         changed(&conv);
-        Ok(hex(&conv))
+        Ok(conv)
     }
 
     async fn create_group(
@@ -1555,7 +1550,7 @@ impl ApiHandler for Chat {
         name: String,
         members: Vec<String>,
         picture: Option<api::OutPicture>,
-    ) -> Result<String> {
+    ) -> Result<[u8; 16]> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1596,10 +1591,10 @@ impl ApiHandler for Chat {
             conv
         };
         engine::flush().await?;
-        Ok(hex(&conv))
+        Ok(conv)
     }
 
-    async fn set_group_picture(&self, conv: String, bytes: Vec<u8>, mime: String) -> Result<()> {
+    async fn set_group_picture(&self, conv: [u8; 16], bytes: Vec<u8>, mime: String) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1622,11 +1617,11 @@ impl ApiHandler for Chat {
         engine::flush().await.map(|_| ())
     }
 
-    async fn remove_group_picture(&self, conv: String) -> Result<()> {
+    async fn remove_group_picture(&self, conv: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         identity()?;
-        let id = id_of(&conv)?;
+        let id = conv;
         if with(|core| {
             core.groups
                 .get(&id)
@@ -1637,7 +1632,7 @@ impl ApiHandler for Chat {
         group_op(conv, What::Picture(PictureRef::none())).await
     }
 
-    async fn group_picture(&self, conv: String) -> Result<api::Picture> {
+    async fn group_picture(&self, conv: [u8; 16]) -> Result<api::Picture> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1654,13 +1649,13 @@ impl ApiHandler for Chat {
             .filter(|held| named.names(&held.bytes))
             .ok_or_else(none)?;
         Ok(api::Picture {
-            hash: hex(&named.hash),
+            hash: named.hash,
             mime: held.mime,
             bytes: held.bytes,
         })
     }
 
-    async fn add_members(&self, conv: String, members: Vec<String>) -> Result<()> {
+    async fn add_members(&self, conv: [u8; 16], members: Vec<String>) -> Result<()> {
         me()?;
         mine()?;
         group_op(
@@ -1672,7 +1667,7 @@ impl ApiHandler for Chat {
         .await
     }
 
-    async fn remove_members(&self, conv: String, members: Vec<String>) -> Result<()> {
+    async fn remove_members(&self, conv: [u8; 16], members: Vec<String>) -> Result<()> {
         me()?;
         mine()?;
         group_op(
@@ -1684,7 +1679,7 @@ impl ApiHandler for Chat {
         .await
     }
 
-    async fn rename_group(&self, conv: String, name: String) -> Result<()> {
+    async fn rename_group(&self, conv: [u8; 16], name: String) -> Result<()> {
         me()?;
         mine()?;
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
@@ -1696,13 +1691,13 @@ impl ApiHandler for Chat {
         group_op(conv, What::Rename(Name { name })).await
     }
 
-    async fn leave_group(&self, conv: String) -> Result<()> {
+    async fn leave_group(&self, conv: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         group_op(conv, What::Leave).await
     }
 
-    async fn accept_request(&self, conv: String) -> Result<()> {
+    async fn accept_request(&self, conv: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1713,12 +1708,12 @@ impl ApiHandler for Chat {
         }
         with(|core| core.convs.get_mut(&conv).map(|row| row.request = false));
         engine::save_conv(&identity, &conv).await?;
-        engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
+        engine::set_state(&identity, &StateKey::Accept(conv), Some(StateValue::Flag)).await?;
         changed(&conv);
         Ok(())
     }
 
-    async fn decline_request(&self, conv: String) -> Result<()> {
+    async fn decline_request(&self, conv: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1728,13 +1723,13 @@ impl ApiHandler for Chat {
             return Err(Error::new("that is not a request"));
         }
         // Everything of it on this device goes; what comes for it later is dropped.
-        engine::set_state(&identity, &state_key("block", &conv), Some(&[1])).await?;
+        engine::set_state(&identity, &StateKey::Block(conv), Some(StateValue::Flag)).await?;
         engine::forget_conv(&identity, &conv, true).await?;
         changed(&conv);
         Ok(())
     }
 
-    async fn acknowledge_safety(&self, conv: String) -> Result<()> {
+    async fn acknowledge_safety(&self, conv: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
@@ -1747,8 +1742,8 @@ impl ApiHandler for Chat {
         engine::save_conv(&identity, &conv).await?;
         engine::set_state(
             &identity,
-            &state_key("safety", &conv),
-            Some(&pcp::now_ms().to_le_bytes()),
+            &StateKey::Safety(conv),
+            Some(StateValue::Time(pcp::now_ms())),
         )
         .await?;
         changed(&conv);
@@ -1777,14 +1772,14 @@ impl ApiHandler for Chat {
 
     // ---- the direct carrier ----
 
-    async fn typing(&self, conv: String, on: bool) -> Result<()> {
+    async fn typing(&self, conv: [u8; 16], on: bool) -> Result<()> {
         me()?;
         mine()?;
         identity()?;
-        direct::typing(&id_of(&conv)?, on);
+        direct::typing(&conv, on);
         Ok(())
     }
-    async fn rtc_local(&self, cid: String, sdp: String) -> Result<()> {
+    async fn rtc_local(&self, cid: [u8; 8], sdp: String) -> Result<()> {
         me()?;
         mine()?;
         if sdp.len() > wire::MAX_SDP {
@@ -1795,12 +1790,12 @@ impl ApiHandler for Chat {
         }
         direct::rtc_local(&cid, sdp).await
     }
-    async fn rtc_open(&self, cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
+    async fn rtc_open(&self, cid: [u8; 8], fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
         me()?;
         mine()?;
         direct::rtc_open(&cid, fp_local, fp_remote).await
     }
-    async fn rtc_frame(&self, cid: String, bytes: Vec<u8>) -> Result<()> {
+    async fn rtc_frame(&self, cid: [u8; 8], bytes: Vec<u8>) -> Result<()> {
         me()?;
         mine()?;
         if bytes.len() > wire::MAX_FRAME {
@@ -1811,12 +1806,12 @@ impl ApiHandler for Chat {
         }
         direct::rtc_frame(&cid, bytes).await
     }
-    async fn rtc_closed(&self, cid: String) -> Result<()> {
+    async fn rtc_closed(&self, cid: [u8; 8]) -> Result<()> {
         me()?;
         mine()?;
         direct::rtc_closed(&cid).await
     }
-    async fn rtc_failed(&self, cid: String) -> Result<()> {
+    async fn rtc_failed(&self, cid: [u8; 8]) -> Result<()> {
         me()?;
         mine()?;
         direct::rtc_closed(&cid).await
@@ -1876,19 +1871,18 @@ impl ApiHandler for Chat {
         Ok(direct::channels())
     }
 
-    async fn rtc_instance(&self, cid: String) -> Result<String> {
+    async fn rtc_instance(&self, cid: [u8; 8]) -> Result<String> {
         me()?;
         mine()?;
         direct::remote(&cid, false).map(|(_, instance)| instance)
     }
-    async fn rtc_read(&self, cid: String, conv: String, id: String) -> Result<()> {
+    async fn rtc_read(&self, cid: [u8; 8], conv: [u8; 16], id: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         let identity = identity()?;
         let _guard = lock().await;
         let (from, _) = direct::remote(&cid, true)?;
         let (conv, row) = conv_row(&conv)?;
-        let id = id_of(&id)?;
         if row.request
             || !others_of(&conv, &row).contains(&from)
             || engine::find(&identity, &conv, &id).await?.is_none()
@@ -1905,36 +1899,36 @@ impl ApiHandler for Chat {
         from: String,
         instance: String,
         kind: String,
-        token: String,
+        token: Option<[u8; 16]>,
         data: Vec<u8>,
     ) -> Result<()> {
         me()?;
         mine()?;
-        calls::input(account(&from)?, instance, &kind, &token, &data)
+        calls::input(account(&from)?, instance, &kind, token, &data)
     }
-    async fn call_start(&self, conv: String, video: bool) -> Result<String> {
+    async fn call_start(&self, conv: [u8; 16], video: bool) -> Result<[u8; 16]> {
         me()?;
         mine()?;
         calls::start(&conv, video)
     }
-    async fn call_accept(&self, call: String) -> Result<()> {
+    async fn call_accept(&self, call: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         calls::respond(&call, wire::CallWhat::Accept)
     }
-    async fn call_decline(&self, call: String) -> Result<()> {
+    async fn call_decline(&self, call: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         calls::respond(&call, wire::CallWhat::Decline)
     }
-    async fn call_hangup(&self, call: String) -> Result<()> {
+    async fn call_hangup(&self, call: [u8; 16]) -> Result<()> {
         me()?;
         mine()?;
         calls::respond(&call, wire::CallWhat::Hangup)
     }
     async fn call_sdp(
         &self,
-        call: String,
+        call: [u8; 16],
         cid: String,
         kind: String,
         sdp: String,
@@ -1948,7 +1942,7 @@ impl ApiHandler for Chat {
 }
 
 /// One membership operation of the user's, and its transaction.
-async fn group_op(conv: String, what: What) -> Result<()> {
+async fn group_op(conv: [u8; 16], what: What) -> Result<()> {
     me()?;
     let identity = identity()?;
     {

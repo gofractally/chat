@@ -14,7 +14,7 @@ fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
-fn group(peer: &Peer, name: &str, with: &[&str]) -> String {
+fn group(peer: &Peer, name: &str, with: &[&str]) -> [u8; 16] {
     peer.call(
         "create_group",
         (
@@ -25,7 +25,7 @@ fn group(peer: &Peer, name: &str, with: &[&str]) -> String {
     )
 }
 
-fn members(peer: &Peer, conv: &str) -> Vec<String> {
+fn members(peer: &Peer, conv: &[u8]) -> Vec<String> {
     peer.info(conv)
         .members
         .into_iter()
@@ -33,7 +33,7 @@ fn members(peer: &Peer, conv: &str) -> Vec<String> {
         .collect()
 }
 
-fn notes(peer: &Peer, conv: &str) -> Vec<(String, String, String)> {
+fn notes(peer: &Peer, conv: &[u8]) -> Vec<(String, String, String)> {
     peer.lines(conv)
         .into_iter()
         .filter(|line| line.kind == "group")
@@ -414,7 +414,7 @@ fn the_picker_tells_no_such_account_from_one_that_never_opened_chat_from_one_tha
 
     // A GROUP takes nobody who has no chat key yet: neither when it is made nor later.
     let refused = alice
-        .try_call::<_, String>(
+        .try_call::<_, [u8; 16]>(
             "create_group",
             (
                 "Ghosts".to_string(),
@@ -503,7 +503,7 @@ fn a_message_to_an_account_that_never_opened_chat_waits_here_and_goes_when_its_k
     let got = dave.lines(&conv);
     assert_eq!(
         got.iter()
-            .map(|line| (line.id.clone(), line.text.as_str()))
+            .map(|line| (common::fixed(&line.id), line.text.as_str()))
             .collect::<Vec<_>>(),
         [
             (first.clone(), "welcome, dave"),

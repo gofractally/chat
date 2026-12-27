@@ -54,7 +54,7 @@ export const noRtc = (): Rtc => {
         start(to) {
             calls.bind(to);
             void to.call("intro_state", { up: false }).catch(() => undefined);
-            const failed = ({ cid }: { cid: string }) => void to.call("rtc_failed", { cid }).catch(() => undefined);
+            const failed = ({ cid }: { cid: Uint8Array }) => void to.call("rtc_failed", { cid }).catch(() => undefined);
             const stops = [to.on("rtc_offer", failed), to.on("rtc_answer", failed)];
             return () => {
                 stops.forEach((stop) => stop());

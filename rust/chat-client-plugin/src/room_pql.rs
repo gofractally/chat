@@ -10,7 +10,7 @@ pub mod browse {
     pub const PQL: &[u8] = &[112, 1, 0, 4, 36, 0, 0, 0, 8, 48, 30, 0, 0, 3, 1, 7, 2, 11, 3, 143, 0, 16, 22, 0, 1, 0, 0, 16, 19, 0, 5, 16, 10, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 8, 0, 10, 0, 11, 0, 6, 0, 7, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 1, 16, 4, 0, 1, 0, 0, 0, 2, 0, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
     /// What the query expects of the fields it uses: a service whose
     /// definitions differ answers `OtherDefinitions`.
-    pub const SIGNATURE: u64 = 0x8687c0c7b782f398;
+    pub const SIGNATURE: u64 = 0x0816044efe1c6ae1;
     /// The text it was prepared from.
     pub const TEXT: &str = "query($prefix:String!,$mine:Boolean!,$first:Int!,$after:String!){roomBrowse(prefix:$prefix,mine:$mine,first:$first,after:$after){edges{cursor node{room { name title description picture accent creator admins created members bans } joined banned images slow workTarget workSince workRevision}} pageInfo{hasNextPage hasPreviousPage startCursor endCursor}}}";
     /// The unit index and the response key of each field: what the path
@@ -59,7 +59,7 @@ pub mod browse {
         /// `description`
         pub description: ::std::string::String,
         /// `picture`
-        pub picture: ::std::string::String,
+        pub picture: ::std::vec::Vec<u8>,
         /// `accent`
         pub accent: u32,
         /// `creator`
@@ -157,7 +157,7 @@ pub mod detail {
     pub const PQL: &[u8] = &[112, 1, 0, 1, 22, 0, 0, 0, 9, 48, 19, 0, 0, 131, 5, 16, 10, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 8, 0, 10, 0, 11, 0, 6, 0, 7, 0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 1, 0, 0, 0];
     /// What the query expects of the fields it uses: a service whose
     /// definitions differ answers `OtherDefinitions`.
-    pub const SIGNATURE: u64 = 0x9869204c2ee46444;
+    pub const SIGNATURE: u64 = 0x1477b90d499d8a8a;
     /// The text it was prepared from.
     pub const TEXT: &str = "query($name:String!){roomCard(name:$name){room { name title description picture accent creator admins created members bans } joined banned images slow workTarget workSince workRevision}}";
     /// The unit index and the response key of each field: what the path
@@ -197,7 +197,7 @@ pub mod detail {
         /// `description`
         pub description: ::std::string::String,
         /// `picture`
-        pub picture: ::std::string::String,
+        pub picture: ::std::vec::Vec<u8>,
         /// `accent`
         pub accent: u32,
         /// `creator`

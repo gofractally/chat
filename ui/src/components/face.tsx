@@ -12,7 +12,7 @@ import { useEffect, useState } from "react";
 import { useChat } from "../hooks/use-chat";
 import { blobUrl } from "../hooks/use-blob";
 import { hueOf, identicon } from "../lib/identicon";
-import { type ChatPlugin, type Hex, fromHex } from "../plugin";
+import { type ChatPlugin, type Hex } from "../plugin";
 
 export const pictureUrl = (avatar: string): string => (avatar.startsWith("/") ? `/proxy/profiles${avatar}` : avatar);
 
@@ -56,7 +56,7 @@ const pictureOf = (plugin: ChatPlugin, conv: Hex, hash: string): Promise<string>
         url = plugin.call("group_picture", { conv }).then((picture) => {
             // (Another picture was set between the list's answer and this one: that one is not this hash's.)
             if (picture.hash !== hash) throw new Error("the group's picture changed");
-            return blobUrl(fromHex(picture.bytes), picture.mime);
+            return blobUrl(picture.bytes, picture.mime);
         });
         drawn.set(hash, url);
         url.catch(() => drawn.delete(hash));

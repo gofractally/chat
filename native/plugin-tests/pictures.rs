@@ -40,15 +40,11 @@ fn pixels(seed: u8, len: usize) -> Vec<u8> {
         .collect()
 }
 
-fn hash_of(bytes: &[u8]) -> String {
-    hex(&digest(b"", bytes))
+fn hash_of(bytes: &[u8]) -> Vec<u8> {
+    digest(b"", bytes).to_vec()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn group(peer: &Peer, name: &str, with: &[&str], picture: Option<&[u8]>) -> String {
+fn group(peer: &Peer, name: &str, with: &[&str], picture: Option<&[u8]>) -> [u8; 16] {
     peer.call(
         "create_group",
         (
@@ -62,24 +58,28 @@ fn group(peer: &Peer, name: &str, with: &[&str], picture: Option<&[u8]>) -> Stri
     )
 }
 
-fn set(peer: &Peer, conv: &str, bytes: &[u8]) -> Result<(), String> {
+fn set(peer: &Peer, conv: &[u8], bytes: &[u8]) -> Result<(), String> {
     peer.try_done(
         "set_group_picture",
-        (conv.to_string(), bytes.to_vec(), "image/webp".to_string()),
+        (
+            common::fixed(conv),
+            bytes.to_vec(),
+            "image/webp".to_string(),
+        ),
     )
 }
 
 /// What a device shows as the group's picture: the hash its list and its sheet say (the same), and the bytes.
-fn shown(peer: &Peer, conv: &str) -> Option<(String, Vec<u8>)> {
+fn shown(peer: &Peer, conv: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let (line, info) = (peer.conv(conv).unwrap().picture, peer.info(conv).picture);
     assert_eq!(line, info, "{}: the list and the sheet", peer.user);
-    let got = peer.try_call::<_, Picture>("group_picture", (conv.to_string(),));
+    let got = peer.try_call::<_, Picture>("group_picture", (common::fixed(conv),));
     match line {
         Some(hash) => {
             let got = got.unwrap_or_else(|error| panic!("{}: {error}", peer.user));
             assert_eq!(
-                (got.hash.as_str(), got.mime.as_str()),
-                (hash.as_str(), "image/webp")
+                (got.hash.as_slice(), got.mime.as_str()),
+                (hash.as_slice(), "image/webp")
             );
             assert_eq!(
                 hash_of(&got.bytes),
@@ -100,12 +100,15 @@ fn shown(peer: &Peer, conv: &str) -> Option<(String, Vec<u8>)> {
     }
 }
 
-/// The lines that say the picture changed: (who, the new one's hash; empty: taken away).
-fn changes(peer: &Peer, conv: &str) -> Vec<(String, String)> {
+/// The lines that say the picture changed: (who, the new one's hash; None: taken away).
+fn changes(peer: &Peer, conv: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
     peer.lines(conv)
         .into_iter()
         .filter(|line| line.kind == "group" && line.note == "picture")
-        .map(|line| (line.from, line.text))
+        .map(|line| {
+            assert!(line.text.is_empty(), "a picture change has no text payload");
+            (line.from, line.picture_hash)
+        })
         .collect()
 }
 
@@ -114,13 +117,6 @@ fn identity(user: &str) -> Identity {
         &<[u8; 32]>::try_from(seed(user)).unwrap(),
         &[0xc0, 0xff, 0xee],
     )
-}
-
-fn id_of(conv: &str) -> [u8; 16] {
-    let bytes: Vec<u8> = (0..16)
-        .map(|at| u8::from_str_radix(&conv[2 * at..2 * at + 2], 16).unwrap())
-        .collect();
-    bytes.try_into().unwrap()
 }
 
 #[test]
@@ -155,7 +151,7 @@ fn a_picture_set_when_the_group_is_made_is_the_same_on_every_members_device() {
         );
         assert_eq!(
             changes(peer, &conv),
-            [("alice".to_string(), hash_of(&first))],
+            [("alice".to_string(), Some(hash_of(&first)))],
             "{}",
             peer.user
         );
@@ -210,7 +206,7 @@ fn any_member_changes_it_later_everybody_sees_who_and_it_can_be_taken_away() {
         );
         assert_eq!(
             changes(peer, &conv),
-            [("bob".to_string(), hash_of(&first))],
+            [("bob".to_string(), Some(hash_of(&first)))],
             "{}",
             peer.user
         );
@@ -231,7 +227,7 @@ fn any_member_changes_it_later_everybody_sees_who_and_it_can_be_taken_away() {
         );
         assert_eq!(
             changes(peer, &conv).last().unwrap(),
-            &("carol".to_string(), hash_of(&second)),
+            &("carol".to_string(), Some(hash_of(&second))),
             "{}",
             peer.user
         );
@@ -243,7 +239,7 @@ fn any_member_changes_it_later_everybody_sees_who_and_it_can_be_taken_away() {
         assert_eq!(shown(peer, &conv), None, "{}", peer.user);
         assert_eq!(
             changes(peer, &conv).last().unwrap(),
-            &("alice".to_string(), String::new()),
+            &("alice".to_string(), None),
             "{}",
             peer.user
         );
@@ -266,7 +262,7 @@ fn any_member_changes_it_later_everybody_sees_who_and_it_can_be_taken_away() {
         .unwrap_err()
         .contains("image/webp"));
     assert!(alice
-        .try_call::<_, String>(
+        .try_call::<_, [u8; 16]>(
             "create_group",
             (
                 "Big".to_string(),
@@ -317,8 +313,8 @@ fn a_member_added_later_gets_the_current_picture_with_the_log() {
     assert_eq!(
         changes(&carol, &conv),
         [
-            ("alice".to_string(), hash_of(&old)),
-            ("bob".to_string(), hash_of(&current))
+            ("alice".to_string(), Some(hash_of(&old))),
+            ("bob".to_string(), Some(hash_of(&current)))
         ]
     );
     assert_eq!(changes(&carol, &conv), changes(&alice, &conv));
@@ -390,7 +386,7 @@ fn bytes_that_are_not_what_the_signed_operation_names_are_refused() {
     // The operation is bob's and stands (the log says he changed it); no bytes were taken, so no picture is shown.
     assert_eq!(
         changes(&alice, &conv),
-        [("bob".to_string(), hash_of(&real))]
+        [("bob".to_string(), Some(hash_of(&real)))]
     );
     assert_eq!(shown(&alice, &conv), None);
     assert_eq!(shown(&bob, &conv).unwrap().0, hash_of(&real));
@@ -417,7 +413,7 @@ fn somebody_who_is_not_a_member_cannot_change_it() {
     // ... and an operation she signs herself, with its bytes, sealed to the members, changes nothing.
     let (her, hers) = (account("carol"), identity("carol"));
     let bytes = pixels(9, 100);
-    let op = Group::new(id_of(&conv)).make_op(
+    let op = Group::new(conv).make_op(
         &hers,
         her,
         1,
@@ -429,7 +425,7 @@ fn somebody_who_is_not_a_member_cannot_change_it() {
     let op = chat_core::group::sign_op(&hers, op.op, her, 1);
     let forged = Message {
         id: [5; 16],
-        conv: id_of(&conv),
+        conv,
         sent_ms: 9_999,
         body: Body::Picture(GroupPicture { op, bytes }),
     };

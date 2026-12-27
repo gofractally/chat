@@ -8,7 +8,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|window| window == needle)
 }
 
-fn two() -> (World, Peer, Peer, String) {
+fn two() -> (World, Peer, Peer, [u8; 16]) {
     let world = World::new();
     let (alice, bob) = (world.member("alice"), world.member("bob"));
     let conv = alice.open_dm("bob");
@@ -34,7 +34,7 @@ fn everything_is_there_after_a_restart_with_the_seed_and_the_rows_are_ciphertext
 
     // What the host kept: no text, no account, no conversation id in any row of any table.
     let kept: Store = alice.stop();
-    let conv_bytes = psio::hex::from_hex(&conv).unwrap();
+    let conv_bytes = conv;
     let mut rows = 0;
     for (table, content) in &kept.tables {
         for (key, value) in content {
@@ -46,7 +46,7 @@ fn everything_is_there_after_a_restart_with_the_seed_and_the_rows_are_ciphertext
                     b"bob",
                     &account("bob").to_le_bytes(),
                     &conv_bytes,
-                    &psio::hex::from_hex(&sent).unwrap(),
+                    &sent,
                 ] {
                     assert!(
                         !contains(bytes, needle),
@@ -160,7 +160,7 @@ fn a_declined_request_is_deleted_and_what_comes_later_is_dropped_until_the_user_
     let conv = carol.open_dm("bob");
     carol.send(&conv, "buy now");
     world.settle(&[&bob, &carol]);
-    assert!(bob.try_done("decline_request", ("00".repeat(16),)).is_err());
+    assert!(bob.try_done("decline_request", ([0u8; 16],)).is_err());
     bob.done("decline_request", (conv.clone(),));
     assert!(bob.convs().is_empty());
     carol.send(&conv, "last chance");

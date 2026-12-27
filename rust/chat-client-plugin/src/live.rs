@@ -33,7 +33,7 @@
 //! Nothing here reads a clock or starts a timer.
 
 use crate::api::live::TOO_MUCH;
-use crate::engine::{self, hex};
+use crate::engine;
 use crate::query::Asked;
 use crate::{query, store};
 use chat_core::Id;
@@ -183,7 +183,7 @@ fn too_large(answer: &[u8]) -> bool {
 fn by_size(
     query: &[u8],
     user: &str,
-    device: &Option<String>,
+    device: &Option<Vec<u8>>,
     reader: &Rc<RefCell<query::Reader>>,
     fields: BTreeSet<Asked>,
 ) -> Vec<Asked> {
@@ -223,7 +223,7 @@ fn by_size(
 async fn evaluate(query: &[u8], reader: &Rc<RefCell<query::Reader>>) -> Result<Live> {
     let user = host::user();
     // What this evaluation read for the query: the device's row, once, and each chunk, once.
-    let device: RefCell<Option<String>> = RefCell::new(None);
+    let device: RefCell<Option<Vec<u8>>> = RefCell::new(None);
     let given: RefCell<BTreeSet<(Id, u32)>> = RefCell::new(BTreeSet::new());
     // BEFORE ANYTHING IS READ: what was read of a conversation stands unless THAT conversation changed.
     reader.borrow_mut().look();
@@ -250,7 +250,7 @@ async fn worded_once(
     query: &[u8],
     user: &str,
     reader: &Rc<RefCell<query::Reader>>,
-    device: &RefCell<Option<String>>,
+    device: &RefCell<Option<Vec<u8>>>,
     given: &RefCell<BTreeSet<(Id, u32)>>,
 ) -> Result<Option<Live>> {
     let limits = Limits {
@@ -320,8 +320,7 @@ async fn worded_once(
             let id = pcp::Table::<store::Device>::new()
                 .get(&user.to_string())
                 .await?
-                .map(|row| hex(&row.id))
-                .unwrap_or_default();
+                .map(|row| row.id.to_vec()).unwrap_or_default();
             *device.borrow_mut() = Some(id);
             progress = true;
         }
