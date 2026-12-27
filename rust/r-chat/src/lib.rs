@@ -209,6 +209,30 @@ mod service {
 
     #[cfg(test)]
     #[test]
+    fn similar_names_do_not_collapse_discovery_onto_one_page() {
+        use chat::tables::{discovery_slot, name_slot};
+        assert_eq!(
+            psio::hex::to_hex_lower(&discovery_slot("alice".parse().unwrap())),
+            "2bd806c97f0e00af1a1fc3328fa763a9269723c8"
+        );
+        assert_eq!(discovery_slot("alice+1".parse().unwrap()), name_slot("alice+1"));
+        let mut slots: Vec<_> = (0..100_000)
+            .map(|n| {
+                let key = name_slot(&format!("p{n}"));
+                u64::from_be_bytes(key[..8].try_into().unwrap())
+            })
+            .collect();
+        slots.sort_unstable();
+        // No seek target receives even 0.1% of the cursor space on this roster.
+        let bound = u64::MAX / 1000;
+        assert!(slots[0].wrapping_sub(*slots.last().unwrap()) < bound);
+        for pair in slots.windows(2) {
+            assert!(pair[0] < pair[1] && pair[1] - pair[0] < bound);
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
     fn room_pql_is_prepared_from_this_schema() {
         use psio::graphql::{codegen, schema_of, Variables};
         let schema = schema_of::<Query>().unwrap();
@@ -656,7 +680,7 @@ mod service {
         /// samples published keys. Avoid directing every joiner to the creator.
         fn roomPeers(&self, name: String, start: u64, limit: i32) -> Answer<Vec<String>> {
             let user = self.user.ok_or("Sign in to Chat")?;
-            let room = room(&name).ok_or("Room not found")?;
+            room(&name).ok_or("Room not found")?;
             if !eligible(&name, user) {
                 return Err("Join this room first".into());
             }
@@ -676,21 +700,24 @@ mod service {
                 }
                 result.len() >= limit
             };
-            let first = AccountNumber::new(start);
+            // A compact random seek supplies the high 64 bits of a 160-bit slot.
+            let mut slot = [0u8; 20];
+            slot[..8].copy_from_slice(&start.to_be_bytes());
             if chat::the_default_room(&name) {
-                let index = keys.get_index_pk();
+                let index = keys.get_index_by_sample();
+                let start = (slot, AccountNumber::new(0));
                 let rows = index
-                    .range(first..)
-                    .chain(index.range(..first))
+                    .range(start..)
+                    .chain(index.range(..start))
                     .take(MAX_SCAN);
                 rows.map(|row| row.account).any(&mut accept);
             } else {
                 let members = MemberTable::with_service(CHAT);
-                let index = members.get_index_pk();
-                let begin = (name.clone(), first);
+                let index = members.get_index_by_sample();
+                let begin = (name.clone(), slot, AccountNumber::new(0));
                 let rows = index
-                    .range(begin.clone()..=(name.clone(), AccountNumber::MAX))
-                    .chain(index.range((name.clone(), AccountNumber::new(0))..begin))
+                    .range(begin.clone()..=(name.clone(), [u8::MAX; 20], AccountNumber::MAX))
+                    .chain(index.range((name.clone(), [0; 20], AccountNumber::new(0))..begin))
                     .take(MAX_SCAN);
                 rows.map(|row| row.account).any(&mut accept);
             }

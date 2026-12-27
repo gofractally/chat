@@ -70,7 +70,29 @@ pub fn expired(expires: u32, now: u32) -> bool {
 
 #[psibase::service_tables]
 pub mod tables {
-    use psibase::AccountNumber;
+    use psibase::{AccountNumber, ServiceWrapper};
+
+    // Only the discovery index uses this prefix. The full account number
+    // is a tie-break so equal prefixes can never merge two memberships.
+    pub fn name_slot(name: &str) -> [u8; 20] {
+        let mut slot = [0; 20];
+        slot.copy_from_slice(&psibase::sha256(name.as_bytes())[..20]);
+        slot
+    }
+
+    pub fn discovery_slot(account: AccountNumber) -> [u8; 20] {
+        // Hashed IDs print as a diagnostic number. Resolve the registered
+        // spelling, including any numbered subaccount, before hashing.
+        let name = if account.is_hashed() {
+            let Some(row) = psibase::services::accounts::Wrapper::call().getAccount(account) else {
+                psibase::abort_message("Unknown Chat account");
+            };
+            row.display_name()
+        } else {
+            account.to_string()
+        };
+        name_slot(&name)
+    }
 
     /// An account's public chat keys. Public.
     #[table(name = "KeysTable", index = 0)]
@@ -97,6 +119,14 @@ pub mod tables {
         pub sign_key: Vec<u8>,
         /// The time of the block that set them, in seconds.
         pub set_at: u32,
+        pub slot: [u8; 20],
+    }
+
+    impl Keys {
+        #[secondary_key(1)]
+        fn by_sample(&self) -> ([u8; 20], AccountNumber) {
+            (self.slot, self.account)
+        }
     }
 
     /// The id of the last mail stored: one row.
@@ -269,6 +299,7 @@ pub mod tables {
     pub struct Member {
         pub room: String,
         pub account: AccountNumber,
+        pub slot: [u8; 20],
     }
     impl Member {
         #[primary_key]
@@ -280,6 +311,11 @@ pub mod tables {
         #[secondary_key(1)]
         fn by_account(&self) -> (AccountNumber, String) {
             (self.account, self.room.clone())
+        }
+
+        #[secondary_key(2)]
+        fn by_sample(&self) -> (String, [u8; 20], AccountNumber) {
+            (self.room.clone(), self.slot, self.account)
         }
     }
 
@@ -708,6 +744,7 @@ pub mod service {
         stored(members.put(&Member {
             room: room.name.clone(),
             account: creator,
+            slot: discovery_slot(creator),
         }));
         told_room(&room);
         told_member(&room, creator, true);
@@ -883,6 +920,7 @@ pub mod service {
         stored(members.put(&Member {
             room: name.clone(),
             account,
+            slot: discovery_slot(account),
         }));
         room.members = count;
         put_counted(&rooms, &room, count - 1);
@@ -1007,6 +1045,7 @@ pub mod service {
             enc_key: encKey,
             sign_key: signKey,
             set_at: now(),
+            slot: discovery_slot(account),
         };
         stored(keys.put(&row));
         let event = events::KeysChanged {

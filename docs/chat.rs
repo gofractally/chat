@@ -171,6 +171,7 @@ struct AccountNumber;
 /// @field enc_key Compressed P-256 encryption public key.
 /// @field sign_key Compressed P-256 signing public key.
 /// @field set_at Publication block time in seconds.
+/// @field slot First 160 bits of SHA-256 of the registered account name for sampling the network room.
 struct Keys;
 
 /// Singleton sequence for mail delivery.
@@ -227,6 +228,7 @@ struct Policy;
 /// @type Member
 /// @field room Exact room name in the registry.
 /// @field account Member account.
+/// @field slot First 160 bits of SHA-256 of the registered account name for sampling this room.
 struct Member;
 
 /// One active exclusion from a room.
