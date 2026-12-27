@@ -5,7 +5,7 @@
 //! acknowledgement looks for its mails only as far as the last of them.
 //!
 //! What can be seen from outside of a mail being opened: its sender's key is asked for where it is not
-//! pinned, and a mail that opens is looked for in the replay set (one row of the table `Env`).
+//! pinned, and a mail that opens is looked for in the replay set (one row of the table `Replay`).
 //!
 //! EVERY TEST IS PLAYED TWICE ([`both`]): signed in with a name whose number gives the name back, and
 //! with one that is hashed.
@@ -130,7 +130,9 @@ fn replay_reads(peer: &Peer, from: usize) -> usize {
     peer.on(move |host| {
         host.reads[from..]
             .iter()
-            .filter(|(table, _)| table == "Env")
+            .filter(|(table, _)| {
+                table == <chat_client_plugin::store::Replay as psibase_client_plugin::Row>::NAME
+            })
             .count()
     })
 }
