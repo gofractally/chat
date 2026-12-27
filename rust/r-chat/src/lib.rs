@@ -74,13 +74,13 @@ mod service {
     /// error, in these words, and the field is null.
     type Answer<T> = Result<T, String>;
 
-    /// An account's public chat keys. A key is 33 bytes, as hex.
+    /// An account's public chat keys. A key is 33 bytes.
     #[derive(psio::GraphqlObject)]
     pub struct Keys {
         pub account: AccountNumber,
         pub version: u32,
-        pub enc_key: String,
-        pub sign_key: String,
+        pub enc_key: Vec<u8>,
+        pub sign_key: Vec<u8>,
         pub set_at: u32,
     }
 
@@ -94,7 +94,7 @@ mod service {
         pub keys: Option<Keys>,
     }
 
-    /// A mail in a reader's inbox. `body`: the sealed bytes, as hex.
+    /// A mail in a reader's inbox. `body`: the sealed bytes.
     #[derive(psio::GraphqlObject)]
     pub struct Mail {
         pub id: u64,
@@ -102,7 +102,7 @@ mod service {
         pub sent: u32,
         pub expires: u32,
         pub size: u32,
-        pub body: String,
+        pub body: Vec<u8>,
     }
 
     /// A room of the registry, as `chat` keeps it. `name`: its name, text
@@ -337,6 +337,41 @@ mod service {
         assert_eq!(std::fs::read_to_string(query).unwrap(), sdl);
     }
 
+    #[cfg(test)]
+    #[test]
+    fn direct_pql_is_prepared_from_this_schema() {
+        use psio::graphql::{codegen, schema_of, Variables};
+        let schema = schema_of::<Query>().unwrap();
+        let mut output = String::from("// Prepared from r-chat. Regenerate with direct_pql_is_prepared_from_this_schema.\n");
+        for (name, query) in [
+            ("keys", "query($accounts:[AccountNumber!]!){keysOf(accounts:$accounts){account version encKey signKey}}"),
+            ("accounts", "query($accounts:[AccountNumber!]!){accountsOf(accounts:$accounts){account exists keys{account version encKey signKey}}}"),
+            ("inbox", "query($user:AccountNumber!,$after:String){inbox(user:$user,first:50,after:$after){edges{node{id from sent expires size body}} pageInfo{hasNextPage endCursor}}}"),
+            ("heads", "query($user:AccountNumber!,$after:String){inbox(user:$user,first:50,after:$after){edges{node{id from sent expires size}} pageInfo{hasNextPage endCursor}}}"),
+            ("mail", "query($user:AccountNumber!,$id:UInt64!){mail(user:$user,id:$id){id from sent expires size body}}"),
+            ("pulse", "query{headBlock}"),
+        ] {
+            let options = codegen::Options {
+                name,
+                visibility: "pub",
+                scalars: &[("AccountNumber", "::psibase::AccountNumber")],
+                psio: "::psio",
+            };
+            output.push_str(&codegen::rust_module(&schema, query, None, &Variables::new(), &options).unwrap());
+        }
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = if base.ends_with("query-service") {
+            "client-plugin/src/direct_pql.rs"
+        } else {
+            "chat-client-plugin/src/direct_pql.rs"
+        };
+        let file = base.parent().unwrap().join(path);
+        if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+            std::fs::write(&file, &output).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), output);
+    }
+
     /// The room of this name; text that can be no room's name is no room's.
     fn room(name: &String) -> Option<Room> {
         if !a_room_name(name) {
@@ -503,8 +538,8 @@ mod service {
             table.get_index_pk().get(&account).map(|row| Keys {
                 account: row.account,
                 version: row.version,
-                enc_key: psio::hex::to_hex_lower(&row.enc_key),
-                sign_key: psio::hex::to_hex_lower(&row.sign_key),
+                enc_key: row.enc_key,
+                sign_key: row.sign_key,
                 set_at: row.set_at,
             })
         }
@@ -533,7 +568,7 @@ mod service {
                 sent: head.sent,
                 expires: head.expires,
                 size: head.size,
-                body: psio::hex::to_hex_lower(&body.body),
+                body: body.body,
             })
         }
     }

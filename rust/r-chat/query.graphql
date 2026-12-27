@@ -118,12 +118,12 @@ type Query {
   myRooms(user: AccountNumber!, first: Int, after: String): RoomConnection
 }
 
-"An account's public chat keys. A key is 33 bytes, as hex."
+"An account's public chat keys. A key is 33 bytes."
 type Keys {
   account: AccountNumber!
   version: Int!
-  encKey: String!
-  signKey: String!
+  encKey: [Int!]!
+  signKey: [Int!]!
   setAt: Int!
 }
 
@@ -149,14 +149,14 @@ type MailEdge {
   cursor: String!
 }
 
-"A mail in a reader's inbox. `body`: the sealed bytes, as hex."
+"A mail in a reader's inbox. `body`: the sealed bytes."
 type Mail {
   id: UInt64!
   from: AccountNumber!
   sent: Int!
   expires: Int!
   size: Int!
-  body: String!
+  body: [Int!]!
 }
 
 type PageInfo {

@@ -134,8 +134,7 @@
         "event_wire",
         "profiles-client-api",
         "contacts-client-api",
-        "ipfs-client-api",
-        "serde_json"
+        "ipfs-client-api"
       ]
     },
     {

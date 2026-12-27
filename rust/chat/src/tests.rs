@@ -280,8 +280,8 @@ struct Held {
     sent: u32,
     expires: u32,
     size: u32,
-    /// As hex.
-    body: String,
+    /// The encrypted bytes as the service returns them.
+    body: Vec<u8>,
 }
 
 const MAIL_FIELDS: &str = "id from sent expires size body";
@@ -295,7 +295,7 @@ fn held(node: &serde_json::Value) -> (u64, Held) {
             sent: field("sent"),
             expires: field("expires"),
             size: field("size"),
-            body: node["body"].as_str().unwrap().to_string(),
+            body: serde_json::from_value(node["body"].clone()).unwrap(),
         },
     )
 }
@@ -571,7 +571,7 @@ fn a_mail_is_stored_for_its_recipients_and_told_to_exactly_them(chain: psibase::
                 sent: at,
                 expires: at + 3600,
                 size: 10,
-                body: psio::hex::to_hex_lower(b"sealed one")
+                body: b"sealed one".to_vec()
             }
         )
     );
@@ -601,7 +601,7 @@ fn a_small_body_travels_in_its_event_and_a_larger_one_does_not(chain: psibase::C
     // What the event did not carry is read by its id.
     assert_eq!(
         mail(&chain, bob, second.id).unwrap().1.body,
-        psio::hex::to_hex_lower(&large)
+        large
     );
     Ok(())
 }
@@ -663,7 +663,7 @@ fn a_body_is_1_to_16384_bytes(chain: psibase::Chain) -> Outcome {
     assert_eq!(body(&chain, id), Some(largest.clone()));
     assert_eq!(
         mail(&chain, bob, id).unwrap().1.body,
-        psio::hex::to_hex_lower(&largest)
+        largest
     );
     assert_eq!(send(&chain, alice, &[bob], 0, &[9])?, id + 1);
     Ok(())
@@ -1157,7 +1157,7 @@ fn an_inbox_and_a_mail_are_answered_to_their_user_only(chain: psibase::Chain) ->
     );
     assert_eq!(
         answer(&chain, Some(bob), &one)["mail"]["body"],
-        psio::hex::to_hex_lower(b"sealed")
+        serde_json::json!(b"sealed")
     );
     // A mail that is another's, or nobody's, is none to the one who asks about its own.
     assert_eq!(mail(&chain, carol, id), None);
@@ -1185,7 +1185,7 @@ fn the_key_directory_is_public(chain: psibase::Chain) -> Outcome {
         let data = answer(&chain, asker, "query { keys(account: \"bob\") { account version encKey signKey setAt } none: keys(account: \"mallory\") { version } }");
         assert_eq!(
             data["keys"],
-            serde_json::json!({"account": "bob", "version": 1, "encKey": psio::hex::to_hex_lower(&key(1)), "signKey": psio::hex::to_hex_lower(&key(11)), "setAt": at})
+            serde_json::json!({"account": "bob", "version": 1, "encKey": key(1), "signKey": key(11), "setAt": at})
         );
         assert!(data["none"].is_null());
     }
@@ -1196,9 +1196,9 @@ fn the_key_directory_is_public(chain: psibase::Chain) -> Outcome {
     assert_eq!(
         data["keysOf"],
         serde_json::json!([
-            {"account": "bob", "version": 2, "encKey": psio::hex::to_hex_lower(&key(4))},
+            {"account": "bob", "version": 2, "encKey": key(4)},
             null,
-            {"account": "alice", "version": 1, "encKey": psio::hex::to_hex_lower(&key(0))},
+            {"account": "alice", "version": 1, "encKey": key(0)},
             null,
         ])
     );
@@ -1252,7 +1252,7 @@ fn an_account_is_known_to_exist_whether_or_not_it_has_chat_keys(chain: psibase::
         );
         assert_eq!(
             data["ready"],
-            serde_json::json!({"account": "bob", "exists": true, "keys": {"account": "bob", "version": 1, "encKey": psio::hex::to_hex_lower(&key(1)), "signKey": psio::hex::to_hex_lower(&key(11))}})
+            serde_json::json!({"account": "bob", "exists": true, "keys": {"account": "bob", "version": 1, "encKey": key(1), "signKey": key(11)}})
         );
         assert_eq!(
             data["unopened"],
@@ -1283,7 +1283,7 @@ fn an_account_is_known_to_exist_whether_or_not_it_has_chat_keys(chain: psibase::
     let data = answer(&chain, None, "query { accountsOf(accounts: [\"mallory\", \"nobody\"]) { exists keys { version encKey } } }");
     assert_eq!(
         data["accountsOf"],
-        serde_json::json!([{"exists": true, "keys": {"version": 1, "encKey": psio::hex::to_hex_lower(&key(7))}}, {"exists": true, "keys": null}])
+        serde_json::json!([{"exists": true, "keys": {"version": 1, "encKey": key(7)}}, {"exists": true, "keys": null}])
     );
     let names = |count: usize| {
         (0..count)
@@ -1358,7 +1358,7 @@ fn an_inbox_is_read_a_page_at_a_time_in_the_order_of_ids(chain: psibase::Chain) 
             sent: head(&chain, 3).unwrap().sent,
             expires: head(&chain, 3).unwrap().expires,
             size: 1,
-            body: "01".into()
+            body: vec![1]
         }
     );
     let second = inbox_page(&chain, bob, ", first: 3, after: \"0000000000000005\"");
@@ -1451,7 +1451,7 @@ fn a_page_of_an_inbox_holds_at_most_50_mails_and_256_kib_of_bodies(
         (rows.len(), rows[0].0, info["hasNextPage"].clone()),
         (4, 17, false.into())
     );
-    assert!(rows.iter().all(|(_, row)| row.body.len() == 2 * MAX_BODY));
+    assert!(rows.iter().all(|(_, row)| row.body.len() == MAX_BODY));
     // A page is held to its bytes, never to nothing: one mail is always returned.
     assert_eq!(inbox_page(&chain, bob, ", first: 1").0.len(), 1);
 
@@ -1601,7 +1601,7 @@ fn apply(inbox: &mut BTreeMap<u64, Held>, fetch: &mut Vec<u64>, event: &Event) {
                 sent: mail.sent,
                 expires: mail.expires,
                 size: mail.size,
-                body: psio::hex::to_hex_lower(&mail.body),
+                body: mail.body.clone(),
             };
             inbox.insert(mail.id, row);
         }
@@ -1721,27 +1721,26 @@ fn an_inbox_and_its_events_give_the_inbox_again(chain: psibase::Chain) -> Outcom
 
 // ------------------------------------------------- the client plugin's queries
 
-/// The client plugin's one module of query text and answer reading, from
+/// The client plugin's prepared requests and answer readers, from
 /// its source: the plugin imports its host and cannot be linked here.
 #[path = "../../client-plugin/src/answers.rs"]
 #[allow(dead_code)]
 mod answers;
 
-/// A text of the plugin's, asked as its host asks it (GraphQL text,
-/// compiled, the pql answer written as a GraphQL response's JSON): the
-/// answer's bytes, for the plugin's own readers.
-fn plugin_asks(chain: &Chain, user: AccountNumber, query: &str) -> Vec<u8> {
-    serde_json::to_vec(&ask(chain, Some(user), query)).unwrap()
+/// Exercise the same prepared bytes used by the plugin, including login.
+fn plugin_asks(chain: &Chain, user: AccountNumber, query: &psibase_client_plugin::Result<Vec<u8>>) -> Vec<u8> {
+    let login = chain.login(user, CHAT).unwrap();
+    door(chain, &login, false, psio::graphql::Post::Query(query.as_ref().unwrap())).unwrap()
 }
 
-/// Every query text the client plugin sends is answered by the real query
+/// Every prepared query the client plugin sends is answered by the real query
 /// service, and the plugin's readers take the answers: the key directory
 /// (in the order asked, none for an account without keys), the inbox a
 /// page at a time by its cursor (60 mails: 50 and 10), one mail by its id,
 /// and the subscription's query. What is refused is a failure in the
 /// service's words, not an empty answer.
 #[psibase::test_case(packages("Chat"))]
-fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
+fn the_client_plugins_prepared_queries_are_answered_and_its_readers_take_the_answers(
     chain: psibase::Chain,
 ) -> Outcome {
     let [alice, bob, carol, _mallory] = people(&chain)?;
@@ -1868,7 +1867,7 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
     let first = answers::read_inbox(&plugin_asks(
         &chain,
         bob,
-        &answers::inbox("bob", None, true),
+        &answers::inbox("bob", None),
     ))
     .unwrap();
     assert_eq!(
@@ -1878,7 +1877,7 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
     let second = answers::read_inbox(&plugin_asks(
         &chain,
         bob,
-        &answers::inbox("bob", first.end.as_deref(), true),
+        &answers::inbox("bob", first.end.as_deref()),
     ))
     .unwrap();
     assert_eq!((second.mails.len(), second.more), (10, false));
@@ -1891,10 +1890,10 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
         assert!(row.expires > row.sent);
     }
     // Without the bodies: the same mails.
-    let heads = answers::read_inbox(&plugin_asks(
+    let heads = answers::read_heads(&plugin_asks(
         &chain,
         bob,
-        &answers::inbox("bob", None, false),
+        &answers::heads("bob", None),
     ))
     .unwrap();
     assert_eq!(
@@ -1910,7 +1909,7 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
     let none = answers::read_inbox(&plugin_asks(
         &chain,
         carol,
-        &answers::inbox("carol", None, true),
+        &answers::inbox("carol", None),
     ))
     .unwrap();
     assert_eq!((none.mails.len(), none.more), (0, false));
@@ -1929,10 +1928,10 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
         answers::read_mail(&plugin_asks(&chain, bob, &answers::mail("bob", *id))).unwrap(),
         None
     );
-    let left = answers::read_inbox(&plugin_asks(
+    let left = answers::read_heads(&plugin_asks(
         &chain,
         bob,
-        &answers::inbox("bob", None, false),
+        &answers::heads("bob", None),
     ))
     .unwrap();
     assert!(left.mails.iter().all(|row| row.id != *id) && left.mails.len() == 50 && left.more);
@@ -1941,7 +1940,7 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
     let refused = answers::read_inbox(&plugin_asks(
         &chain,
         carol,
-        &answers::inbox("bob", None, true),
+        &answers::inbox("bob", None),
     ));
     assert!(refused.is_err(), "{refused:?}");
     assert!(answers::read_mail(&plugin_asks(
@@ -1953,7 +1952,7 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
 
     // What a subscription asks.
     assert!(
-        answers::data(&plugin_asks(&chain, bob, answers::PULSE)).unwrap()["headBlock"].is_number()
+        answers::read_pulse(&plugin_asks(&chain, bob, &answers::pulse())).unwrap() > 0
     );
     Ok(())
 }

@@ -193,8 +193,8 @@ fn an_inbox_of_sixty_mails_is_read_in_pages_at_start_and_acknowledged_in_one_tra
     let pages = world.chain(|chain| {
         chain.queries[before.1..]
             .iter()
-            .filter(|(user, query)| user == "bob" && query.contains("inbox("))
-            .map(|(_, query)| query.contains("after:"))
+            .filter(|(user, query)| user == "bob" && matches!(query,common::DirectQuery::Inbox(_)))
+            .map(|(_, query)| matches!(query,common::DirectQuery::Inbox(Some(_))))
             .collect::<Vec<_>>()
     });
     assert_eq!(pages, [false, true], "50 and then the 10 after them");

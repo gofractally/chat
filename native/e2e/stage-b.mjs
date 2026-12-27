@@ -76,6 +76,7 @@ const chat = (query, token) => {
     if (answer.errors?.length) throw new Error(`chat's query service: ${answer.errors[0].message}`);
     return answer.data;
 };
+const isKey = (key) => Array.isArray(key) && key.length === 33 && [2, 3].includes(key[0]) && key.every(b => Number.isInteger(b) && b >= 0 && b <= 255);
 const keysOf = (account) => chat(`{ keys(account: "${account}") { account version encKey signKey setAt } }`).keys;
 /**
  * The mails in the account's inbox on the chain, asked AS THE ACCOUNT: with a token the device's own host sent the
@@ -284,7 +285,7 @@ try {
         told[name] = saidAsked(name);
         await step(`A: the chain has ${name}'s chat keys (query keys, as nobody)`, async () => {
             const row = keysOf(name);
-            hold(row && row.version === 1 && /^[0-9a-f]{66}$/.test(row.encKey) && /^[0-9a-f]{66}$/.test(row.signKey), `the row: ${JSON.stringify(row)}`);
+            hold(row && row.version === 1 && isKey(row.encKey) && isKey(row.signKey), `the row: ${JSON.stringify(row)}`);
             d.keys = row;
             return `version ${row.version}, enc ${row.encKey.slice(0, 12)}…, sign ${row.signKey.slice(0, 12)}…`;
         });
@@ -538,7 +539,7 @@ try {
         const gate = await gateOf(B);
         hold(!gate, `Chat stands at ${gate}`);
         const now = keysOf(bob);
-        hold(now.version === before4b.keys.version && now.encKey === before4b.keys.encKey && now.signKey === before4b.keys.signKey && now.setAt === before4b.keys.setAt, `the key row changed: ${JSON.stringify(before4b.keys)} -> ${JSON.stringify(now)}`);
+        hold(now.version === before4b.keys.version && Buffer.from(now.encKey).equals(Buffer.from(before4b.keys.encKey)) && Buffer.from(now.signKey).equals(Buffer.from(before4b.keys.signKey)) && now.setAt === before4b.keys.setAt, `the key row changed: ${JSON.stringify(before4b.keys)} -> ${JSON.stringify(now)}`);
         const transactions = B.pushed.length;
         const q = (asked[bob] ?? []).slice(from);
         return `the list is shown (no "mismatch" or "lost" screen); the chain's key row is the same (version ${now.version}, set at ${now.setAt}); this device pushed ${transactions} transaction(s) to get here; opening took ${(B.opened / 1000).toFixed(1)} s; asked ${q.length} question(s)${q.length ? `: ${q.map((x) => x.app).join(", ")}` : ""}`;

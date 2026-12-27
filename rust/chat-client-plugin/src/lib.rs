@@ -2,7 +2,7 @@
 //!
 //! The app's whole client side, the same bytes under any client.
 //!
-//! - [`answers`]: the one module of query text and answer parsing.
+//! - [`answers`]: the prepared queries and typed answers for private conversations.
 //! - [`badge`]: what waits for the person, for the app's icon: the count and the notices.
 //! - [`store`]: the sealed tables on the device.
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.

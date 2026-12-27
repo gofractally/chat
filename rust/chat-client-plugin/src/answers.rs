@@ -1,15 +1,13 @@
-//! The one module of query text and answer parsing: what is asked of
-//! Chat's query service (`r-chat`), and what its answers are. Nothing else
-//! in the plugin, and nothing in a view, knows what an answer looks like.
-//! It needs no host, so the chain tests compile it too
-//! (`service/src/tests.rs`) and ask the real service these texts.
-//!
-//! The text is GraphQL; the service takes compiled queries (pql) only, and
-//! the plugin's HOST compiles the text and writes the pssz answer as the
-//! JSON of a GraphQL response. No compiler is linked here.
+//! Chat's prepared private queries. The host forwards the PQL request and
+//! response as bytes. Only the generated code knows the selected fields.
+//! The real service test includes this module to exercise both ends.
 
+use psibase::AccountNumber;
 use psibase_client_plugin::{Error, Result};
-use serde_json::Value;
+use psio::graphql::prepared::Answer;
+#[path = "direct_pql.rs"]
+pub mod queries;
+use queries::{accounts, heads, inbox, keys, mail, pulse};
 
 /// The most accounts one `keysOf` names (the service's bound).
 pub const MAX_KEYS: usize = 32;
@@ -53,183 +51,171 @@ pub struct InboxPage {
     pub end: Option<String>,
 }
 
-/// A string as GraphQL text takes it.
-pub fn quoted(text: &str) -> String {
-    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+fn account(name: &str) -> Result<AccountNumber> {
+    AccountNumber::from_exact(name).map_err(|_| Error::new("invalid Chat account"))
+}
+fn accounts(names: &[String]) -> Result<Vec<AccountNumber>> {
+    names.iter().map(|name| account(name)).collect()
 }
 
-/// The key rows of up to [`MAX_KEYS`] accounts, in the order asked.
-pub fn keys_of(accounts: &[String]) -> String {
-    let names: Vec<String> = accounts.iter().map(|account| quoted(account)).collect();
-    format!(
-        "query {{ keysOf(accounts: [{}]) {{ account version encKey signKey }} }}",
-        names.join(", ")
-    )
-}
-
-/// Whether up to [`MAX_KEYS`] names are accounts, and their key rows, in the order asked.
-pub fn accounts_of(accounts: &[String]) -> String {
-    let names: Vec<String> = accounts.iter().map(|account| quoted(account)).collect();
-    format!("query {{ accountsOf(accounts: [{}]) {{ account exists keys {{ account version encKey signKey }} }} }}", names.join(", "))
-}
-
-/// One page of `user`'s inbox, oldest first. `bodies`: with each mail's
-/// body (without: only what is there).
-pub fn inbox(user: &str, after: Option<&str>, bodies: bool) -> String {
-    let after = after
-        .map(|cursor| format!(", after: {}", quoted(cursor)))
-        .unwrap_or_default();
-    let body = if bodies { " body" } else { "" };
-    format!(
-        "query {{ inbox(user: {}, first: {INBOX_PAGE}{after}) {{ edges {{ node {{ id from sent expires size{body} }} }} pageInfo {{ hasNextPage endCursor }} }} }}",
-        quoted(user)
-    )
-}
-
-/// One mail of `user`'s inbox, by its id.
-pub fn mail(user: &str, id: u64) -> String {
-    format!(
-        "query {{ mail(user: {}, id: {id}) {{ id from sent expires size body }} }}",
-        quoted(user)
-    )
-}
-
-/// What a subscription asks: nothing that is kept.
-pub const PULSE: &str = "query { headBlock }";
-
-// ---------------------------------------------------------------- answers
-
-/// The data of a GraphQL answer; a refusal is the failure, in the
-/// service's words.
-pub fn data(answer: &[u8]) -> Result<Value> {
-    let mut answer: Value = serde_json::from_slice(answer)
-        .map_err(|e| Error::new(format!("the chat service's answer: {e}")))?;
-    if let Some(error) = answer
-        .get("errors")
-        .and_then(Value::as_array)
-        .and_then(|errors| errors.first())
-    {
-        return Err(Error::new(
-            error
-                .get("message")
-                .and_then(Value::as_str)
-                .map_or_else(|| error.to_string(), str::to_string),
-        ));
+pub fn keys_of(names: &[String]) -> Result<Vec<u8>> {
+    keys::Variables {
+        accounts: accounts(names)?,
     }
-    match answer.get_mut("data").map(Value::take) {
-        Some(data) if !data.is_null() => Ok(data),
-        _ => Err(Error::new("the chat service gave no answer")),
+    .request()
+    .map_err(Error::new)
+}
+
+pub fn accounts_of(names: &[String]) -> Result<Vec<u8>> {
+    accounts::Variables {
+        accounts: accounts(names)?,
+    }
+    .request()
+    .map_err(Error::new)
+}
+
+pub fn inbox(user: &str, after: Option<&str>) -> Result<Vec<u8>> {
+    inbox::Variables {
+        user: account(user)?,
+        after: after.map(str::to_owned),
+    }
+    .request()
+    .map_err(Error::new)
+}
+
+/// Only the metadata for reconciliation. Never fetch bodies on this path.
+pub fn heads(user: &str, after: Option<&str>) -> Result<Vec<u8>> {
+    heads::Variables {
+        user: account(user)?,
+        after: after.map(str::to_owned),
+    }
+    .request()
+    .map_err(Error::new)
+}
+
+pub fn mail(user: &str, id: u64) -> Result<Vec<u8>> {
+    mail::Variables {
+        user: account(user)?,
+        id,
+    }
+    .request()
+    .map_err(Error::new)
+}
+
+/// Subscribing to this service also delivers private mail and signalling events.
+pub fn pulse() -> Result<Vec<u8>> {
+    pulse::Variables {}.request().map_err(Error::new)
+}
+
+fn data<T>(answer: std::result::Result<Answer<T>, &str>) -> Result<T> {
+    match answer.map_err(Error::new)? {
+        Answer::Data {
+            data: Some(d),
+            errors,
+        } if errors.is_empty() => Ok(d),
+        Answer::Data { errors, .. } => Err(Error::new(
+            errors
+                .into_iter()
+                .next()
+                .map(|e| e.message)
+                .unwrap_or_else(|| "the chat service gave no answer".into()),
+        )),
+        Answer::OtherDefinitions => Err(Error::new("Chat query schema mismatch")),
+        Answer::Refused(why) => Err(Error::new(why)),
     }
 }
 
-/// A number of an answer: a number, or text where JSON's number would not hold it.
-fn number(value: &Value, name: &str) -> Result<u64> {
-    let field = &value[name];
-    field
-        .as_u64()
-        .or_else(|| field.as_str().and_then(|text| text.parse().ok()))
-        .ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not a number")))
+fn present<T>(field: Option<T>) -> Result<T> {
+    field.ok_or_else(|| Error::new("the chat service gave no answer"))
 }
 
-fn text(value: &Value, name: &str) -> Result<String> {
-    value[name]
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not text")))
-}
-
-fn bytes(value: &Value, name: &str) -> Result<Vec<u8>> {
-    psio::hex::from_hex(&text(value, name)?)
-        .map_err(|_| Error::new(format!("the chat service's answer: {name} is not hex")))
-}
-
-fn key_row(value: &Value) -> Result<KeyRow> {
-    Ok(KeyRow {
-        account: text(value, "account")?,
-        version: number(value, "version")? as u32,
-        enc_key: bytes(value, "encKey")?,
-        sign_key: bytes(value, "signKey")?,
-    })
-}
-
-fn mail_row(value: &Value) -> Result<MailRow> {
-    Ok(MailRow {
-        id: number(value, "id")?,
-        from: text(value, "from")?,
-        sent: number(value, "sent")? as u32,
-        expires: number(value, "expires")? as u32,
-        size: number(value, "size")? as u32,
-        // (Not asked for where only the ids are wanted.)
-        body: if value["body"].is_null() {
-            Vec::new()
-        } else {
-            bytes(value, "body")?
-        },
-    })
-}
-
-/// The answer to [`keys_of`]: none for an account that has set no keys.
 pub fn read_keys(answer: &[u8]) -> Result<Vec<Option<KeyRow>>> {
-    let data = data(answer)?;
-    let rows = data["keysOf"]
-        .as_array()
-        .ok_or_else(|| Error::new("the chat service's answer: keysOf is not a list"))?;
-    rows.iter()
-        .map(|row| {
-            if row.is_null() {
-                Ok(None)
-            } else {
-                key_row(row).map(Some)
-            }
-        })
-        .collect()
-}
-
-/// The answer to [`accounts_of`].
-pub fn read_accounts(answer: &[u8]) -> Result<Vec<Known>> {
-    let data = data(answer)?;
-    let rows = data["accountsOf"]
-        .as_array()
-        .ok_or_else(|| Error::new("the chat service's answer: accountsOf is not a list"))?;
-    rows.iter()
-        .map(|row| {
-            Ok(Known {
-                account: text(row, "account")?,
-                exists: row["exists"].as_bool().ok_or_else(|| {
-                    Error::new("the chat service's answer: exists is not yes or no")
-                })?,
-                keys: if row["keys"].is_null() {
-                    None
-                } else {
-                    Some(key_row(&row["keys"])?)
-                },
+    Ok(present(data(keys::read(answer))?.keys_of)?
+        .into_iter()
+        .map(|key| {
+            key.map(|k| KeyRow {
+                account: k.account.to_string(),
+                version: k.version,
+                enc_key: k.enc_key,
+                sign_key: k.sign_key,
             })
         })
-        .collect()
+        .collect())
 }
 
-/// The answer to [`inbox`].
+pub fn read_accounts(answer: &[u8]) -> Result<Vec<Known>> {
+    Ok(present(data(accounts::read(answer))?.accounts_of)?
+        .into_iter()
+        .map(|a| Known {
+            account: a.account.to_string(),
+            exists: a.exists,
+            keys: a.keys.map(|k| KeyRow {
+                account: k.account.to_string(),
+                version: k.version,
+                enc_key: k.enc_key,
+                sign_key: k.sign_key,
+            }),
+        })
+        .collect())
+}
+
 pub fn read_inbox(answer: &[u8]) -> Result<InboxPage> {
-    let data = data(answer)?;
-    let page = &data["inbox"];
-    let edges = page["edges"]
-        .as_array()
-        .ok_or_else(|| Error::new("the chat service's answer: inbox has no edges"))?;
+    let page = present(data(inbox::read(answer))?.inbox)?;
     Ok(InboxPage {
-        mails: edges
-            .iter()
-            .map(|edge| mail_row(&edge["node"]))
-            .collect::<Result<_>>()?,
-        more: page["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false),
-        end: page["pageInfo"]["endCursor"].as_str().map(str::to_string),
+        mails: page
+            .edges
+            .into_iter()
+            .map(|e| {
+                let n = e.node;
+                MailRow {
+                    id: n.id,
+                    from: n.from.to_string(),
+                    sent: n.sent,
+                    expires: n.expires,
+                    size: n.size,
+                    body: n.body,
+                }
+            })
+            .collect(),
+        more: page.page_info.has_next_page,
+        end: page.page_info.end_cursor,
     })
 }
 
-/// The answer to [`mail`]: none if it is not there (any more).
+pub fn read_heads(answer: &[u8]) -> Result<InboxPage> {
+    let page = present(data(heads::read(answer))?.inbox)?;
+    Ok(InboxPage {
+        mails: page
+            .edges
+            .into_iter()
+            .map(|e| {
+                let n = e.node;
+                MailRow {
+                    id: n.id,
+                    from: n.from.to_string(),
+                    sent: n.sent,
+                    expires: n.expires,
+                    size: n.size,
+                    body: Vec::new(),
+                }
+            })
+            .collect(),
+        more: page.page_info.has_next_page,
+        end: page.page_info.end_cursor,
+    })
+}
+
 pub fn read_mail(answer: &[u8]) -> Result<Option<MailRow>> {
-    let data = data(answer)?;
-    if data["mail"].is_null() {
-        return Ok(None);
-    }
-    mail_row(&data["mail"]).map(Some)
+    Ok(present(data(mail::read(answer))?.mail)?.map(|n| MailRow {
+        id: n.id,
+        from: n.from.to_string(),
+        sent: n.sent,
+        expires: n.expires,
+        size: n.size,
+        body: n.body,
+    }))
+}
+
+pub fn read_pulse(answer: &[u8]) -> Result<u32> {
+    Ok(data(pulse::read(answer))?.head_block)
 }

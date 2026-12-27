@@ -1354,12 +1354,7 @@ fn asked_the_node(peer: &Peer) -> Vec<&'static str> {
     peer.on(|host| {
         host.node_queries
             .iter()
-            .map(|query| {
-                ["keysOf", "accountsOf", "inbox", "mail"]
-                    .into_iter()
-                    .find(|field| query.contains(&format!("{field}(")))
-                    .unwrap_or("another")
-            })
+            .map(common::DirectQuery::field)
             .collect()
     })
 }

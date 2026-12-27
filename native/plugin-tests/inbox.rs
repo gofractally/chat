@@ -105,16 +105,11 @@ fn asked(peer: &Peer, from: usize) -> Vec<&'static str> {
     peer.on(move |host| {
         host.node_queries[from..]
             .iter()
-            .map(|query| {
-                if query.contains("inbox(") && query.contains(" body") {
-                    "inbox"
-                } else if query.contains("inbox(") {
-                    "inbox ids"
-                } else if query.contains("keysOf(") {
-                    "keysOf"
-                } else {
-                    "another"
-                }
+            .map(|query| match query {
+                common::DirectQuery::Inbox(_) => "inbox",
+                common::DirectQuery::Heads(_) => "inbox ids",
+                common::DirectQuery::Keys(_) => "keysOf",
+                _ => "another",
             })
             .collect()
     })

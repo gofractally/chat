@@ -38,7 +38,7 @@ For a private inbox page, compile this query with the intended account's session
 }
 ```
 
-Read a sealed body through `mail(user, id)`. Acknowledged or expired deliveries disappear. Keep IDs as unsigned 64-bit values. PQL exposes keys and bodies in hex.
+Read a sealed body through `mail(user, id)`. Acknowledged or expired deliveries disappear. Keep IDs as unsigned 64-bit values. PQL returns keys and sealed bodies as byte vectors. The prepared heads query omits the body.
 
 ## Writing network state
 

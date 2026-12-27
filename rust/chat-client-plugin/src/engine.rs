@@ -402,8 +402,8 @@ pub async fn lock() -> Guard {
 
 // ------------------------------------------------------------------- chain
 
-async fn ask(text: String) -> Result<Vec<u8>> {
-    host::query(text).await.map(String::into_bytes)
+async fn ask(body: Result<Vec<u8>>) -> Result<Vec<u8>> {
+    host::query_as(host::PQL, body?).await
 }
 
 /// The chain's key rows of these accounts, in the order asked.
@@ -3298,7 +3298,7 @@ async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
         let page =
-            answers::read_inbox(&ask(answers::inbox(&user, after.as_deref(), false)).await?)?;
+            answers::read_heads(&ask(answers::heads(&user, after.as_deref())).await?)?;
         there.extend(
             page.mails
                 .iter()
@@ -3692,7 +3692,7 @@ pub async fn catch_up() -> Result<()> {
         if !current() {
             return Ok(());
         }
-        let page = answers::read_inbox(&ask(answers::inbox(&user, after.as_deref(), true)).await?)?;
+        let page = answers::read_inbox(&ask(answers::inbox(&user, after.as_deref())).await?)?;
         for mail in &page.mails {
             if !current() {
                 return Ok(());
@@ -3855,7 +3855,7 @@ pub async fn follow() -> Result<()> {
     let mut first = true;
     loop {
         let mut heard = false;
-        let mut updates = host::subscribe(answers::PULSE);
+        let mut updates = host::subscribe_pql(answers::pulse()?);
         while let Some(update) = updates.next().await {
             let Ok(update) = update else { break };
             if !heard && !first {

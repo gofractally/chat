@@ -3,9 +3,8 @@
 //!
 //! THE CHAIN ([`Chain`]) does what the service `chat` does with `setKeys`,
 //! `send` and `ack` (the same bounds, the same refusals, the same events to
-//! the same readers), and answers the three queries the plugin makes as its
-//! host would (GraphQL text in, the JSON of a GraphQL answer out). That
-//! the REAL service answers these texts in this shape is a chain test
+//! the same readers), and answers the plugin's prepared PQL requests with
+//! typed PSSZ responses. The real service runs the same requests in its test
 //! (`service/src/tests.rs`).
 //!
 //! A DEVICE ([`Peer`]) is one instance of the plugin with a host of its own
@@ -18,10 +17,12 @@
 
 #![allow(dead_code, unused_imports)]
 
+mod direct;
 use chat_client_plugin::__dispatcher as plugin;
 pub use chat_client_plugin::api::{ConvInfo, ConvLine, MessageLine, OutAttachment, Person, Status};
 use chat_wire::events::{self, Event};
 use chat_wire::limits::*;
+pub use direct::Query as DirectQuery;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{Action, Applied, Update};
@@ -89,7 +90,7 @@ pub struct Chain {
     /// The next transaction is refused with these words.
     pub refuse_next: Option<String>,
     /// The queries asked, by whom.
-    pub queries: Vec<(String, String)>,
+    pub queries: Vec<(String, DirectQuery)>,
 }
 
 pub type Shared = Arc<Mutex<Chain>>;
@@ -293,112 +294,6 @@ impl Chain {
             .map(|(_, methods)| methods.clone())
             .collect()
     }
-
-    fn quoted(text: &str, after: &str) -> Option<String> {
-        let rest = &text[text.find(after)? + after.len()..];
-        Some(rest[..rest.find('"')?].to_string())
-    }
-
-    /// A query of the plugin's, as its host answers it: the JSON of a GraphQL answer.
-    pub fn answer(&mut self, user: &str, query: &str) -> String {
-        self.queries.push((user.to_string(), query.to_string()));
-        let mail_json = |mail: &Mail, body: bool| {
-            let body = if body {
-                format!(",\"body\":\"{}\"", psio::hex::to_hex_lower(&mail.body))
-            } else {
-                String::new()
-            };
-            format!(
-                "{{\"id\":{},\"from\":\"{}\",\"sent\":1,\"expires\":{},\"size\":{}{body}}}",
-                mail.id,
-                name(mail.from),
-                1 + DEFAULT_TTL,
-                mail.body.len()
-            )
-        };
-        if let Some(at) = query.find("keysOf(accounts: [") {
-            let list = &query[at + 18..];
-            let list = &list[..list.find(']').unwrap()];
-            let rows: Vec<String> = list
-                .split(',')
-                .map(|name| name.trim().trim_matches('"'))
-                .filter(|name| !name.is_empty())
-                .map(|name| match self.keys.get(&account(name)) {
-                    Some((version, enc, sign)) => {
-                        format!("{{\"account\":\"{name}\",\"version\":{version},\"encKey\":\"{}\",\"signKey\":\"{}\"}}", psio::hex::to_hex_lower(enc), psio::hex::to_hex_lower(sign))
-                    }
-                    None => "null".to_string(),
-                })
-                .collect();
-            assert!(rows.len() <= MAX_RECIPIENTS, "at most 32 accounts");
-            return format!("{{\"data\":{{\"keysOf\":[{}]}}}}", rows.join(","));
-        }
-        if let Some(at) = query.find("accountsOf(accounts: [") {
-            let list = &query[at + 22..];
-            let list = &list[..list.find(']').unwrap()];
-            let rows: Vec<String> = list
-                .split(',')
-                .map(|name| name.trim().trim_matches('"'))
-                .filter(|name| !name.is_empty())
-                .map(|name| {
-                    let keys = match self.keys.get(&account(name)) {
-                        Some((version, enc, sign)) => {
-                            format!("{{\"account\":\"{name}\",\"version\":{version},\"encKey\":\"{}\",\"signKey\":\"{}\"}}", psio::hex::to_hex_lower(enc), psio::hex::to_hex_lower(sign))
-                        }
-                        None => "null".to_string(),
-                    };
-                    let exists = self.keys.contains_key(&account(name)) || self.accounts.contains(&account(name));
-                    format!("{{\"account\":\"{name}\",\"exists\":{exists},\"keys\":{keys}}}")
-                })
-                .collect();
-            assert!(rows.len() <= MAX_RECIPIENTS, "at most 32 accounts");
-            return format!("{{\"data\":{{\"accountsOf\":[{}]}}}}", rows.join(","));
-        }
-        if query.contains("inbox(user: ") {
-            let asked = Self::quoted(query, "inbox(user: \"").unwrap();
-            if asked != user {
-                return "{\"data\":{\"inbox\":null},\"errors\":[{\"message\":\"permission denied\"}]}".to_string();
-            }
-            let after = Self::quoted(query, "after: \"")
-                .map_or(0, |cursor| u64::from_str_radix(&cursor, 16).unwrap());
-            let mine: Vec<&Mail> = self
-                .mails
-                .values()
-                .filter(|mail| mail.id > after && mail.to.contains(&account(user)))
-                .collect();
-            let page: Vec<&Mail> = mine.iter().copied().take(50).collect();
-            let edges: Vec<String> = page
-                .iter()
-                .map(|mail| {
-                    format!("{{\"node\":{}}}", mail_json(mail, query.contains(" body"))).to_string()
-                })
-                .collect();
-            let end = page
-                .last()
-                .map_or("null".to_string(), |mail| format!("\"{:016x}\"", mail.id));
-            return format!("{{\"data\":{{\"inbox\":{{\"edges\":[{}],\"pageInfo\":{{\"hasNextPage\":{},\"endCursor\":{end}}}}}}}}}", edges.join(","), mine.len() > page.len());
-        }
-        if query.contains("mail(user: ") {
-            let id: u64 = query[query.find("id: ").unwrap() + 4..]
-                .split(')')
-                .next()
-                .unwrap()
-                .parse()
-                .unwrap();
-            let found = self
-                .mails
-                .get(&id)
-                .filter(|mail| mail.to.contains(&account(user)));
-            return format!(
-                "{{\"data\":{{\"mail\":{}}}}}",
-                found.map_or("null".to_string(), |mail| mail_json(mail, true))
-            );
-        }
-        if query.contains("headBlock") {
-            return "{\"data\":{\"headBlock\":1}}".to_string();
-        }
-        panic!("the plugin asked its service: {query}");
-    }
 }
 
 // --------------------------------------------------------------- the host
@@ -455,10 +350,10 @@ pub struct Host {
     /// The node does not answer a subscription (it has no room): see `drop_subscription`.
     hold_subscription: bool,
     /// Every query the plugin asked the node, in order, answered or not.
-    pub node_queries: Vec<String>,
+    pub node_queries: Vec<DirectQuery>,
     /// The node is slow: a query is not answered until `answer_queries` (or `fail_queries`).
     pub hold_queries: bool,
-    held_queries: Vec<(u64, String)>,
+    held_queries: Vec<(u64, DirectQuery)>,
     /// The calls of the page begun with `ask` that are not answered yet, and the answers that came.
     asked: BTreeSet<u64>,
     answers: BTreeMap<u64, Result<Vec<u8>, String>>,
@@ -708,7 +603,8 @@ impl Host {
                     }
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
-                        if a.request.content_type == psibase_client_plugin::host::PQL {
+                        assert_eq!(a.request.content_type, psibase_client_plugin::host::PQL);
+                        let Some(query) = DirectQuery::parse(&self.user, &a.request.body) else {
                             let answer = {
                                 let mut chain = self.chain.lock().unwrap();
                                 chain.room_queries += 1;
@@ -720,23 +616,21 @@ impl Host {
                             };
                             broker::reply(plugin, id, OK, psio::to_pssz(&answer));
                             continue;
-                        }
-                        let query = String::from_utf8(a.request.body).unwrap();
+                        };
                         self.node_queries.push(query.clone());
                         if self.hold_queries {
                             self.held_queries.push((id, query));
                             continue;
                         }
-                        psio::to_pssz(
-                            &self
-                                .chain
-                                .lock()
-                                .unwrap()
-                                .answer(&self.user, &query)
-                                .into_bytes(),
-                        )
+                        psio::to_pssz(&self.chain.lock().unwrap().answer(&self.user, &query))
                     }
                     "subscribe" => {
+                        let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
+                        assert_eq!(a.request.content_type, psibase_client_plugin::host::PQL);
+                        assert_eq!(
+                            a.request.body,
+                            chat_client_plugin::answers::pulse().unwrap()
+                        );
                         self.subscription = Some(id);
                         if self.hold_subscription {
                             continue;
@@ -747,7 +641,7 @@ impl Host {
                             NEXT,
                             psio::to_pssz(&Update {
                                 block: 1,
-                                answer: Some(Vec::new()),
+                                answer: Some(direct::first()),
                                 events: Vec::new(),
                                 ..Update::default()
                             }),
@@ -908,7 +802,7 @@ impl Host {
         self.hold_queries = false;
         for (id, query) in std::mem::take(&mut self.held_queries) {
             let answer = self.chain.lock().unwrap().answer(&self.user, &query);
-            broker::reply(plugin, id, OK, psio::to_pssz(&answer.into_bytes()));
+            broker::reply(plugin, id, OK, psio::to_pssz(&answer));
         }
         self.serve(None);
     }
@@ -989,7 +883,7 @@ impl Host {
             NEXT,
             psio::to_pssz(&Update {
                 block: 1,
-                answer: Some(Vec::new()),
+                answer: Some(direct::first()),
                 events: Vec::new(),
                 ..Update::default()
             }),
