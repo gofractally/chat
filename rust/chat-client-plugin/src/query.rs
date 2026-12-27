@@ -83,6 +83,7 @@ impl Lists {
 /// them, and a change in it reads again the chunks the query shows.
 #[derive(Default)]
 pub struct Reader {
+    pub(crate) interests: crate::live::Interests,
     /// The engine's memory they were read under (`Core::epoch`): `unlock`
     /// makes that anew, and for another account perhaps.
     epoch: u64,
@@ -213,6 +214,19 @@ impl Root {
         with(|core| core.identity.is_some())
     }
 
+    /// Remember even missing conversations. Opening one later replaces null
+    /// with its first page. Locked queries are refreshed together on unlock.
+    fn held_conv(&self, conv: &str, messages: bool) -> Option<(Id, ConvRow)> {
+        let id = engine::id_of(conv).ok()?;
+        let fields = &mut self.reader.borrow_mut().interests;
+        if messages {
+            fields.messages.insert(id);
+        } else {
+            fields.cards.insert(id);
+        }
+        with(|core| core.convs.get(&id).cloned()).map(|row| (id, row))
+    }
+
     /// One page of the list `request`, from the order.
     fn page(
         &self,
@@ -220,6 +234,7 @@ impl Root {
         first: Option<i32>,
         after: Option<Place>,
     ) -> Result<Connection<ConvLine, Place>, String> {
+        self.reader.borrow_mut().interests.lists = true;
         self.ask(Asked::Page(
             request,
             first,
@@ -265,6 +280,7 @@ impl Root {
     /// Who is signed in, and how the account's chat identity stands on
     /// this device and on the chain. Answered also before the seed is open.
     fn status(&self) -> Status {
+        self.reader.borrow_mut().interests.status = true;
         let (mine, mut status) =
             with(|core| (core.identity.is_some(), crate::status_of(core, &self.user)));
         // (The seed that is open is the account's: all of it is in memory.)
@@ -313,7 +329,7 @@ impl Root {
     /// `conversations` does.
     fn conversation(&self, conv: String) -> Result<Option<ConvInfo>, String> {
         self.ask(Asked::Conversation(conv.clone()))?;
-        let Some((id, row)) = crate::held_conv(&conv) else {
+        let Some((id, row)) = self.held_conv(&conv, false) else {
             return Ok(None);
         };
         Ok(Some(crate::conv_info(
@@ -343,7 +359,7 @@ impl Root {
         before: Option<u32>,
     ) -> Result<Option<Connection<MessageLine, u32>>, String> {
         self.ask(Asked::Messages(conv.clone(), last, before))?;
-        let Some((id, row)) = crate::held_conv(&conv) else {
+        let Some((id, row)) = self.held_conv(&conv, true) else {
             return Ok(None);
         };
         let size = last.map_or(DEFAULT_PAGE, |last| (last.max(0) as usize).min(MAX_PAGE)) as u32;
@@ -402,6 +418,7 @@ impl Root {
     /// write to the person, who has no chat key yet. Answered also before
     /// the seed is open.
     fn knocks(&self) -> Vec<String> {
+        self.reader.borrow_mut().interests.knocks = true;
         engine::knocks_of_me(kept::written)
     }
 }

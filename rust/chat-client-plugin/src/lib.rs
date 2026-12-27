@@ -480,12 +480,6 @@ pub(crate) fn conv_info(
     }
 }
 
-/// The conversation a text names, where there is one: by its key.
-pub(crate) fn held_conv(conv: &str) -> Option<(Id, ConvRow)> {
-    let id = id_of(conv).ok()?;
-    with(|core| core.convs.get(&id).cloned()).map(|row| (id, row))
-}
-
 fn accounts(names: &[String]) -> Result<Vec<Account>> {
     names.iter().map(|name| account(name)).collect()
 }
@@ -550,7 +544,7 @@ async fn profiles(accounts: &[String], first: bool) -> BTreeMap<String, (String,
             });
             // (What an open query shows of a member may be another now.)
             if another {
-                live::say();
+                live::notify(live::Change::Profiles);
             }
         }
         Err(_) => with(|core| core.profiles_refused_at = pcp::now_ms().max(1)),
@@ -700,7 +694,7 @@ impl ApiHandler for Chat {
         // (The account may be another now: what the plugin knows of this one is its badge.)
         badge::look();
         // (And what an open query says of it.)
-        live::say();
+        live::notify(live::Change::All);
         Ok(())
     }
 
@@ -1249,7 +1243,7 @@ impl ApiHandler for Chat {
         .await?;
         // (An open query that shows the conversation says its draft.)
         if another {
-            live::say();
+            live::notify(live::Change::Draft(conv));
         }
         Ok(())
     }

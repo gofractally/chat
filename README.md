@@ -60,3 +60,7 @@ The 131 web cases exercise conversation rendering, contacts and requests, key se
 The 85 Rust cases run the same source under Cargo and in PsiDE's disposable Wasm module. They check bounds, message formats and the published schema, direct connections, group updates, sealing and receiving, ordering, stored state and conflict handling. The test module and its host fixtures stay out of the installed app.
 
 The extra native suites exercise plugin dispatch, wire format and deployed service behavior. See [native/README.md](native/README.md) for requirements and test boundaries.
+
+## Design notes
+
+The original [application design](DESIGN.md), [message format](MESSAGE-SCHEMA.md), [room design](ROOMS-DESIGN.md) and [key design](KEYS-DESIGN.md) record the reasoning behind Chat and proposals for its evolution. See the [API guide](docs/API.md) for current behavior and the [workspace mapping](native/README.md#psibase-workspace) for paths.

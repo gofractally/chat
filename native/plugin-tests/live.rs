@@ -1171,6 +1171,75 @@ fn a_thread_says_a_line_on_its_way_and_then_that_the_chain_has_it() {
 }
 
 #[test]
+fn unrelated_changes_do_not_rebuild_an_open_message_page() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[LONG, CAROL]);
+        let long = &others[0];
+        let here = me.open_dm(LONG);
+        let elsewhere = me.open_dm(CAROL);
+        long.open_dm(user);
+        me.on(|host| host.names.host_says(account(LONG), Some(&worded(LONG))));
+        long.send(&here, "Ready?");
+        world.settle(&[&me, long]);
+        me.mark_read(&here);
+        world.settle(&[&me, long]);
+
+        // A missing name makes every evaluation observable. Counting output items or
+        // chunk reads alone would miss work hidden by deduplication and Reader's cache.
+        me.on(|host| host.name_calls.clear());
+        let page = open(&me, &thread(&here, ""));
+        assert_eq!(
+            page.said(&me)["data"]["messages"]["nodes"][0]["from"],
+            worded(LONG)
+        );
+        let initial = names_asked(&me);
+        assert_eq!(initial, vec![vec![account(LONG)]]);
+
+        me.done("set_draft", (here.clone(), "typing".to_string()));
+        me.send(&elsewhere, "Hello");
+        world.settle(&[&me]);
+        page.nothing(&me);
+        assert_eq!(names_asked(&me), initial);
+
+        // The next change to the selected conversation must still resolve the name.
+        me.on(|host| host.names.host_says(account(LONG), None));
+        me.send(&here, "Yes");
+        world.settle(&[&me]);
+        let latest = page.last(&me).1;
+        let nodes = &latest["data"]["messages"]["nodes"];
+        assert_eq!(nodes[0]["from"], LONG);
+        assert_eq!(nodes[1]["text"], "Yes");
+        assert_eq!(names_asked(&me).len(), 2);
+    });
+}
+
+#[test]
+fn aliases_keep_each_message_dependency_even_before_a_conversation_exists() {
+    both(|user| {
+        let world = World::new();
+        let (me, others) = me_and(&world, user, &[BOBBY, CAROL]);
+        let one = me.open_dm(BOBBY);
+        let two = others[1].open_dm(user);
+        let both = open(&me, &format!(
+            "{{ a: messages(conv: \"{one}\") {{ nodes {{ text }} }} b: messages(conv: \"{two}\") {{ nodes {{ text }} }} }}"
+        ));
+        let first = both.said(&me);
+        assert_eq!(first["data"]["a"]["nodes"], json!([]));
+        assert_eq!(first["data"]["b"], Value::Null);
+
+        assert_eq!(me.open_dm(CAROL), two);
+        assert_eq!(both.last(&me).1["data"]["b"]["nodes"], json!([]));
+        me.send(&two, "second");
+        assert_eq!(both.last(&me).1["data"]["b"]["nodes"][0]["text"], "second");
+        me.send(&one, "first");
+        let last = both.last(&me).1;
+        assert_eq!(last["data"]["a"]["nodes"][0]["text"], "first");
+        assert_eq!(last["data"]["b"]["nodes"][0]["text"], "second");
+    });
+}
+
+#[test]
 fn what_changes_in_another_conversation_reads_nothing_of_this_one() {
     both(|user| {
         let world = World::new();
@@ -1195,7 +1264,7 @@ fn what_changes_in_another_conversation_reads_nothing_of_this_one() {
         assert_eq!(chunks.len(), 2, "{chunks:?}");
 
         // THE CONVERSATION WITH CAROL CHANGES (a line is written there, one comes, it is read): the
-        // open thread is evaluated again and reads none of its rows again.
+        // open thread needs no refresh and reads none of its rows again.
         let before = me.on(|host| host.reads.len());
         me.send(&with_carol, "Still there?");
         carol.level_with(&me);

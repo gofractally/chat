@@ -352,7 +352,7 @@ pub fn changed(conv: &Id) {
 
 pub fn status_changed() {
     emit().status();
-    crate::live::say();
+    crate::live::notify(crate::live::Change::Status);
 }
 
 /// The work that waits for a transaction now (`Core::pending`); none:
@@ -2696,7 +2696,7 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             }
             if with(|core| core.knocks.insert((me, from))) {
                 emit().knock(name(from));
-                crate::live::say();
+                crate::live::notify(crate::live::Change::Knock);
             }
             // An account that has a key says so, to the one instance that asked.
             let ready = with(|core| {

@@ -546,7 +546,7 @@ impl Host {
                 OK,
                 psio::to_pssz(&Applied {
                     id: "00".to_string(),
-                    block: None,
+                    ..Default::default()
                 }),
             ),
             Err(why) => broker::reply(
@@ -706,6 +706,7 @@ impl Host {
                                 block: 1,
                                 answer: Some(Vec::new()),
                                 events: Vec::new(),
+                                time: None,
                             }),
                         );
                         continue;
@@ -947,6 +948,7 @@ impl Host {
                 block: 1,
                 answer: Some(Vec::new()),
                 events: Vec::new(),
+                time: None,
             }),
         );
         self.serve(None);
@@ -988,6 +990,7 @@ impl Host {
                 block: 2,
                 answer: None,
                 events,
+                time: None,
             }),
         );
         self.serve(None);
