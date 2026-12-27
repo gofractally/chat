@@ -4,7 +4,8 @@
     "accounts": {
       "sha256": "fb6792a9f45e35316fc6e475f5d70a78b3ecbc6d8305abb24d1e0a62a51f0f97",
       "methods": [
-        "exists"
+        "exists",
+        "getAccount"
       ]
     },
     "contacts": {

@@ -210,12 +210,17 @@ mod service {
     #[cfg(test)]
     #[test]
     fn similar_names_do_not_collapse_discovery_onto_one_page() {
-        use chat::tables::{discovery_slot, name_slot};
+        use chat::tables::{name_slot, resolved_slot};
+        let plain = |name: &str| resolved_slot(name.parse().unwrap(), |_| panic!("reversible name"));
         assert_eq!(
-            psio::hex::to_hex_lower(&discovery_slot("alice".parse().unwrap())),
+            psio::hex::to_hex_lower(&plain("alice")),
             "2bd806c97f0e00af1a1fc3328fa763a9269723c8"
         );
-        assert_eq!(discovery_slot("alice+1".parse().unwrap()), name_slot("alice+1"));
+        assert_eq!(plain("alice+1"), name_slot("alice+1"));
+        let long = "abcdefghijklmnopqrstuvwx+255";
+        let account = AccountNumber::from_exact(long).unwrap();
+        assert!(account.is_hashed());
+        assert_eq!(resolved_slot(account, |_| long.to_owned()), name_slot(long));
         let mut slots: Vec<_> = (0..100_000)
             .map(|n| {
                 let key = name_slot(&format!("p{n}"));

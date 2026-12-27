@@ -81,13 +81,19 @@ pub mod tables {
     }
 
     pub fn discovery_slot(account: AccountNumber) -> [u8; 20] {
-        // Hashed IDs print as a diagnostic number. Resolve the registered
-        // spelling, including any numbered subaccount, before hashing.
-        let name = if account.is_hashed() {
-            let Some(row) = psibase::services::accounts::Wrapper::call().getAccount(account) else {
+        resolved_slot(account, |who| {
+            let Some(row) = psibase::services::accounts::Wrapper::call().getAccount(who) else {
                 psibase::abort_message("Unknown Chat account");
             };
             row.display_name()
+        })
+    }
+
+    pub fn resolved_slot(account: AccountNumber, resolve: impl FnOnce(AccountNumber) -> String) -> [u8; 20] {
+        // Hashed IDs print as a diagnostic number. Resolve the registered
+        // spelling, including any numbered subaccount, before hashing.
+        let name = if account.is_hashed() {
+            resolve(account)
         } else {
             account.to_string()
         };
