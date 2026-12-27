@@ -1,5 +1,5 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, Camera, Download, RefreshCw, SendHorizontal, X } from "../../vendor/icons.mjs";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Camera, CornerUpLeft, Download, RefreshCw, SendHorizontal, X } from "../../vendor/icons.mjs";
 import { useChat } from "../hooks/use-chat";
 import { clock, dayKey, dayName, sizeOf } from "../lib/format";
 import { growToFit } from "../lib/grow";
@@ -63,7 +63,22 @@ const RoomImage = ({ rooms, post }: { rooms: RoomController; post: RoomPost }) =
     );
 };
 
-const RoomComposer = ({ rooms, images }: { rooms: RoomController; images: boolean }) => {
+type OriginalLookup = { id: string; state: "loading" | "ready" | "failed" };
+const unavailable = "Original post unavailable";
+const postId = (id: string) => "room-post-" + id;
+
+const ReplyPreview = ({ post }: { post?: RoomPost }) => (
+    <>
+        <CornerUpLeft aria-hidden />
+        <span className="reply-text">
+            {post ? <><Account name={post.author} /> <bdi>{post.text.trim() || (post.image ? "Photo" : "Message")}</bdi></> : unavailable}
+        </span>
+    </>
+);
+
+const RoomComposer = ({ rooms, images, replyId, reply, clearReply }: {
+    rooms: RoomController; images: boolean; replyId?: string; reply?: RoomPost; clearReply: () => void;
+}) => {
     const { narrow } = useChat();
     const [text, setText] = useState("");
     const [image, setImage] = useState<File>();
@@ -73,7 +88,7 @@ const RoomComposer = ({ rooms, images }: { rooms: RoomController; images: boolea
     const file = useRef<HTMLInputElement>(null);
     const field = useRef<HTMLTextAreaElement>(null);
     const length = new TextEncoder().encode(text).length;
-    const canSend = !busy && length <= 2000 && (image ? images && ready : !!text.trim());
+    const canSend = !busy && (!replyId || !!reply) && length <= 2000 && (image ? images && ready : !!text.trim());
     const attach = (picked?: File) => {
         const issue = picked ? imageError(picked.size, picked.type) : "";
         setError(issue);
@@ -87,6 +102,9 @@ const RoomComposer = ({ rooms, images }: { rooms: RoomController; images: boolea
         }
     }, [image, images]);
     useLayoutEffect(() => {
+        if (replyId) field.current?.focus();
+    }, [replyId]);
+    useLayoutEffect(() => {
         if (field.current) growToFit(field.current, getComputedStyle(field.current));
     }, [text]);
     const send = async () => {
@@ -94,7 +112,8 @@ const RoomComposer = ({ rooms, images }: { rooms: RoomController; images: boolea
         setBusy(true);
         setError("");
         try {
-            await rooms.post(text, image);
+            await rooms.post(text, image, reply);
+            clearReply();
             setText("");
             attach();
         } catch (e) {
@@ -106,6 +125,13 @@ const RoomComposer = ({ rooms, images }: { rooms: RoomController; images: boolea
     };
     return (
         <div className="composer room-composer">
+            {replyId && (
+                <div className="reply-bar" data-testid="room-reply-preview" aria-live="polite">
+                    <ReplyPreview post={reply} />
+                    <button type="button" className="icon-btn" data-testid="room-reply-cancel" aria-label="Cancel reply" disabled={busy}
+                        onClick={() => { clearReply(); field.current?.focus(); }}><X aria-hidden /></button>
+                </div>
+            )}
             {image && (
                 <div className="room-preview">
                     <Picture blob={image} key={image.name + image.lastModified} alt="Image preview"
@@ -141,20 +167,42 @@ const timeOf = (post: RoomPost) => {
     return value > 0 && value <= 8640000000000000 ? value : 0;
 };
 
-const Post = memo(({ post, mine, rooms, images, showDay }: {
+const Post = memo(({ post, mine, rooms, images, showDay, parent, onReply, onJump, lookup, onLoad }: {
     post: RoomPost; mine: boolean; rooms: RoomController; images: boolean; showDay: boolean;
+    parent?: RoomPost; onReply: (id: string) => void; onJump: (id: string) => void;
+    lookup?: OriginalLookup; onLoad: (post: RoomPost) => void;
 }) => {
     const at = timeOf(post);
+    const fetching = lookup?.state === "loading";
+    const requested = lookup?.id === post.reply_to;
     return (
         <>
             {showDay && <p className="day"><span>{dayName(at)}</span></p>}
-            <article className={mine ? "msg mine" : "msg"} data-testid="room-post">
+            <article className={mine ? "msg mine" : "msg"} data-testid="room-post" id={postId(post.id)} tabIndex={-1}>
                 <div className="bubble">
                     {mine ? <span className="from"><Account name={post.author} /></span> : <MuteAuthor rooms={rooms} author={post.author} />}
+                    {post.reply_to && (parent ? (
+                        <button type="button" className="quote" data-testid="room-quote" title="Jump to original post"
+                            aria-controls={postId(parent.id)} onClick={() => onJump(parent.id)}>
+                            <ReplyPreview post={parent} />
+                        </button>
+                    ) : (
+                        <>
+                            {post.reply_to !== post.id && (
+                                <button type="button" className="quote" data-testid="room-load-original" disabled={fetching}
+                                    onClick={() => onLoad(post)}><Download aria-hidden /> {fetching && requested ? "Loading…" : "Load original"}</button>
+                            )}
+                            {((requested && lookup?.state === "failed") || post.reply_to === post.id) && (
+                                <p role="status" className="small" data-testid="room-quote-unavailable">{unavailable}</p>
+                            )}
+                        </>
+                    ))}
                     {post.image && (images ? <RoomImage rooms={rooms} post={post} /> : <p className="small">Images disabled</p>)}
                     {post.text && <p dir="auto" className="text">{post.text}</p>}
                     {!!at && <time className="meta" title={new Date(at).toLocaleString()}>{clock(at)}</time>}
                 </div>
+                <button type="button" className="icon-btn more" data-testid="room-reply" aria-label="Reply" title="Reply"
+                    onClick={() => onReply(post.id)}><CornerUpLeft aria-hidden /></button>
             </article>
         </>
     );
@@ -169,6 +217,14 @@ export const RoomStream = ({ rooms, room }: { rooms: RoomController; room: Room 
     const [error, setError] = useState("");
     const [reading, setReading] = useState(false);
     const [help, setHelp] = useState(false);
+    const [replyId, setReply] = useState<string>();
+    const [original, setOriginal] = useState<OriginalLookup>();
+    const fetchingOriginal = useRef(false);
+    const { posts, byId } = useMemo(() => {
+        const muted = new Set(view.muted);
+        const posts = view.posts.filter(p => p.room === name && !muted.has(p.author));
+        return { posts, byId: new Map(posts.map(p => [p.id, p])) };
+    }, [name, view.posts, view.muted]);
     const log = useRef<HTMLDivElement>(null);
     const anchor = useRef<{ element: HTMLElement; offset: number } | null>(null);
     const position = useRef({ latest: true, top: 0, first: "", height: 0 });
@@ -216,7 +272,33 @@ export const RoomStream = ({ rooms, room }: { rooms: RoomController; room: Room 
             pending.current = false;
         }
     };
-    const first = view.posts[0]?.id ?? "";
+    const loadOriginal = useCallback(async (post: RoomPost) => {
+        const id = post.reply_to;
+        if (!id || id === post.id || fetchingOriginal.current) return;
+        fetchingOriginal.current = true;
+        setOriginal({ id, state: "loading" });
+        let found = false;
+        try {
+            found = await rooms.fetchReply(post);
+        } catch {
+            found = false;
+        } finally {
+            fetchingOriginal.current = false;
+            setOriginal(current => current?.id === id ? { id, state: found ? "ready" : "failed" } : current);
+        }
+    }, [rooms]);
+    const jump = useCallback((id: string) => {
+        const box = log.current;
+        const target = document.getElementById(postId(id));
+        if (!box || !target || !box.contains(target)) return;
+        setOriginal(undefined);
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "center", behavior: "instant" });
+        position.current.top = box.scrollTop;
+        position.current.latest = box.scrollHeight - box.scrollTop - box.clientHeight < 36;
+        setReading(!position.current.latest);
+    }, []);
+    const first = posts[0]?.id ?? "";
     useLayoutEffect(() => {
         const box = log.current;
         if (!box) return;
@@ -232,7 +314,10 @@ export const RoomStream = ({ rooms, room }: { rooms: RoomController; room: Room 
             anchor.current = null;
         }
         position.current = { latest: old.latest, top: box.scrollTop, first, height: box.scrollHeight };
-    }, [view.posts, first]);
+    }, [posts, first, replyId]);
+    useLayoutEffect(() => {
+        if (original?.state === "ready" && byId.has(original.id)) jump(original.id);
+    }, [original, byId, jump]);
 
     return (
         <>
@@ -269,21 +354,25 @@ export const RoomStream = ({ rooms, room }: { rooms: RoomController; room: Room 
                 onWheel={e => { if (e.deltaY < 0 && e.currentTarget.scrollTop <= 0) void read("older"); }}
                 onKeyDown={e => { if (["ArrowUp", "Home", "PageUp"].includes(e.key) && e.currentTarget.scrollTop <= 0) void read("older"); }}>
                 {view.more && <button type="button" className="btn room-older" data-testid="room-older" disabled={view.loading || busy} onClick={() => void read("older")}>Load older messages</button>}
-                {!view.posts.length && <div className="room-empty">
+                {!posts.length && <div className="room-empty">
                     <span role="status">{view.loading ? "Loading messages…" : "No messages here yet."}</span>
                     <p>History is available from connected peers.</p>
                     {!view.peers && <p>Choose Help to check your connection.</p>}
                 </div>}
                 <div role="log" aria-label="Public messages" aria-live="polite" className="thread">
-                    {view.posts.map((post, i) => {
+                    {posts.map((post, i) => {
                         const at = timeOf(post);
-                        const day = at && (!i || dayKey(at) !== dayKey(timeOf(view.posts[i - 1])));
-                        return <Post key={post.id} post={post} mine={post.author === user} images={view.images} rooms={rooms} showDay={!!day} />;
+                        const day = at && (!i || dayKey(at) !== dayKey(timeOf(posts[i - 1])));
+                        const parent = post.reply_to && post.reply_to !== post.id ? byId.get(post.reply_to) : undefined;
+                        const lookup = post.reply_to && !parent ? original : undefined;
+                        return <Post key={post.id} post={post} mine={post.author === user} images={view.images} rooms={rooms} showDay={!!day}
+                            parent={parent} onReply={setReply} onJump={jump} onLoad={loadOriginal} lookup={lookup} />;
                     })}
                 </div>
             </div>
             {(reading || view.detached) && <button type="button" className="btn room-latest" data-testid="room-latest" disabled={busy || view.loading} onClick={() => void read("latest")}><ArrowDown aria-hidden /> Jump to latest</button>}
-            <RoomComposer rooms={rooms} images={view.images} />
+            <RoomComposer rooms={rooms} images={view.images} replyId={replyId} reply={replyId ? byId.get(replyId) : undefined}
+                clearReply={() => setReply(current => current === replyId ? undefined : current)} />
         </>
     );
 };

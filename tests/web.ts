@@ -14,6 +14,7 @@ import "./rtc/supervised.test.ts";
 import "./rtc/none.test.ts";
 
 import "./lib/room-mesh.test.ts";
+import "./lib/room-discovery.test.ts";
 import "./lib/room-wire.test.ts";
 
 await run();

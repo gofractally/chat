@@ -11,15 +11,14 @@
 /// An account, as its number.
 pub type Account = u64;
 
-/// The name of the network's own room: the one room every account is in.
+/// The reserved name of the network's room.
 ///
 /// The name is reserved (`createRoom` refuses it to everybody) and its row
 /// is made by the service itself when the package is installed (`init`),
 /// with the service's own account (`chat`) as its creator and first admin.
-/// Nobody joins or leaves it on chain: who is in it is who is connected,
-/// which no table holds, so its `members` is always 0 and it has no place
-/// in the featured order. Its bans, its admins, its description and its
-/// accent are kept as any room's. The title and picture a client shows for
+/// Accounts explicitly join and leave it. It has no place in the featured
+/// order. Its bans, its admins, its description and its accent are kept
+/// as any room's. The title and picture a client shows for
 /// it are the network's own name and logo (read from Branding when shown):
 /// the row's `title` and `picture` are stored and not shown.
 pub const DEFAULT_ROOM: &str = "everyone";

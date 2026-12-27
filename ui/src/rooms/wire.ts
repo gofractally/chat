@@ -18,6 +18,9 @@ export const Kind = {
     missing: 12,
     goodbye: 13,
     changed: 14,
+    reference: 15,
+    original: 16,
+    unavailable: 17,
 } as const;
 const prefix = Uint8Array.of(17, 0, 0, 0, 82, 79, 79, 77, 0, 0, 0, 1);
 const name = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -39,10 +42,13 @@ function fits(kind: number, len: number) {
             return len === 0;
         case Kind.have:
         case Kind.want:
+        case Kind.reference:
+        case Kind.unavailable:
         case Kind.missing:
             return len === 16;
         case Kind.image:
             return len === 17;
+        case Kind.original:
         case Kind.data:
             return len > 16 && len <= 16 + LINE_LIMIT;
         case Kind.range:

@@ -111,11 +111,29 @@ const Moderation = ({ room, rooms }: Details) => {
 export const RoomDetails = (props: Details) => {
     const { user } = useChat();
     const { rooms, room, view } = props;
+    const [error, setError] = useState("");
+    const kept = view.kept ?? rooms.kept(room.name);
+    const toggle = () => {
+        setError("");
+        try {
+            rooms.keep(room.name, !kept);
+        } catch (e) {
+            setError(why(e));
+        }
+    };
     return (
         <details className="room-details" data-testid="room-details">
-            <summary>Room settings</summary>
+            <summary>Room settings{kept && <span className="room-kept">Kept live</span>}</summary>
             {room.name !== "everyone" && room.description && <p dir="auto">{room.description}</p>}
-            <p>Room members can see your posts and connect to you directly. History is available from connected peers.</p>
+            <p>Only members can exchange posts. Connected members can share room history.</p>
+            <div className="room-keep">
+                <button className="btn" type="button" role="switch" data-testid="room-keep" aria-checked={kept}
+                    aria-describedby="room-keep-help" onClick={toggle}>
+                    Keep live <span aria-hidden>{kept ? "On" : "Off"}</span>
+                </button>
+                <span id="room-keep-help">Relay only this room’s posts while you’re in other chats. This turns off when you leave the room or close Chat.</span>
+            </div>
+            {error && <p role="alert" className="error">{error}</p>}
             {!view.images && <p>Images are disabled in this room.</p>}
             {view.muted.length > 0 && (
                 <div className="room-muted">

@@ -22,14 +22,15 @@ Join public rooms, send private messages and start a voice or video call with a 
 ## Public rooms
 
 Open **Rooms** to search for a community or create one. Read recent
-posts first and scroll up for earlier ones. Tap an image to fetch it
+posts first, scroll up or follow a reply straight to the original. Tap an image to fetch it
 from an online member. You can mute someone on this device to hide
 their posts and stop passing them on. Room admins can turn images on
 or off and set a minimum time between posts.
 
 Room posts are public. The network records membership and room rules.
 Members share signed posts and images over WebRTC while the room is
-open. A post or image can disappear if nobody with a copy is online.
+open. Choose **Keep live** to keep sharing in a joined room while you
+visit another conversation in Chat. A post or image can disappear if nobody with a copy is online.
 Images can be up to 256 KiB. Each device keeps up to 16 MiB of recent
 public room data per account across rooms.
 

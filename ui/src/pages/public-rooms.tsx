@@ -11,7 +11,7 @@ import type { RoomController } from "../rooms/controller";
 
 const network = "everyone";
 const roomTitle = (room: Room) => room.name === network ? "Everyone" : room.title;
-const members = (room: Room) => room.name === network ? "Network room" : room.members.toLocaleString() + (room.members === 1 ? " member" : " members");
+const members = (room: Room) => room.members.toLocaleString() + (room.members === 1 ? " member" : " members");
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const path = (name: string) => "/rooms/" + encodeURIComponent(name);
 const valid = (name: string) => /^[a-z][a-z0-9-]{2,31}$/.test(name) && !name.endsWith("-") && !name.includes("--");
@@ -29,9 +29,9 @@ const Unavailable = () => (
     </div>
 );
 
-const RoomMark = ({ room }: { room?: Room }) => (
-    <span aria-hidden className="room-mark" data-tone={!room || room.name === network ? "network" : Math.floor(room.accent / 60)}>
-        {!room || room.name === network ? <RoomIcon /> : Array.from(room.title.trim() || room.name)[0].toLocaleUpperCase()}
+const RoomMark = ({ room }: { room: Room }) => (
+    <span aria-hidden className="room-mark" data-tone={room.name === network ? "network" : Math.floor(room.accent / 60)}>
+        {room.name === network ? <RoomIcon /> : Array.from(room.title.trim() || room.name)[0].toLocaleUpperCase()}
     </span>
 );
 
@@ -55,8 +55,18 @@ const Directory = ({ rooms }: { rooms: RoomController }) => {
         try {
             const page = await rooms.list(prefix, mine, after);
             if (id !== request.current) return;
-            const next = page.edges.map(e => e.node).filter(r => r.name !== network);
-            setItems(previous => [...new Map([...(after ? previous : []), ...next].map(r => [r.name, r])).values()]);
+            const next = page.edges.map(e => e.node).filter(r => r.name.startsWith(prefix) && (!mine || (r.joined && !r.banned)));
+            if (!mine && !after && page.pageInfo.hasNextPage && network.startsWith(prefix) && !next.some(r => r.name === network)) {
+                const pinned = await rooms.info(network).catch(() => null);
+                if (id !== request.current) return;
+                if (pinned) next.unshift(pinned);
+            }
+            setItems(previous => {
+                const rows = new Map([...(after ? previous : []), ...next].map(r => [r.name, r]));
+                const pinned = rows.get(network);
+                rows.delete(network);
+                return pinned ? [pinned, ...rows.values()] : [...rows.values()];
+            });
             const last = page.pageInfo.endCursor || page.edges.at(-1)?.cursor;
             setCursor(page.pageInfo.hasNextPage && last && last !== after ? last : "");
         } catch (e) {
@@ -69,7 +79,6 @@ const Directory = ({ rooms }: { rooms: RoomController }) => {
         void load();
         return () => { request.current++; };
     }, [rooms, prefix, mine]);
-    const everyone = network.startsWith(prefix);
     const search = () => setPrefix(filter.trim().toLowerCase().replace(/^#/, ""));
     return (
         <div className="sheet room-directory" data-testid="room-directory">
@@ -91,29 +100,26 @@ const Directory = ({ rooms }: { rooms: RoomController }) => {
                 </div>
                 {prefix && <p className="muted small" role="status">Handles starting with #{prefix}</p>}
                 <ul aria-label="Public rooms" className="room-list" aria-busy={busy}>
-                    {everyone && (
-                        <li><Link to={path(network)} className="room-row" data-testid="room-everyone">
-                            <RoomMark />
-                            <span className="room-row-copy"><strong>Everyone</strong><span className="muted">Open to the entire network</span></span>
-                        </Link></li>
-                    )}
                     {items.map(room => (
                         <li key={room.name}>
-                            <Link to={path(room.name)} className="room-row" data-testid="room-row" data-room={room.name}>
+                            <Link to={path(room.name)} className="room-row" data-testid={room.name === network ? "room-everyone" : "room-row"} data-room={room.name}>
                                 <RoomMark room={room} />
                                 <span className="room-row-copy">
                                     <strong dir="auto">{roomTitle(room)}</strong>
                                     <span className="muted">#{room.name} · {members(room)}</span>
-                                    {room.description && <span className="room-summary" dir="auto">{room.description}</span>}
+                                    {room.name === network ? <span className="room-summary">Anyone on the network can join</span>
+                                        : room.description && <span className="room-summary" dir="auto">{room.description}</span>}
                                 </span>
-                                {room.joined && !room.banned && <span className="room-joined"><Check aria-hidden /> Joined</span>}
+                                {room.joined && !room.banned && (rooms.kept(room.name)
+                                    ? <span className="room-kept" data-testid="room-kept">Kept live</span>
+                                    : <span className="room-joined"><Check aria-hidden /> Joined</span>)}
                             </Link>
                         </li>
                     ))}
                 </ul>
                 {busy && <p role="status" className="muted">Loading rooms…</p>}
                 {!busy && !error && !items.length && <p className="muted" role="status">
-                    {prefix ? everyone ? "No other matches." : "No rooms match that handle." : mine ? "Rooms you join will appear here." : "Start a new room to bring people together."}
+                    {prefix ? "No rooms match that handle." : mine ? "Rooms you join will appear here." : "Start a new room to bring people together."}
                 </p>}
                 {error && <p role="alert" className="error">{error}</p>}
                 {!busy && (error || cursor) && <button type="button" className="btn" onClick={() => void load(cursor || undefined)}>{error ? "Try again" : "More rooms"}</button>}
@@ -158,7 +164,7 @@ export const CreateRoom = () => {
         <div className="sheet" data-testid="new-room">
             <div className="conv-head"><Back /><h1>New public room</h1></div>
             <div className="room-body room-form">
-                <p>Anyone can find this room and read its posts. You’ll be its first administrator.</p>
+                <p>Anyone can find and join this room. Only members can exchange posts. You’ll be its first administrator.</p>
                 <label>Title<LineField words="Room title" data-testid="room-title" value={title} disabled={busy} maxLength={64} onChange={e => setTitle(e.target.value)} /></label>
                 <label>Handle<LineField words="Room handle" data-testid="room-handle" value={name} disabled={busy} spellCheck={false} maxLength={33}
                     onChange={e => setName(e.target.value.toLowerCase().replace(/^#/, ""))} />
@@ -178,7 +184,6 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
     const [room, setRoom] = useState<Room | null>(null);
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(true);
-    const [connected, setConnected] = useState(false);
     const [leaving, setLeaving] = useState(false);
     const request = useRef(0);
     const everyone = name === network;
@@ -194,7 +199,6 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
             if (id !== request.current) return;
             setRoom(info);
             if (!info) throw Error("This public room could not be found.");
-            setConnected(!everyone && !info.banned && info.joined);
         } catch (e) {
             if (id === request.current) setError(why(e));
         } finally {
@@ -209,11 +213,10 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
         setLeaving(false);
         void load(async () => {
             await rooms.leave(name);
-            setConnected(false);
             setRoom(null);
         });
     };
-    const joined = room && !room.banned && (room.joined || everyone);
+    const joined = room && !room.banned && room.joined;
     return (
         <div className="conversation public-room" data-testid="public-room">
             <div className="conv-head">
@@ -222,21 +225,25 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
                     <h1 className="conv-title" dir="auto">{room ? roomTitle(room) : "Public room"}</h1>
                     {room && <span className="room-facts muted small">#{room.name} · {members(room)}</span>}
                 </div>
-                {joined && !everyone && user !== room.creator && !leaving && (
+                {joined && user !== room.creator && !leaving && (
                     <button type="button" className="btn" data-testid="leave-room" disabled={busy} onClick={() => setLeaving(true)}><LogOut aria-hidden /> Leave</button>
                 )}
-                {connected && everyone && <button type="button" className="btn" onClick={() => setConnected(false)}>Disconnect</button>}
             </div>
             {leaving && (
                 <div className="banner" role="group" aria-label="Confirm leaving this room">
-                    <span>{room?.admins.includes(user) ? "Leave and give up your administrator role?" : "Leave this public room?"}</span>
-                    <button type="button" className="btn" onClick={() => setLeaving(false)}>Cancel</button>
-                    <button type="button" className="btn danger" data-testid="confirm-leave" onClick={leave}>Leave room</button>
+                    <span>
+                        {room?.admins.includes(user) ? "Leave and give up your administrator role?" : "Leave this public room?"}
+                        {rooms.kept(name) && " Leaving turns off Keep live."}
+                    </span>
+                    <div className="room-leave-actions">
+                        <button type="button" className="btn" onClick={() => setLeaving(false)}>Cancel</button>
+                        <button type="button" className="btn danger" data-testid="confirm-leave" onClick={leave}>Leave room</button>
+                    </div>
                 </div>
             )}
             {busy && !room && <p className="muted pad" role="status">Opening room…</p>}
             {error && <div className="banner"><span role="alert" className="error">{error}</span>{!room && <button type="button" className="btn" onClick={() => void load()}>Try again</button>}</div>}
-            {room && !connected && (
+            {room && !joined && (
                 <div className="room-body room-intro">
                     <RoomMark room={room} />
                     <h2 dir="auto">{roomTitle(room)}</h2>
@@ -244,16 +251,16 @@ const PublicRoom = ({ name, rooms }: { name: string; rooms: RoomController }) =>
                     {!everyone && <p className="muted">Created by <Account name={room.creator} /></p>}
                     {room.banned ? <p role="status">You’re banned from this room.</p> : (
                         <>
-                            <p>Room members can see your posts and connect to you directly. History is available from connected peers.</p>
+                            <p>Only members can exchange posts. Joining lets members connect to you directly and share room history.</p>
                             <button type="button" className="btn primary" disabled={busy} data-testid="join-room"
-                                onClick={() => everyone ? setConnected(true) : void load(() => rooms.join(name))}>
-                                {everyone ? "Connect" : busy ? "Joining…" : "Join room"}
+                                onClick={() => void load(() => rooms.join(name))}>
+                                {busy ? "Joining…" : "Join room"}
                             </button>
                         </>
                     )}
                 </div>
             )}
-            {room && joined && connected && <RoomStream rooms={rooms} room={room} />}
+            {room && joined && <RoomStream rooms={rooms} room={room} />}
         </div>
     );
 };

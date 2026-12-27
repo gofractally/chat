@@ -67,6 +67,7 @@ pub struct Mail {
 pub struct Chain {
     /// Room access tests answer just the prepared binary query at the host boundary.
     pub room_query: Option<fn(&Chain, &str, &[u8]) -> Vec<u8>>,
+    pub room_queries: u32,
     pub room_excluded: BTreeSet<u64>,
     pub room_slow: u32,
     pub room_no_images: bool,
@@ -696,7 +697,8 @@ impl Host {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
                         if a.request.content_type == psibase_client_plugin::host::PQL {
                             let answer = {
-                                let chain = self.chain.lock().unwrap();
+                                let mut chain = self.chain.lock().unwrap();
+                                chain.room_queries += 1;
                                 chain.room_query.expect("Unexpected prepared query")(
                                     &chain,
                                     &self.user,

@@ -56,8 +56,8 @@ type Query {
   """
   roomAccess(name: String!, accounts: [String!]!): [RoomAccess!]
   """
-  A bounded, wrapping sample from an arbitrary account cursor, with
-  eligible creator and keeper first. Everyone samples published keys.
+  Sample explicitly joined peers from a random point in this room's
+  membership index. Only current members may request a sample.
   """
   roomPeers(name: String!, start: UInt64!, limit: Int!): [String!]
   "The room of this name; none if there is none."
@@ -90,8 +90,7 @@ type Query {
   The accounts that joined the room, in the order of their
   numbers; empty for a room that does not exist. Paged as
   `rooms`; a cursor is an account's number as 16 hex digits.
-  (Empty for the network's own room: who is in it is who is
-  connected, which the chain does not keep.)
+  Includes explicit members of the reserved network room.
   """
   roomMembers(name: String!, first: Int, after: String): RoomAccountConnection
   "The accounts banned from the room: as `roomMembers`."
@@ -102,9 +101,8 @@ type Query {
   """
   isBanned(name: String!, account: AccountNumber!): Boolean!
   """
-  The rooms `user` joined (those it made among them; never the
-  network's own, which nobody joins), in the order of their
-  names. The user only.
+  The rooms `user` joined, including those it made and the network
+  room if joined, in the order of their names. The user only.
 
   Paged as `inbox`: `pageInfo.endCursor` is the last membership
   this page looked at (a room's name), which may be of a room

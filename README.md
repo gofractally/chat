@@ -13,12 +13,13 @@ A clone and its matching SDK include the inputs for builds and editor tests. The
 
 ## Public rooms
 
-Choose **Rooms**, browse or search by name, then open a room to join. The **Everyone** room uses Chat identities on the network. Other rooms have their own public membership list. Check Home’s **Messages and calls** settings if you cannot connect. Use **Everyone** there only if you want to allow non-contact introductions.
+Choose **Rooms**, browse or search by name, then open a room to join. All rooms, including **Everyone**, require an explicit join. Use **Keep live** to relay a room while browsing elsewhere in Chat. Reply to a post or use **Load original** to follow a thread without loading the intervening history. Check Home’s **Messages and calls** settings if you cannot connect. Use **Everyone** there only if you want to allow non-contact introductions.
 
-See [Public room transport and tests](docs/ROOMS.md) for data placement, privacy, delivery, performance and scale assumptions. In the PsiDE **Tests** tab, run **tests/rooms.users.json** for four independent clients and **lib/room-mesh** for the 100,000-member model.
+See [Public room transport and tests](docs/ROOMS.md) for data placement, privacy, delivery, performance and scale assumptions. In the PsiDE **Tests** tab, run **tests/rooms.users.json** for four independent clients, **tests/relay.users.json** for room isolation and replies, and **lib/room-mesh** for the 100,000-member model.
 
 ```sh
 clpsi pside test . --sdk "$SDK" --browser chromium --suite tests/rooms.users.json
+clpsi pside test . --sdk "$SDK" --browser webkit --suite tests/relay.users.json
 clpsi pside test . --sdk "$SDK" --browser webkit --suite lib/room-mesh
 ```
 

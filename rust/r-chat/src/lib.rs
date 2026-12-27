@@ -33,9 +33,8 @@
 //!
 //! A ROOM'S NAME IS TEXT (`String`), in every argument and every answer.
 //! THE NETWORK'S OWN ROOM (`chat_wire::DEFAULT_ROOM`) is a room like any
-//! other to `room`, `rooms`, `searchRooms`, `roomBans` and `isBanned`. It
-//! has no members on chain, so `roomMembers` of it is empty, its `members`
-//! is 0 and it is in nobody's `myRooms`; and it is not in `featuredRooms`,
+//! other for browsing, joining, membership checks and peer discovery.
+//! Its name is reserved. It is not in `featuredRooms`,
 //! which is the order of the other rooms (a client shows it first itself,
 //! under the network's name and logo: its `title` and `picture` are not
 //! what is shown).
@@ -180,11 +179,10 @@ mod service {
             .is_some()
     }
     fn joined(name: &str, account: AccountNumber) -> bool {
-        chat::the_default_room(name)
-            || MemberTable::with_service(CHAT)
-                .get_index_pk()
-                .get(&(name.to_owned(), account))
-                .is_some()
+        MemberTable::with_service(CHAT)
+            .get_index_pk()
+            .get(&(name.to_owned(), account))
+            .is_some()
     }
     fn policy(name: &str) -> (bool, u32) {
         PolicyTable::with_service(CHAT)
@@ -211,7 +209,8 @@ mod service {
     #[test]
     fn similar_names_do_not_collapse_discovery_onto_one_page() {
         use chat::tables::{name_slot, resolved_slot};
-        let plain = |name: &str| resolved_slot(name.parse().unwrap(), |_| panic!("reversible name"));
+        let plain =
+            |name: &str| resolved_slot(name.parse().unwrap(), |_| panic!("reversible name"));
         assert_eq!(
             psio::hex::to_hex_lower(&plain("alice")),
             "2bd806c97f0e00af1a1fc3328fa763a9269723c8"
@@ -681,8 +680,8 @@ mod service {
                 .collect()
         }
 
-        /// A bounded, wrapping sample from an arbitrary account cursor. Everyone
-        /// samples published keys. Avoid directing every joiner to the creator.
+        /// Sample explicitly joined peers from a random point in this room's
+        /// membership index. Only current members may request a sample.
         fn roomPeers(&self, name: String, start: u64, limit: i32) -> Answer<Vec<String>> {
             let user = self.user.ok_or("Sign in to Chat")?;
             room(&name).ok_or("Room not found")?;
@@ -708,24 +707,14 @@ mod service {
             // A compact random seek supplies the high 64 bits of a 160-bit slot.
             let mut slot = [0u8; 20];
             slot[..8].copy_from_slice(&start.to_be_bytes());
-            if chat::the_default_room(&name) {
-                let index = keys.get_index_by_sample();
-                let start = (slot, AccountNumber::new(0));
-                let rows = index
-                    .range(start..)
-                    .chain(index.range(..start))
-                    .take(MAX_SCAN);
-                rows.map(|row| row.account).any(&mut accept);
-            } else {
-                let members = MemberTable::with_service(CHAT);
-                let index = members.get_index_by_sample();
-                let begin = (name.clone(), slot, AccountNumber::new(0));
-                let rows = index
-                    .range(begin.clone()..=(name.clone(), [u8::MAX; 20], AccountNumber::MAX))
-                    .chain(index.range((name.clone(), [0; 20], AccountNumber::new(0))..begin))
-                    .take(MAX_SCAN);
-                rows.map(|row| row.account).any(&mut accept);
-            }
+            let members = MemberTable::with_service(CHAT);
+            let index = members.get_index_by_sample();
+            let begin = (name.clone(), slot, AccountNumber::new(0));
+            let rows = index
+                .range(begin.clone()..=(name.clone(), [u8::MAX; 20], AccountNumber::MAX))
+                .chain(index.range((name.clone(), [0; 20], AccountNumber::new(0))..begin))
+                .take(MAX_SCAN);
+            rows.map(|row| row.account).any(&mut accept);
             Ok(result.into_iter().map(|who| who.to_string()).collect())
         }
 
@@ -776,8 +765,7 @@ mod service {
         /// The accounts that joined the room, in the order of their
         /// numbers; empty for a room that does not exist. Paged as
         /// `rooms`; a cursor is an account's number as 16 hex digits.
-        /// (Empty for the network's own room: who is in it is who is
-        /// connected, which the chain does not keep.)
+        /// Includes explicit members of the reserved network room.
         fn roomMembers(
             &self,
             name: String,
@@ -807,9 +795,8 @@ mod service {
                     .is_some()
         }
 
-        /// The rooms `user` joined (those it made among them; never the
-        /// network's own, which nobody joins), in the order of their
-        /// names. The user only.
+        /// The rooms `user` joined, including those it made and the network
+        /// room if joined, in the order of their names. The user only.
         ///
         /// Paged as `inbox`: `pageInfo.endCursor` is the last membership
         /// this page looked at (a room's name), which may be of a room

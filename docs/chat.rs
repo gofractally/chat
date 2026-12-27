@@ -1,6 +1,6 @@
 // PsiDE API annotations. Names and fields are checked against the compiled ABI.
 
-/// Create the network room everyone if absent. Further calls preserve the existing room, including its administrators and settings.
+/// Create the reserved network room everyone with no members if absent. Further calls preserve its memberships, administrators and settings.
 /// @action init
 /// @auth Only the Chat service account.
 /// @emits RoomChanged on first creation.
@@ -60,7 +60,7 @@ fn signal() {}
 /// @param description Single line of at most 160 UTF-8 bytes. May be empty.
 /// @param picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
 /// @param accent Hue in degrees from 0 to 359.
-/// @param keeper Optional account with Chat keys. Eligible keepers help new members find peers.
+/// @param keeper Optional account with Chat keys. This is metadata only and grants no membership or forwarding privileges.
 /// @auth The sender must have Chat keys.
 /// @emits RoomChanged and RoomMember update the registry. RoomMembership notifies the creator.
 /// @example {"name":"project-room","title":"Project","description":"","picture":"","accent":165,"keeper":null}
@@ -74,7 +74,7 @@ fn createRoom() {}
 /// @param description Single line of at most 160 UTF-8 bytes. May be empty.
 /// @param picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
 /// @param accent Hue in degrees from 0 to 359.
-/// @param keeper Optional account with Chat keys. Eligible keepers help new members find peers.
+/// @param keeper Optional account with Chat keys. This is metadata only and grants no membership or forwarding privileges.
 /// @auth A current room administrator.
 /// @emits RoomChanged updates the public room record.
 /// @return No return value. Invalid requests abort the action.
@@ -94,7 +94,7 @@ fn setPolicy() {}
 /// Replace the full administrator list. The creator stays on it until ownership changes.
 /// @action setAdmins
 /// @param name Exact room name in the registry.
-/// @param admins One to 16 distinct members including the creator. The everyone room has no member rows and permits any accounts.
+/// @param admins One to 16 distinct members including the creator. Everyone permits nonmember administrators. They must still join before participating.
 /// @auth A current room administrator.
 /// @emits RoomChanged updates the public room record.
 /// @return No return value. Invalid requests abort the action.
@@ -109,9 +109,9 @@ fn setAdmins() {}
 /// @return No return value. Invalid requests abort the action.
 fn handOver() {}
 
-/// Add the sender to a public room. A repeated join is rejected. Everyone already belongs to the network room.
+/// Add the sender to a public room. All rooms require an explicit membership, including everyone. A repeated join is rejected.
 /// @action joinRoom
-/// @param name Open room other than everyone.
+/// @param name Open room, including everyone.
 /// @auth A nonmember with Chat keys who is not banned.
 /// @emits RoomMember updates the public count. RoomMembership notifies the joining account.
 /// @return No return value. Invalid requests abort the action.
@@ -119,7 +119,7 @@ fn joinRoom() {}
 
 /// Remove the sender's membership and administrator role if held. A creator must first transfer control or close the room.
 /// @action leaveRoom
-/// @param name Joined room other than everyone.
+/// @param name Joined room, including everyone.
 /// @auth A member other than the creator.
 /// @emits RoomMember and RoomMembership record departure. RoomChanged reflects any administrator change.
 /// @return No return value. Invalid requests abort the action.
@@ -171,7 +171,6 @@ struct AccountNumber;
 /// @field enc_key Compressed P-256 encryption public key.
 /// @field sign_key Compressed P-256 signing public key.
 /// @field set_at Publication block time in seconds.
-/// @field slot First 160 bits of SHA-256 of the registered account name for sampling the network room.
 struct Keys;
 
 /// Singleton sequence for mail delivery.
@@ -208,12 +207,12 @@ struct Inbox;
 /// @field description Single line of at most 160 UTF-8 bytes. May be empty.
 /// @field picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
 /// @field accent Hue in degrees from 0 to 359.
-/// @field keeper Optional account with Chat keys. Eligible keepers help new members find peers.
+/// @field keeper Optional account with Chat keys. This is metadata only and grants no membership or forwarding privileges.
 /// @field creator Account that controls handover and closure.
 /// @field admins Current administrators including the creator.
 /// @field public Public visibility flag, true for rooms created here.
 /// @field created Creation block time in seconds.
-/// @field members Count of explicit memberships. Everyone has no membership rows.
+/// @field members Count of explicit memberships. The same rule applies to everyone.
 /// @field bans Number of active exclusions.
 struct Room;
 

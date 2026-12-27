@@ -1,0 +1,594 @@
+{
+  "app": "chat",
+  "services": {
+    "chat": "server/chat.wasm",
+    "chat+1": "server/chat+1.wasm"
+  },
+  "plugin": "client/client-plugin.wasm",
+  "users": [
+    "alice",
+    "bob",
+    "carol",
+    "other"
+  ],
+  "frame": {
+    "entry": "tests/relay.ts",
+    "schema": "site/message-schema",
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol",
+        "other"
+      ],
+      "carol": [
+        "bob"
+      ],
+      "other": [
+        "bob"
+      ]
+    },
+    "supervisor": true
+  },
+  "steps": [
+    {
+      "as": "alice",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "presented": true
+    },
+    {
+      "as": "alice",
+      "frame": "create",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "seeded": true,
+        "kept": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "join",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "author": "alice",
+        "index": true,
+        "history": true,
+        "kept": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "route",
+      "expect": {
+        "red": true,
+        "blue": false,
+        "shared": true,
+        "both": false
+      }
+    },
+    {
+      "reset": true
+    },
+    {
+      "as": "alice",
+      "frame": "create",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "seeded": true,
+        "kept": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "join",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "author": "alice",
+        "index": true,
+        "history": true,
+        "kept": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "route",
+      "expect": {
+        "red": true,
+        "blue": true,
+        "shared": true,
+        "both": true
+      }
+    },
+    {
+      "as": "alice",
+      "introductions": 0
+    },
+    {
+      "as": "bob",
+      "introductions": 0
+    },
+    {
+      "as": "carol",
+      "frame": "join",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "author": "alice",
+        "index": true,
+        "history": true,
+        "kept": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "join",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "author": "alice",
+        "index": true,
+        "history": true,
+        "kept": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "room": "red",
+        "text": "red live",
+        "image": true
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "load",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "author": "alice",
+        "hinted": true,
+        "data": true,
+        "block": true,
+        "matches": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "room": "blue",
+        "text": "blue live",
+        "image": true
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "load",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "author": "alice",
+        "hinted": true,
+        "data": true,
+        "block": true,
+        "matches": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "sparseThread",
+      "expect": {
+        "signed": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "followThread",
+      "expect": {
+        "absent": true,
+        "loaded": true,
+        "verified": true,
+        "requests": 1,
+        "originals": 1,
+        "ranges": 0,
+        "unrelated": false
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "forge",
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "room": "red",
+        "text": "red confirmation"
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "reply",
+      "expect": {
+        "author": "carol",
+        "sameParent": true,
+        "idBytes": 16,
+        "reference": true,
+        "copied": false
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "rejectPluginReference",
+      "expect": {
+        "rejected": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "rejectCrossRoomReply",
+      "expect": {
+        "rejected": true,
+        "relabeled": true,
+        "created": false,
+        "advertised": false
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "arrived",
+      "args": {
+        "text": "red confirmation",
+        "author": "alice"
+      },
+      "expect": {
+        "verified": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "probes",
+      "expect": {
+        "delivered": true,
+        "replies": 0
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "leave",
+      "expect": {
+        "joined": false,
+        "red": false,
+        "blue": true,
+        "peers": 2
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "goodbye",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "left": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "goodbye",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "left": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "room": "red",
+        "text": "red after leave"
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "room": "blue",
+        "text": "blue remains"
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "arrived",
+      "args": {
+        "text": "blue remains",
+        "author": "alice"
+      },
+      "expect": {
+        "verified": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "route",
+      "expect": {
+        "red": true,
+        "blue": true,
+        "shared": true,
+        "both": false
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "probes",
+      "expect": {
+        "delivered": true,
+        "replies": 0
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "relay",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "controls": true,
+        "relayed": true,
+        "foreignFrames": 0,
+        "foreignBodies": 0,
+        "unreadable": 0
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "relay",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "controls": true,
+        "relayed": true,
+        "foreignFrames": 0,
+        "foreignBodies": 0,
+        "unreadable": 0
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "optOut",
+      "expect": {
+        "joined": true,
+        "kept": false
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "goodbye",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "left": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "goodbye",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "left": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "room": "blue",
+        "text": "blue after opt-out"
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "quiet",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "frames": 0,
+        "hints": 0
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "quiet",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "frames": 0,
+        "hints": 0
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "quiet",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "frames": 0,
+        "hints": 0
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "isolation",
+      "args": {
+        "room": "red"
+      },
+      "expect": {
+        "unreadable": 0,
+        "handshake": true,
+        "onlyBob": true,
+        "foreignFrames": 0,
+        "foreignHints": 0,
+        "foreignPosts": 0
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "quiet",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "frames": 0,
+        "hints": 0
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "quiet",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "frames": 0,
+        "hints": 0
+      }
+    },
+    {
+      "as": "other",
+      "frame": "quiet",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "frames": 0,
+        "hints": 0
+      }
+    },
+    {
+      "as": "other",
+      "frame": "isolation",
+      "args": {
+        "room": "blue"
+      },
+      "expect": {
+        "unreadable": 0,
+        "handshake": true,
+        "onlyBob": true,
+        "foreignFrames": 0,
+        "foreignHints": 0,
+        "foreignPosts": 0
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "close"
+    },
+    {
+      "as": "bob",
+      "frame": "close"
+    },
+    {
+      "as": "carol",
+      "frame": "close"
+    },
+    {
+      "as": "other",
+      "frame": "close"
+    }
+  ],
+  "background": {
+    "enabled": [
+      "alice",
+      "bob",
+      "carol",
+      "other"
+    ],
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol",
+        "other"
+      ],
+      "carol": [
+        "bob"
+      ],
+      "other": [
+        "bob"
+      ]
+    }
+  }
+}

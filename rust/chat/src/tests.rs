@@ -382,7 +382,6 @@ fn first_keys_are_version_1_and_each_change_is_the_next(chain: psibase::Chain) -
             enc_key: key(1),
             sign_key: key(2),
             set_at: at,
-            slot: crate::tables::discovery_slot(dave),
         })
     );
 
@@ -2038,7 +2037,7 @@ fn ban_rows(chain: &Chain, name: &str) -> Vec<AccountNumber> {
 /// members with the creator among them, it has one place in the featured
 /// order, every membership is in both orders, and (unless `leftovers`) no
 /// row belongs to a room that is gone. The rooms lie in the order of their
-/// names. The network's own room is there, with no member and no place in
+/// names. The network's own room is there, with no place in
 /// the featured order.
 fn rooms_agree(chain: &Chain, leftovers: bool) -> Vec<Room> {
     let all: Vec<Room> = chain
@@ -2106,11 +2105,7 @@ fn rooms_agree(chain: &Chain, leftovers: bool) -> Vec<Room> {
         );
         assert!(room.public);
     }
-    let own = all
-        .iter()
-        .find(|room| room.name == DEFAULT)
-        .expect("the network's own room");
-    assert_eq!(own.members, 0);
+    assert!(all.iter().any(|room|room.name == DEFAULT), "the network's own room");
     if !leftovers {
         assert!(
             members
@@ -3447,7 +3442,6 @@ fn only_the_creator_closes_a_room_whose_rows_go_64_at_a_time_before_the_name_is_
 
 // ------------------------------------------------- the network's own room
 
-const EVERYONE: &str = "everyone is in this room";
 const NOT_CLOSED: &str = "the network's room is not closed";
 
 /// The row `init` makes, at the time `at`.
@@ -3547,7 +3541,7 @@ fn the_networks_own_room_is_there_from_the_install_made_by_the_service_account_a
 }
 
 #[psibase::test_case(packages("Chat"))]
-fn the_networks_own_rooms_name_is_reserved_and_nobody_joins_leaves_or_closes_it(
+fn the_networks_own_room_is_reserved_with_explicit_membership_and_cannot_be_closed(
     chain: psibase::Chain,
 ) -> Outcome {
     let [alice, bob, _, mallory] = people(&chain)?;
@@ -3564,18 +3558,47 @@ fn the_networks_own_rooms_name_is_reserved_and_nobody_joins_leaves_or_closes_it(
             "{who}"
         );
     }
-    // Everybody is in it: nobody joins and nobody leaves, with keys or without, its creator or not.
-    for who in [alice, bob, mallory, CHAT] {
-        assert!(
-            why(Wrapper::push_from(&chain, who).joinRoom(own()).get()).contains(EVERYONE),
-            "{who}"
-        );
-        assert!(
-            why(Wrapper::push_from(&chain, who).leaveRoom(own()).get()).contains(EVERYONE),
-            "{who}"
-        );
-    }
-    assert_eq!(told(&chain), vec![]);
+    // Publishing a key does not join any room. Both discovery and
+    // authorization fail before joining.
+    let discovery = r#"{ roomPeers(name: "everyone", start: 0, limit: 12) }"#;
+    let access = r#"{ roomAccess(name: "everyone", accounts: ["alice", "bob", "carol"]) { eligible } }"#;
+    let card = r#"{ roomCard(name: "everyone") { joined } }"#;
+    let denied = |who| {
+        for query in [discovery, access] {
+            let reply = ask(&chain, Some(who), query);
+            assert_eq!(reply["errors"][0]["message"], "Join this room first", "{reply}");
+        }
+    };
+    assert!(why(join(&chain, mallory, DEFAULT)).contains(NO_KEY));
+    assert!(why(Wrapper::push_from(&chain, alice).leaveRoom(own()).get()).contains("not a member"));
+    denied(alice);
+    assert_eq!(answer(&chain, Some(alice), card)["roomCard"]["joined"], false);
+    join(&chain, bob, DEFAULT)?;
+    denied(alice);
+    assert!(why(join(&chain, bob, DEFAULT)).contains("already a member"));
+    assert_eq!(answer(&chain, Some(bob), discovery)["roomPeers"], serde_json::json!([]));
+    let bob_row = chain.open::<Member, MemberTable>().get_index_pk().get(&(own(), bob)).unwrap();
+    assert_eq!(bob_row.slot, crate::tables::name_slot("bob"));
+    join(&chain, alice, DEFAULT)?;
+    assert_eq!(answer(&chain, Some(alice), card)["roomCard"]["joined"], true);
+    assert_eq!(answer(&chain, Some(alice), discovery)["roomPeers"], serde_json::json!(["bob"]));
+    assert_eq!(answer(&chain, Some(alice), access)["roomAccess"], serde_json::json!([
+        {"eligible":true}, {"eligible":true}, {"eligible":false}
+    ]));
+    assert_eq!(room_row(&chain, DEFAULT).unwrap().members, 2);
+    assert!(rooms_agree(&chain, false).is_empty());
+    // Re-running the installer leaves both members in place.
+    Wrapper::push_from(&chain, CHAT).init().get()?;
+    assert_eq!(room_row(&chain, DEFAULT).unwrap().members, 2);
+    Wrapper::push_from(&chain, CHAT).ban(own(), bob).get()?;
+    denied(bob);
+    assert_eq!(answer(&chain, Some(alice), discovery)["roomPeers"], serde_json::json!([]));
+    Wrapper::push_from(&chain, CHAT).unban(own(), bob).get()?;
+    denied(bob);
+    Wrapper::push_from(&chain, alice).leaveRoom(own()).get()?;
+    denied(alice);
+    assert_eq!(room_row(&chain, DEFAULT).unwrap().members, 0);
+    told(&chain);
     // It is never closed: not by a stranger, not by its creator, not by an admin; and what is open is not swept.
     Wrapper::push_from(&chain, CHAT)
         .setAdmins(own(), vec![CHAT, alice])
@@ -3644,7 +3667,7 @@ fn the_networks_own_room_is_run_by_the_service_account_and_the_admins_it_names(
     let admins = |who: AccountNumber, list: Vec<AccountNumber>| {
         why(Wrapper::push_from(&chain, who).setAdmins(own(), list).get())
     };
-    // Being in the room (everybody is) gives nothing: no user bans, lifts, edits, names admins or takes the room.
+    // No ordinary account may ban, lift, edit, name admins or take over the room.
     for other in [alice, mallory, account!("root")] {
         assert!(ban(other, bob).contains(ADMINS_ONLY), "{other}");
         assert!(unban(other, bob).contains(ADMINS_ONLY), "{other}");
@@ -3663,7 +3686,7 @@ fn the_networks_own_room_is_run_by_the_service_account_and_the_admins_it_names(
     }
     assert_eq!(told(&chain), vec![]);
 
-    // The service's account bans and lifts: the counts are the room's, and no membership is touched (there is none).
+    // Banning accounts that have not joined changes only the ban count.
     assert_eq!(ban(CHAT, bob), "");
     assert_eq!(
         ban(CHAT, account!("nobody")),
@@ -3714,12 +3737,12 @@ fn the_networks_own_room_is_run_by_the_service_account_and_the_admins_it_names(
             50
         )
         .is_empty(),
-        "who is in it is who is connected: no row"
+        "no account has joined yet"
     );
     assert_eq!(unban(CHAT, bob), "");
     assert!(unban(CHAT, bob).contains("not banned"));
 
-    // It names admins: any accounts (there are no member rows to be among), itself among them, 16 at most.
+    // It can name admins even before they join, itself among them, 16 at most.
     assert!(admins(CHAT, vec![alice]).contains("the creator is an admin"));
     assert!(admins(CHAT, vec![CHAT, alice, alice]).contains("an admin is named once"));
     let seventeen: Vec<AccountNumber> = std::iter::once(CHAT)
@@ -3770,7 +3793,7 @@ fn the_networks_own_room_is_run_by_the_service_account_and_the_admins_it_names(
 }
 
 #[psibase::test_case(packages("Chat"))]
-fn the_networks_own_room_is_listed_by_name_and_is_in_no_featured_order_and_in_nobodys_rooms(
+fn the_networks_own_room_is_unfeatured_and_appears_in_my_rooms_only_when_joined(
     chain: psibase::Chain,
 ) -> Outcome {
     let [alice, bob, ..] = people(&chain)?;
@@ -3820,9 +3843,12 @@ fn the_networks_own_room_is_listed_by_name_and_is_in_no_featured_order_and_in_no
             .count(),
         0
     );
-    // Not in the rooms of an admin of it, nor of anybody.
+    // Neither a governance role nor removing a ban joins a person.
     assert_eq!(names("myRooms", "user: \"alice\"", Some(alice)), ["art"]);
     assert_eq!(names("myRooms", "user: \"bob\"", Some(bob)), ["zebra"]);
+    join(&chain, bob, DEFAULT)?;
+    assert_eq!(names("myRooms", "user: \"bob\"", Some(bob)), [DEFAULT, "zebra"]);
+    assert_eq!(names("featuredRooms", "", None), ["zebra", "art"]);
     rooms_agree(&chain, false);
     Ok(())
 }
@@ -5038,11 +5064,8 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
     Wrapper::push_from(&chain, CHAT)
         .unban(room_name(DEFAULT), bob)
         .get()?;
-    assert!(Wrapper::push_from(&chain, bob)
-        .joinRoom(room_name(DEFAULT))
-        .get()
-        .is_err());
-    assert_eq!(step(&mut copies, "the network's own room"), 5);
+    join(&chain, bob, DEFAULT)?;
+    assert_eq!(step(&mut copies, "the network's own room"), 7);
 
     for account in [bob, carol, more[0], more[1]] {
         join(&chain, account, "lobby")?;
@@ -5150,7 +5173,10 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
             copies[2].mine.len(),
             copies[3].mine.len()
         ),
-        (1, 2, 2, 0)
+        (1, 3, 2, 0)
     );
+    for (copy, account) in copies.iter().zip(everyone) {
+        assert_eq!(copy.mine.contains(&room_name(DEFAULT)), account == bob);
+    }
     Ok(())
 }

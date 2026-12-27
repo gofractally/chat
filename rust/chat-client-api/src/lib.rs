@@ -509,6 +509,8 @@ interface! {
         fn rooms(prefix: String, mine: bool, first: u32, after: Option<String>) -> Connection<Room>;
         fn room(name: String) -> Option<Room>;
         fn room_peers(name: String, limit: u32) -> Vec<String>;
+        /// Filter up to twelve candidate routes in one membership snapshot.
+        fn room_routes(name: String, accounts: Vec<String>) -> Vec<String>;
         fn room_eligible(name: String, account: String) -> bool;
         fn room_create(name: String, title: String, description: String, accent: u16);
         fn room_policy(name: String, images: bool, slow: u32);

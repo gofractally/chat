@@ -189,9 +189,19 @@ fn slow_mode_checks_both_sides_of_a_backfill_and_range_has_a_strict_tiebreak() {
     let newest = receive(&b, "alice", &issue(t + 10000, 9)).unwrap();
     world.chain(|c| c.room_slow = 0);
     let tied = receive(&b, "alice", &issue(t, 7)).unwrap();
+    let (mid, tied) = if mid.id < tied.id {
+        (mid, tied)
+    } else {
+        (tied, mid)
+    };
     assert_eq!(range(&b, 0, vec![], 2), [newest, tied.clone()]);
     assert_eq!(range(&b, t, id(&tied), 2), [mid, first.clone()]);
-    assert_eq!(range(&b, t, vec![], 10), [first]);
+    assert_eq!(range(&b, t, vec![], 10), [first.clone()]);
+    // Reusing the signed nonce at another time must create a distinct
+    // reference. It must never shadow the original during a sparse fetch.
+    let other = receive(&b, "alice", &issue(t + 1, 1)).unwrap();
+    assert_ne!(first.id, other.id);
+    assert_eq!(get(&b, &first), Some(first));
 }
 
 #[test]
@@ -277,4 +287,78 @@ fn an_account_name_and_its_hashed_spelling_share_one_mute() {
     assert!(!alice.call::<_, bool>("room_eligible", (room(), target.to_owned())));
     alice.done("room_mute", (canonical, false));
     assert!(alice.call::<_, Vec<String>>("room_mutes", ()).is_empty());
+}
+
+#[test]
+fn one_snapshot_filters_route_candidates_and_fails_closed_for_an_excluded_reader() {
+    let world = world();
+    let alice = world.member("alice");
+    let _bob = world.member("bob");
+    let _carol = world.member("carol");
+    let _dan = world.member("dan");
+    let _erin = world.member("erin");
+    alice.done("room_mute", ("dan".to_owned(), true));
+    world.chain(|chain| chain.room_excluded.insert(account("carol")));
+    let routes = |list: Vec<&str>| {
+        alice.try_call::<_, Vec<String>>(
+            "room_routes",
+            (
+                "everyone".to_owned(),
+                list.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+            ),
+        )
+    };
+    assert!(routes(vec![]).is_err());
+    assert!(routes(vec!["bob"; 13]).is_err());
+    assert_eq!(world.chain(|chain| chain.room_queries), 0);
+    assert_eq!(
+        routes(vec![
+            "erin", "dan", "alice", "bob", "carol", "unknown", "bob"
+        ])
+        .unwrap(),
+        ["erin", "bob"]
+    );
+    assert_eq!(world.chain(|chain| chain.room_queries), 1);
+    assert_eq!(routes(vec!["bob"; 12]).unwrap(), ["bob"]);
+    assert_eq!(world.chain(|chain| chain.room_queries), 2);
+    world.chain(|chain| chain.room_excluded.insert(account("alice")));
+    assert!(routes(vec!["bob"])
+        .unwrap_err()
+        .contains("Join this room first"));
+    assert_eq!(world.chain(|chain| chain.room_queries), 3);
+}
+
+#[test]
+fn a_local_reply_requires_a_retained_visible_parent_in_the_room_but_history_can_arrive_out_of_order(
+) {
+    let world = world();
+    let alice = world.member("alice");
+    let bob = world.member("bob");
+    let carol = world.member("carol");
+    let parent = text(&alice, "first").unwrap();
+    let reply = |room: String, id: String| {
+        bob.try_call::<_, RoomPost>(
+            "room_post",
+            (room, b"second".to_vec(), Some(id), None::<RoomImage>),
+        )
+    };
+    assert!(reply(room(), parent.id.clone()).is_err());
+    receive(&bob, "alice", &parent.bytes).unwrap();
+    let initial = usage(&bob);
+    assert!(reply("different".into(), parent.id.clone()).is_err());
+    assert!(reply(room(), "x".into()).is_err());
+    bob.done("room_mute", ("alice".to_owned(), true));
+    assert!(reply(room(), parent.id.clone()).is_err());
+    bob.done("room_mute", ("alice".to_owned(), false));
+    world.chain(|chain| chain.room_excluded.insert(account("alice")));
+    assert!(reply(room(), parent.id.clone()).is_err());
+    world.chain(|chain| chain.room_excluded.clear());
+    assert_eq!(usage(&bob), initial);
+    let second = reply(room(), parent.id.clone()).unwrap();
+    assert_eq!(second.reply_to.as_ref(), Some(&parent.id));
+    assert!(get(&carol, &parent).is_none());
+    assert_eq!(receive(&carol, "bob", &second.bytes).unwrap(), second);
+    assert!(get(&carol, &parent).is_none());
+    receive(&carol, "alice", &parent.bytes).unwrap();
+    assert_eq!(get(&carol, &parent).as_ref(), Some(&parent));
 }

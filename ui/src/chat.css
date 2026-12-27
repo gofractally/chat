@@ -1435,6 +1435,7 @@ button.person:disabled,
 }
 .room-search,
 .room-admin,
+.room-leave-actions,
 .room-preview,
 .room-presence,
 .room-row,
@@ -1651,7 +1652,20 @@ button.person:disabled,
     gap: 7px;
 }
 .room-log .msg {
-    display: block;
+    display: flex;
+}
+.room-log .msg:focus {
+    outline: none;
+}
+.room-log .msg:focus .bubble {
+    outline: 2px solid var(--ring);
+}
+.room-log button.quote:disabled {
+    cursor: wait;
+    opacity: 0.7;
+}
+.room-log .quote .reply-text {
+    text-align: start;
 }
 .room-log .from {
     font-size: 14px;
@@ -1776,4 +1790,39 @@ button.person:disabled,
 }
 .room-help p + p {
     margin-top: 6px;
+}
+.room-kept {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--ok);
+    white-space: nowrap;
+}
+.room-kept::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.room-keep {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-top: 1px solid var(--border);
+}
+.room-keep button {
+    flex: none;
+}
+.room-keep button span {
+    font-weight: 650;
+}
+.room-keep [aria-checked="true"] {
+    color: var(--mine-fg);
+    background: var(--mine);
 }

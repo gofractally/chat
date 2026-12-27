@@ -693,6 +693,11 @@ impl ApiHandler for Chat {
         engine::mine()?;
         rooms::room_peers(name, limit).await
     }
+    async fn room_routes(&self, name: String, accounts: Vec<String>) -> Result<Vec<String>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_routes(name, accounts).await
+    }
     async fn room_eligible(&self, name: String, account: String) -> Result<bool> {
         crate::me()?;
         engine::mine()?;

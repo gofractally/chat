@@ -231,6 +231,7 @@ export type Methods = {
     rooms: In<{ prefix: string; mine: boolean; first: number; after: string | null }, Connection<Room>>;
     room: In<{ name: string }, Room | null>;
     room_peers: In<{ name: string; limit: number }, string[]>;
+    room_routes: In<{ name: string; accounts: string[] }, string[]>;
     room_eligible: In<{ name: string; account: string }, boolean>;
     room_create: In<{ name: string; title: string; description: string; accent: number }, null>;
     room_policy: In<{ name: string; images: boolean; slow: number }, null>;

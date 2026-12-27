@@ -40,11 +40,10 @@
 //! that can replace this service's code, which on a network booted from
 //! the packages is the network's governance (`root` owns the accounts of
 //! its services). It is the rule Branding has for the network's name and
-//! logo, which only the account `branding` sets. Everybody is in that room
-//! and no row says so: `joinRoom` and `leaveRoom` refuse it, its `members`
-//! is 0, it has no place in the featured order and it cannot be closed. Its
-//! admins need not be members (there are none); everything else is as for
-//! any room.
+//! logo, which only the account `branding` sets. Members explicitly join
+//! and leave, as in any other room. The room has no place in the featured
+//! order and cannot be closed. Its admins may govern it without joining,
+//! but receive no membership or relay privileges by virtue of their role.
 //!
 //! EXPIRY. Nothing runs by itself on a chain, so an expired mail is in the
 //! tables until an action removes it. It is not readable in the meantime:
@@ -89,7 +88,10 @@ pub mod tables {
         })
     }
 
-    pub fn resolved_slot(account: AccountNumber, resolve: impl FnOnce(AccountNumber) -> String) -> [u8; 20] {
+    pub fn resolved_slot(
+        account: AccountNumber,
+        resolve: impl FnOnce(AccountNumber) -> String,
+    ) -> [u8; 20] {
         // Hashed IDs print as a diagnostic number. Resolve the registered
         // spelling, including any numbered subaccount, before hashing.
         let name = if account.is_hashed() {
@@ -125,14 +127,6 @@ pub mod tables {
         pub sign_key: Vec<u8>,
         /// The time of the block that set them, in seconds.
         pub set_at: u32,
-        pub slot: [u8; 20],
-    }
-
-    impl Keys {
-        #[secondary_key(1)]
-        fn by_sample(&self) -> ([u8; 20], AccountNumber) {
-            (self.slot, self.account)
-        }
     }
 
     /// The id of the last mail stored: one row.
@@ -282,7 +276,7 @@ pub mod tables {
         /// Who may hold the room's history. Stored; nothing reads it yet.
         pub keeper: Option<AccountNumber>,
         /// How many accounts have joined and not left: the rows of
-        /// `MemberTable`. (0 for the network's own room.)
+        /// `MemberTable`, including explicit joins of the network room.
         pub members: u32,
         /// How many accounts are banned, at most 1,024: the rows of `BanTable`.
         pub bans: u32,
@@ -495,7 +489,6 @@ pub mod service {
     // ------------------------------------------------------------ rooms
 
     const NO_ROOM: &str = "no such room";
-    const EVERYONE: &str = "everyone is in this room";
 
     fn told_room(room: &Room) {
         let event = events::RoomChanged {
@@ -604,11 +597,13 @@ pub mod service {
 
     /// Stores a room whose `members` changed from `before`, and its new
     /// place in the featured order: one row removed and one written.
-    /// (Never the network's own room: its `members` does not change.)
+    /// The reserved network room is always listed separately.
     fn put_counted(rooms: &RoomTable, room: &Room, before: u32) {
-        let order = FeaturedTable::new();
-        order.remove(&crate::featured(before, room.created, &room.name));
-        stored(order.put(&crate::featured(room.members, room.created, &room.name)));
+        if !crate::the_default_room(&room.name) {
+            let order = FeaturedTable::new();
+            order.remove(&crate::featured(before, room.created, &room.name));
+            stored(order.put(&crate::featured(room.members, room.created, &room.name)));
+        }
         stored(rooms.put(room));
     }
 
@@ -652,8 +647,8 @@ pub mod service {
 
     /// Makes the network's own room (`wire::DEFAULT_ROOM`) if it is not
     /// there: the one room whose name nobody can take, with this service's
-    /// account as its creator and only admin, no members (everybody is in
-    /// it, and no row says so) and no place in the featured order. Its
+    /// account as its creator and only admin, initially no members and
+    /// no place in the featured order. Its
     /// title is a word that is stored and not shown: a client shows the
     /// network's own name and logo there. This service's account only; the
     /// package's install runs it (`postinstall`). Done once: with the room
@@ -803,7 +798,7 @@ pub mod service {
     /// Sets the room's admins: 1 to 16 accounts, each once, each a member
     /// of the room, the creator among them (the creator stops being an
     /// admin only by handing the room over). An admin. (The network's own
-    /// room has no member rows: any account can be made an admin of it.)
+    /// room allows admins to govern it without joining.)
     #[action]
     fn setAdmins(name: String, admins: Vec<AccountNumber>) {
         if admins.is_empty() || admins.len() > MAX_ADMINS {
@@ -901,12 +896,9 @@ pub mod service {
     }
 
     /// The sender joins the room. It must have chat keys and not be banned.
-    /// Nobody joins the network's own room: everybody is in it.
+    /// This includes the reserved network room.
     #[action]
     fn joinRoom(name: String) {
-        if crate::the_default_room(&name) {
-            abort_message(EVERYONE);
-        }
         let account = get_sender();
         if !has_keys(&KeysTable::new(), account) {
             abort_message("sender has no chat key");
@@ -936,13 +928,8 @@ pub mod service {
 
     /// The sender leaves the room; if it was an admin it is one no longer.
     /// The creator cannot leave: it hands the room over or closes it.
-    /// Nobody leaves the network's own room (not showing it is a setting
-    /// of the client's).
     #[action]
     fn leaveRoom(name: String) {
-        if crate::the_default_room(&name) {
-            abort_message(EVERYONE);
-        }
         let account = get_sender();
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
@@ -1051,7 +1038,6 @@ pub mod service {
             enc_key: encKey,
             sign_key: signKey,
             set_at: now(),
-            slot: discovery_slot(account),
         };
         stored(keys.put(&row));
         let event = events::KeysChanged {

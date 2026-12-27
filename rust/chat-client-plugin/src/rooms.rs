@@ -139,6 +139,29 @@ async fn access(room: &str, accounts: Vec<String>) -> Result<Vec<Access>> {
     .filter(|rows| rows.len() == len)
     .ok_or_else(missing)
 }
+/// One room, one access read. Always check the reader, even when all
+/// candidates are local mutes. Preserve the spelling used by the transport.
+pub async fn room_routes(room: String, accounts: Vec<String>) -> Result<Vec<String>> {
+    if !(1..=12).contains(&accounts.len()) {
+        return Err(Error::new("Choose 1 to 12 candidate peers"));
+    }
+    let canonical = accounts
+        .iter()
+        .map(|who| account(who).map(name))
+        .collect::<Result<Vec<_>>>()?;
+    let snapshot = access(&room, canonical.clone()).await?;
+    let mut excluded = muted().await?;
+    excluded.push(name(user()));
+    let mut routes = Vec::new();
+    for ((spelling, who), key) in accounts.into_iter().zip(canonical).zip(snapshot) {
+        if key.eligible && !excluded.contains(&who) {
+            excluded.push(who);
+            routes.push(spelling);
+        }
+    }
+    Ok(routes)
+}
+
 pub async fn room_eligible(room: String, who: String) -> Result<bool> {
     let canonical = name(account(&who)?);
     Ok(!muted().await?.contains(&canonical) && access(&room, vec![canonical]).await?[0].eligible)
@@ -311,7 +334,7 @@ fn unpack(room: &str, bytes: &[u8]) -> Result<RoomLine> {
         _ => Err(malformed()),
     }
 }
-fn check(post: &RoomLine, access: &Access, now: u64) -> Result<()> {
+fn check(post: &RoomLine, access: &Access, now: u64) -> Result<Id> {
     let l = &post.line;
     if !access.eligible {
         return Err(Error::new("Room member required"));
@@ -332,13 +355,13 @@ fn check(post: &RoomLine, access: &Access, now: u64) -> Result<()> {
             .try_into()
             .map_err(|_| malformed())?,
     };
-    clear::verify_room_line(post, &key).map_err(|_| malformed())
+    clear::verified_room_id(post, &key).map_err(|_| malformed())
 }
-fn display(post: RoomLine, bytes: Vec<u8>) -> RoomPost {
+fn display(id: Id, post: RoomLine, bytes: Vec<u8>) -> RoomPost {
     let l = post.line;
     RoomPost {
         room: l.room,
-        id: hex(&l.id),
+        id: hex(&id),
         author: name(l.author),
         at_ms: l.at_ms,
         text: l.text,
@@ -475,11 +498,11 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
     if keys.get(1).is_some_and(|key| !key.eligible) {
         return Err(Error::new("Relay must belong to the room"));
     }
-    check(&post, &keys[0], pcp::now_ms())?;
+    let id = check(&post, &keys[0], pcp::now_ms())?;
     let cost = charge(bytes.len(), l.image.as_ref().map_or(0, |i| i.size));
     loop {
         let old = Table::<Meter>::new().get(&user).await?;
-        if let Some(prev) = log(user, &room, l.id).await? {
+        if let Some(prev) = log(user, &room, id).await? {
             if prev.bytes != bytes {
                 return Err(Error::new("Conflicting room post id"));
             }
@@ -495,7 +518,6 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
             continue;
         }
         let ms = l.at_ms;
-        let id = l.id;
         let author = l.author;
         let cid = l.image.as_ref().map_or_else(Vec::new, |i| i.cid.to_vec());
         let next = Meter {
@@ -551,7 +573,7 @@ async fn admit(room: String, from: String, bytes: Vec<u8>, save: bool) -> Result
             break;
         }
     }
-    Ok(display(post, bytes))
+    Ok(display(id, post, bytes))
 }
 pub async fn room_post(
     room: String,
@@ -559,6 +581,20 @@ pub async fn room_post(
     reply_to: Option<String>,
     image: Option<RoomImage>,
 ) -> Result<RoomPost> {
+    // Only the sender must already have the parent. The receiving peer
+    // may still be on a newer page of history when this reply arrives.
+    let reply_to = match reply_to {
+        None => None,
+        Some(parent) => {
+            let id = id_of(&parent)?;
+            if parent != hex(&id) || room_get(room.clone(), id.to_vec()).await?.is_none() {
+                return Err(Error::new(
+                    "Choose an available post in this room to reply to",
+                ));
+            }
+            Some(id)
+        }
+    };
     let seed = identity()?;
     let (user, version, published) = with(|c| (c.me, c.my_version(), c.published()));
     if !published {
@@ -581,7 +617,7 @@ pub async fn room_post(
         version,
         pcp::now_ms(),
         text,
-        reply_to.as_deref().map(id_of).transpose()?,
+        reply_to,
         image,
     )
     .map_err(|_| malformed())?;
@@ -600,7 +636,7 @@ async fn visible(room: &str, rows: Vec<Log>) -> Result<Vec<RoomPost>> {
     let mut authors = Vec::new();
     for row in rows {
         let post = unpack(room, &row.bytes)?;
-        if row.id != post.line.id || row.ms != post.line.at_ms {
+        if row.ms != post.line.at_ms {
             return Err(malformed());
         }
         let author = name(post.line.author);
@@ -612,7 +648,7 @@ async fn visible(room: &str, rows: Vec<Log>) -> Result<Vec<RoomPost>> {
                     authors.push(author);
                     authors.len() - 1
                 });
-            items.push((post, row.bytes, index));
+            items.push((row.id, post, row.bytes, index));
         }
     }
     if authors.is_empty() {
@@ -622,10 +658,9 @@ async fn visible(room: &str, rows: Vec<Log>) -> Result<Vec<RoomPost>> {
     let now = pcp::now_ms();
     Ok(items
         .into_iter()
-        .filter_map(|(post, bytes, index)| {
-            check(&post, &keys[index], now)
-                .is_ok()
-                .then(|| display(post, bytes))
+        .filter_map(|(id, post, bytes, index)| {
+            let verified = check(&post, &keys[index], now).ok()?;
+            (verified == id).then(|| display(id, post, bytes))
         })
         .collect())
 }

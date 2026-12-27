@@ -122,6 +122,7 @@ locked! {
     room_ban: |_s| ("sandbox".to_owned(),BOBBY.to_owned(),true);
     room_policy: |_s| ("sandbox".to_owned(),true,60u32);
     room_peers: |_s| ("sandbox".to_owned(),10u32);
+    room_routes: |_s| ("everyone".to_owned(), vec![BOBBY.to_owned()]);
     room_eligible: |_s| ("sandbox".to_owned(),BOBBY.to_owned());
     room_mute: |_s| (BOBBY.to_owned(),true);
     room_mutes: |_s| ();

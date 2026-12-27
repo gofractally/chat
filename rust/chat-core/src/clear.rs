@@ -230,6 +230,13 @@ pub fn make_room_post(
 /// Whether a line is its author's: signed by `author`, the key row of the
 /// account and version the line names.
 pub fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<(), ClearError> {
+    verified_room_id(line, author).map(|_| ())
+}
+
+/// Address the exact signed contents, including the author's random nonce.
+/// A sender who copies another post's nonce cannot redirect its replies.
+/// Reuse the already required signing digest and exclude signature encoding.
+pub fn verified_room_id(line: &RoomLine, author: &PinnedKey) -> Result<Id, ClearError> {
     let said = &line.line;
     if !line_allowed(said) {
         return Err(ClearError::Malformed);
@@ -240,8 +247,11 @@ pub fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<(), Clear
     if said.author_version != author.version {
         return Err(ClearError::WrongKeyVersion);
     }
-    if !verify_digest(&author.sign, &line_digest(said)?, &line.sig) {
+    let digest = line_digest(said)?;
+    if !verify_digest(&author.sign, &digest, &line.sig) {
         return Err(ClearError::BadSignature);
     }
-    Ok(())
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    Ok(id)
 }

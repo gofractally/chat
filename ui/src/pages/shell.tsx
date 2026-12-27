@@ -97,6 +97,6 @@ export const Nothing = () => (
     <div className="nothing" data-testid="nothing">
         <MessageCircle aria-hidden />
         <p>Choose a conversation, or start a new one.</p>
-        <p className="muted small">Direct messages and private group chats are sealed on this device. Public rooms are open to everyone.</p>
+        <p className="muted small">Direct messages and private group chats are sealed on this device. Anyone can join a public room. Only members can exchange posts.</p>
     </div>
 );
