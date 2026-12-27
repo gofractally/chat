@@ -1,0 +1,10 @@
+{
+  "total": 4345194,
+  "artifacts": {
+    "cli/cli.wasm": 297276,
+    "client/client-plugin.wasm": 2990299,
+    "server/chat+1.wasm": 614077,
+    "server/chat.wasm": 273419,
+    "site/room-miner.wasm": 170125
+  }
+}
