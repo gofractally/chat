@@ -42,7 +42,9 @@ function setup() {
         visibility: undefined,
         async retention() { return {status:"denied",retained:false}; },
         onRetention() { return () => {}; },
+        onMentionOpen: () => () => {},
         async mention() {},
+        async clearMention() {},
         absent() {},
         async present() {},
         async instance() {

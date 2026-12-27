@@ -21,7 +21,7 @@ function packet(cid: string, bytes: Uint8Array) {
     payload.set(bytes, 8);
     return payload;
 }
-export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps = {}): Rtc {
+export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps & { openRoom?(name: string): void } = {}): Rtc {
     const publicRooms = roomController(plugin, peer);
     const listeners = new Set<() => void>();
     const notify = () => {
@@ -155,7 +155,7 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps = 
                 void write(c.account, packet(cid, fromHex(bytes)), c.route.instance, kind).catch(() => close(c));
             };
         const stops = [
-            publicRooms.start(user),
+            publicRooms.start(user, deps.openRoom),
             peer.onMessage((e) => {
                 void receive(e).catch(quiet);
             }),

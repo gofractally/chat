@@ -1032,7 +1032,8 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
     const live = new Map<string, Session>();
     let current: { session: Session } | undefined;
     let user = "";
-    const follows = new Set<string>();
+    // Resolve the group once, before admitting notifications. Never wait on a digest between an alert and its clear.
+    const follows = new Map<string, Uint8Array>();
     const badges = new Map<string, number>();
     const listeners = new Set<() => void>();
     let epoch = 0,
@@ -1053,21 +1054,30 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
         for (const { room, count } of result) badges.set(room, count);
         notify();
     }
+    function clear(group: Uint8Array, account?: string) {
+        void port.clearMention(group, account).catch(() => {});
+    }
     async function seen(room: string) {
         if (!reading(room)) return;
         const start = epoch;
+        // Dismiss now. A slower badge write must never clear a later mention after the reader leaves.
+        const group = follows.get(room);
+        if (group) clear(group);
         await api.call("room_seen", { room });
         if (start === epoch) await loadBadges();
     }
     function unfollow(room: string) {
-        if (!follows.delete(room)) return;
+        const group = follows.get(room);
+        if (!group) return;
+        follows.delete(room);
+        clear(group);
         const session = live.get(room);
         if (session && session !== current?.session && !session.kept()) remove(session);
         else session?.awake(visible());
         notify();
     }
-    function ensure(room: string) {
-        follows.add(room);
+    function ensure(room: string, group: Uint8Array) {
+        follows.set(room, group);
         live.get(room)?.awake(true);
         if (!live.has(room)) {
             const session: Session = stream(
@@ -1090,13 +1100,17 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
     async function restore(access: { status: string; retained: boolean }, request: number) {
         if (!user || request !== restoreRead) return;
         if (access.status !== "allowed" || !access.retained) {
-            for (const room of follows) unfollow(room);
+            for (const room of follows.keys()) unfollow(room);
             return;
         }
         const rooms = await api.call("room_follows", {});
         if (request !== restoreRead || !user) return;
-        for (const room of follows) if (!rooms.includes(room)) unfollow(room);
-        for (const room of rooms) ensure(room);
+        for (const room of follows.keys()) if (!rooms.includes(room)) unfollow(room);
+        const groups = await Promise.all(
+            rooms.map(async (room) => follows.get(room) ?? (await sha(new TextEncoder().encode("chat/room/mention/v1\0" + room))).slice(0, 16)),
+        );
+        if (request !== restoreRead || !user) return;
+        rooms.forEach((room, i) => ensure(room, groups[i]));
         notify();
     }
     async function follow(room: string, enabled: boolean) {
@@ -1172,7 +1186,9 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
         async leave(name) {
             const session = live.get(name);
             if (session) remove(session);
+            const start = epoch;
             await api.call("room_leave", { name });
+            if (start !== epoch) return;
             const retained = follows.has(name);
             unfollow(name);
             badges.delete(name);
@@ -1180,11 +1196,18 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
             if (retained && !follows.size) await port.retention("release").catch(() => {});
         },
         async ban(name, account, banned) {
+            const start = epoch;
             await api.call("room_ban", { name, account, banned });
+            if (start !== epoch) return;
+            const group = follows.get(name);
+            if (banned && group) clear(group, account);
             await live.get(name)?.ban(account, banned);
         },
         async mute(account, muted) {
+            const start = epoch;
             await api.call("room_mute", { account, muted });
+            if (start !== epoch) return;
+            if (muted) for (const group of follows.values()) clear(group, account);
             await loadBadges();
             await Promise.all([...live.values()].map((s) => s.mute(account, muted)));
         },
@@ -1208,7 +1231,21 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
         open(name, change) {
             hide();
             const prior = live.get(name);
-            const session: Session = prior ?? stream(name, user, api, port, directory, change, () => remove(session), miner);
+            const session: Session =
+                prior ??
+                stream(
+                    name,
+                    user,
+                    api,
+                    port,
+                    directory,
+                    change,
+                    () => {
+                        remove(session);
+                        unfollow(name);
+                    },
+                    miner,
+                );
             live.set(name, session);
             const opening = (current = { session });
             session.awake(visible() || follows.has(name));
@@ -1224,7 +1261,11 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
             };
         },
         refresh: () => active().refresh(),
-        latest: () => active().latest(),
+        async latest() {
+            const session = active();
+            await session.latest();
+            if (current?.session === session && badges.has(session.room)) await seen(session.room);
+        },
         older: () => active().older(),
         react: (post, emoji, on) => active().react(post, emoji, on),
         post: (text, image, replyTo) => active().post(text, image, replyTo),
@@ -1233,7 +1274,7 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
     };
     return {
         rooms,
-        start(owner: string) {
+        start(owner: string, openRoom?: (name: string) => void) {
             user = owner;
             const start = ++epoch;
             const request = ++restoreRead;
@@ -1254,12 +1295,22 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
                     if (start === epoch && current && badges.has(current.session.room)) void seen(current.session.room).catch(() => {});
                 })
                 .catch(() => {});
+            const opened = port.onMentionOpen((group) => {
+                if (start !== epoch || !openRoom) return;
+                for (const [room, digest] of follows) {
+                    if (!same(group, digest) || !live.has(room)) continue;
+                    if (current?.session.room === room) void rooms.latest().catch(() => {});
+                    openRoom(room);
+                    return;
+                }
+            });
             const mention = api.on("room_mention", ({ room, author }) => {
                 if (start !== epoch || !live.has(room)) return;
                 if (reading(room)) void seen(room).catch(() => {});
                 else {
                     void loadBadges().catch(() => {});
-                    if (follows.has(room)) void port.mention(author).catch(() => {});
+                    const group = follows.get(room);
+                    if (group) void port.mention(author, group).catch(() => {});
                 }
             });
             const rejected = api.on("room_rejected", ({ room, id }) => live.get(room)?.rejected(id));
@@ -1276,6 +1327,7 @@ export function roomController(api: Plugin, port: LivePeer, miner?: () => RoomMi
                 ++badgeRead;
                 visibility?.();
                 grant();
+                opened();
                 mention();
                 follows.clear();
                 badges.clear();

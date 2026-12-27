@@ -226,8 +226,16 @@ export default async function scenario({ user, plugin, onEvent, dock, artifacts 
             await prepared();
             await ctrl.post("Welcome @bob! @bob");
         },
-        async badge() {
-            await until(() => ctrl.unread(room) === 1, "one unread mention");
+        async moreMentions() {
+            // A second burst after Home has presented the first notice must
+            // update that same identity without a second audible alert.
+            for (const text of ["Next item @bob", "@bob, all done"]) {
+                await prepared();
+                await ctrl.post(text);
+            }
+        },
+        async badge({ count }: { count: number }) {
+            await until(() => ctrl.unread(room) === count, count + " unread mentions");
             return { unread: await api.call("room_unread", { room }), following: ctrl.following(room) };
         },
         async restoreHidden() {
@@ -236,7 +244,7 @@ export default async function scenario({ user, plugin, onEvent, dock, artifacts 
             stop?.();
             if (ctrl.following(room) || ctrl.unread(room) || dock.visible()) throw Error("Expected a fresh hidden session");
             stop = app.start(user);
-            await until(() => ctrl.following(room) && ctrl.unread(room) === 1, "restore hidden follow");
+            await until(() => ctrl.following(room) && ctrl.unread(room) === 3, "restore hidden follow");
             return {followed: ctrl.following(room), unread: ctrl.unread(room)};
         },
         async readMention() {

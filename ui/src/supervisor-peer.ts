@@ -10,6 +10,7 @@ type Background = { status: string; retained: boolean };
 type Visibility = { visible(): boolean; onVisibility(f: (visible: boolean) => void): () => void };
 
 export function supervisorPeer(port?: MessagePort, visibility?: Visibility) {
+    const opens = new Set<(group: Uint8Array) => void>();
     const grants = new Set<(access: Background) => void>();
     const host = window.location.host;
     const origin =
@@ -25,7 +26,11 @@ export function supervisorPeer(port?: MessagePort, visibility?: Visibility) {
         if (!port && (e.source !== window.parent || !origin || e.origin !== origin)) return;
         const m = e.data;
         if (m?.dock !== 1) return;
-        if (m.type === "peer-live-event") {
+        if (m.type === "mention-open") {
+            if (m.group instanceof Uint8Array && m.group.byteLength === 16) {
+                for (const f of opens) f(m.group);
+            }
+        } else if (m.type === "peer-live-event") {
             const event = m.event;
             if (event?.reset === true && open && typeof event.instance === "string" && /^[0-9a-f]{16}$/.test(event.instance)) {
                 open = Promise.resolve(event.instance);
@@ -139,8 +144,19 @@ export function supervisorPeer(port?: MessagePort, visibility?: Visibility) {
                 grants.delete(f);
             };
         },
-        async mention(account: string) {
-            await request<Background>("mention", { account }, true);
+        onMentionOpen(f: (group: Uint8Array) => void) {
+            listen();
+            opens.add(f);
+            return () => {
+                opens.delete(f);
+            };
+        },
+        // One-way events. Preserve port ordering without consuming peer request slots during a burst.
+        async mention(account: string, group: Uint8Array) {
+            post({ dock: 1, type: "background-access", op: "mention", id: ++sequence, account, group });
+        },
+        async clearMention(group: Uint8Array, account?: string) {
+            post({ dock: 1, type: "background-access", op: "mention-clear", id: ++sequence, group, ...(account ? { account } : {}) });
         },
     };
 }

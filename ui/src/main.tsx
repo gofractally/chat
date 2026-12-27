@@ -31,9 +31,11 @@ const start = () => {
     // This page's own app's client plugin: nothing here names a service.
     const plugin = clientPlugin<Methods, Events>({ transport: "pssz" });
 
-    const rtc = supervisedRtc(plugin, supervisorPeer(undefined, dock), { ice: () => dock.peer.iceServers() });
-
     const router = createBrowserRouter(routes);
+    const rtc = supervisedRtc(plugin, supervisorPeer(undefined, dock), {
+        ice: () => dock.peer.iceServers(),
+        openRoom: (name) => void router.navigate("/rooms/" + encodeURIComponent(name)),
+    });
     // The dock names a place in this app (its Back, a link from another app): the page goes there itself.
     dock.onRoute((path) => void router.navigate(path));
 

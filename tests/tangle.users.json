@@ -203,6 +203,9 @@
     {
       "as": "bob",
       "frame": "badge",
+      "args": {
+        "count": 1
+      },
       "expect": {
         "unread": 1,
         "following": true
@@ -212,20 +215,59 @@
       "as": "bob",
       "background": {
         "mentions": 1,
-        "retained": 1
+        "retained": 1,
+        "mentionNotices": 1,
+        "mentionAlerts": 1,
+        "activeNotices": 1,
+        "noticeCount": 1
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "moreMentions"
+    },
+    {
+      "as": "bob",
+      "frame": "badge",
+      "args": {
+        "count": 3
+      },
+      "expect": {
+        "unread": 3,
+        "following": true
+      }
+    },
+    {
+      "as": "bob",
+      "background": {
+        "mentions": 3,
+        "retained": 1,
+        "mentionNotices": 1,
+        "mentionAlerts": 1,
+        "activeNotices": 1,
+        "noticeCount": 3
       }
     },
     {
       "as": "alice",
       "background": {
-        "mentions": 0
+        "mentions": 0,
+        "retained": 0,
+        "mentionNotices": 0,
+        "mentionAlerts": 0,
+        "activeNotices": 0,
+        "noticeCount": 0
       }
     },
     {
       "as": "carol",
       "background": {
         "mentions": 0,
-        "retained": 0
+        "retained": 0,
+        "mentionNotices": 0,
+        "mentionAlerts": 0,
+        "activeNotices": 0,
+        "noticeCount": 0
       }
     },
     {
@@ -233,7 +275,7 @@
       "as": "bob",
       "expect": {
         "followed": true,
-        "unread": 1
+        "unread": 3
       }
     },
     {
@@ -245,7 +287,18 @@
       "frame": "readMention",
       "expect": {
         "unread": 0,
-        "highlighted": 1
+        "highlighted": 3
+      }
+    },
+    {
+      "as": "bob",
+      "background": {
+        "mentions": 3,
+        "retained": 1,
+        "mentionNotices": 1,
+        "mentionAlerts": 1,
+        "activeNotices": 0,
+        "noticeCount": 0
       }
     },
     {
@@ -263,8 +316,12 @@
     {
       "as": "bob",
       "background": {
-        "mentions": 1,
-        "retained": 0
+        "mentions": 3,
+        "retained": 0,
+        "mentionNotices": 1,
+        "mentionAlerts": 1,
+        "activeNotices": 0,
+        "noticeCount": 0
       }
     },
     {
