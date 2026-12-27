@@ -114,6 +114,25 @@ macro_rules! locked {
 }
 
 locked! {
+    rooms: |_s| (String::new(),true,20u32,None::<String>);
+    room: |_s| ("sandbox".to_owned(),);
+    room_create: |_s| ("sandbox".to_owned(),"Sandbox".to_owned(),String::new(),20u16);
+    room_join: |_s| ("sandbox".to_owned(),);
+    room_leave: |_s| ("sandbox".to_owned(),);
+    room_ban: |_s| ("sandbox".to_owned(),BOBBY.to_owned(),true);
+    room_policy: |_s| ("sandbox".to_owned(),true,60u32);
+    room_peers: |_s| ("sandbox".to_owned(),10u32);
+    room_eligible: |_s| ("sandbox".to_owned(),BOBBY.to_owned());
+    room_mute: |_s| (BOBBY.to_owned(),true);
+    room_mutes: |_s| ();
+    room_usage: |_s| ();
+    room_post: |_s| ("sandbox".to_owned(),vec![65u8],None::<String>,None::<chat_client_api::RoomImage>);
+    room_verify: |_s| ("sandbox".to_owned(),BOBBY.to_owned(),vec![1u8]);
+    room_remember: |_s| ("sandbox".to_owned(),BOBBY.to_owned(),vec![1u8]);
+    room_range: |_s| ("sandbox".to_owned(),0u64,Vec::<u8>::new(),10u32);
+    room_get: |_s| ("sandbox".to_owned(),vec![1u8;16]);
+    room_image: |_s| ("sandbox".to_owned(),vec![1u8;16]);
+    room_image_put: |_s| ("sandbox".to_owned(),vec![1u8;16],vec![2u8]);
     publish_keys: |_s| ();
     sync: |_s| ();
     refresh: |_s| ();

@@ -32,6 +32,44 @@ use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub mod live;
 
+/// A registry row and the caller's current membership and moderation settings.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Room {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub picture: String,
+    pub accent: u32,
+    pub creator: String,
+    pub admins: Vec<String>,
+    pub created: u32,
+    pub members: u32,
+    pub bans: u32,
+    pub joined: bool,
+    pub banned: bool,
+    pub images: bool,
+    pub slow: u32,
+}
+/// A signed reference to an optional bounded IPFS raw block.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomImage {
+    pub cid: Vec<u8>,
+    pub size: u32,
+    pub mime: String,
+}
+/// Display fields after verification. Relay only the original unmodified bytes.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomPost {
+    pub room: String,
+    pub id: String,
+    pub author: String,
+    pub at_ms: u64,
+    pub text: String,
+    pub reply_to: Option<String>,
+    pub image: Option<RoomImage>,
+    pub bytes: Vec<u8>,
+}
+
 pub const SERVICE: &str = "chat";
 
 /// The file of the account's Files folder for this app that holds the
@@ -468,6 +506,25 @@ pub struct CallPeer {
 // sign-in.
 interface! {
     pub trait Api = "chat" {
+        fn rooms(prefix: String, mine: bool, first: u32, after: Option<String>) -> Connection<Room>;
+        fn room(name: String) -> Option<Room>;
+        fn room_peers(name: String, limit: u32) -> Vec<String>;
+        fn room_eligible(name: String, account: String) -> bool;
+        fn room_create(name: String, title: String, description: String, accent: u16);
+        fn room_policy(name: String, images: bool, slow: u32);
+        fn room_join(name: String);
+        fn room_leave(name: String);
+        fn room_ban(name: String, account: String, banned: bool);
+        fn room_mutes() -> Vec<String>;
+        fn room_mute(account: String, muted: bool);
+        fn room_post(room: String, text: Vec<u8>, reply_to: Option<String>, image: Option<RoomImage>) -> RoomPost;
+        fn room_verify(room: String, from: String, bytes: Vec<u8>) -> RoomPost;
+        fn room_remember(room: String, from: String, bytes: Vec<u8>) -> RoomPost;
+        fn room_range(room: String, before_ms: u64, before_id: Vec<u8>, limit: u32) -> Vec<RoomPost>;
+        fn room_get(room: String, id: Vec<u8>) -> Option<RoomPost>;
+        fn room_image(room: String, id: Vec<u8>) -> Option<Vec<u8>>;
+        fn room_image_put(room: String, id: Vec<u8>, bytes: Vec<u8>);
+        fn room_usage() -> u32;
         fn login(user: String, service: String, chain: String);
         /// What the app says of itself on the user's landing page.
         fn card() -> psibase_client_plugin::card::Card;
@@ -734,6 +791,8 @@ pub mod events {
             fn rtc_accept(cid: String, sdp: String);
             /// One frame (at most 16 KiB) for the channel of `cid`.
             fn rtc_send(cid: String, bytes: Vec<u8>);
+            /// The room's registry, membership or policy changed.
+            fn room_changed(name: String);
             /// One notification-eligible frame per visible message.
             fn rtc_message(cid: String, bytes: Vec<u8>);
             fn rtc_close(cid: String);

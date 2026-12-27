@@ -214,7 +214,41 @@ export type CallLine = {
 type In<A extends object, R> = { args: A; result: R };
 type OnConv = { conv: Hex };
 
+/** Membership is the signed-in user's at the block of the registry answer. */
+export type Room = {
+    name: string; title: string; description: string; picture: Hex; accent: number;
+    creator: string; admins: string[]; created: number; members: number; bans: number;
+    joined: boolean; banned: boolean; images: boolean; slow: number;
+};
+export type RoomImage = { cid: Uint8Array; size: number; mime: string };
+export type RoomPost = {
+    room: string; id: Hex; author: string; at_ms: Ms; text: string;
+    reply_to: Hex | null; image: RoomImage | null; bytes: Uint8Array;
+};
+type RoomFrame = { room: string; from: string; bytes: Uint8Array };
+type RoomKey = { room: string; id: Uint8Array };
 export type Methods = {
+    rooms: In<{ prefix: string; mine: boolean; first: number; after: string | null }, Connection<Room>>;
+    room: In<{ name: string }, Room | null>;
+    room_peers: In<{ name: string; limit: number }, string[]>;
+    room_eligible: In<{ name: string; account: string }, boolean>;
+    room_create: In<{ name: string; title: string; description: string; accent: number }, null>;
+    room_policy: In<{ name: string; images: boolean; slow: number }, null>;
+    room_mutes: In<Record<string, never>, string[]>;
+    room_mute: In<{ account: string; muted: boolean }, null>;
+    room_join: In<{ name: string }, null>;
+    room_leave: In<{ name: string }, null>;
+    room_ban: In<{ name: string; account: string; banned: boolean }, null>;
+    /** Text is UTF-8. The binary argument opts into the host's Uint8Array transport. */
+    room_post: In<{ room: string; text: Uint8Array; reply_to: Hex | null; image: RoomImage | null }, RoomPost>;
+    room_verify: In<RoomFrame, RoomPost>;
+    room_remember: In<RoomFrame, RoomPost>;
+    /** Descending (time, id), exclusive. Zero time plus empty id starts at the newest. */
+    room_range: In<{ room: string; before_ms: number; before_id: Uint8Array; limit: number }, RoomPost[]>;
+    room_get: In<RoomKey, RoomPost | null>;
+    room_image: In<RoomKey, Uint8Array | null>;
+    room_image_put: In<RoomKey & { bytes: Uint8Array }, null>;
+    room_usage: In<Record<string, never>, number>;
     status: In<Record<string, never>, Status>;
     /** Whether the account has NO chat keys on the chain: a view that finds no seed file then makes a seed. (A key row and no seed file: the seed is on another device, or lost.) */
     make_seed_needed: In<Record<string, never>, boolean>;
@@ -303,6 +337,7 @@ export type Methods = {
 export type PeerOut = { to: string; instance: string; bytes: Hex };
 
 export type Events = {
+    room_changed: { name: string };
     /** Read that conversation's line and its thread again. An empty `conv`: the list of conversations. */
     changed: { conv: Hex | "" };
     /** Work waits for a transaction: call `sync()`. */

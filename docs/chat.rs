@@ -60,7 +60,7 @@ fn signal() {}
 /// @param description Single line of at most 160 UTF-8 bytes. May be empty.
 /// @param picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
 /// @param accent Hue in degrees from 0 to 359.
-/// @param keeper Optional account with Chat keys. Currently stored as metadata only.
+/// @param keeper Optional account with Chat keys. Eligible keepers help new members find peers.
 /// @auth The sender must have Chat keys.
 /// @emits RoomChanged and RoomMember update the registry. RoomMembership notifies the creator.
 /// @example {"name":"project-room","title":"Project","description":"","picture":"","accent":165,"keeper":null}
@@ -74,11 +74,22 @@ fn createRoom() {}
 /// @param description Single line of at most 160 UTF-8 bytes. May be empty.
 /// @param picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
 /// @param accent Hue in degrees from 0 to 359.
-/// @param keeper Optional account with Chat keys. Currently stored as metadata only.
+/// @param keeper Optional account with Chat keys. Eligible keepers help new members find peers.
 /// @auth A current room administrator.
 /// @emits RoomChanged updates the public room record.
 /// @return No return value. Invalid requests abort the action.
 fn editRoom() {}
+
+/// Set image permission and the minimum delay between signed posts from one account. Each receiving client enforces the policy for live posts and backfills.
+/// @action setPolicy
+/// @param name Exact room name in the registry.
+/// @param images True to allow signed PNG, JPEG and WebP references. False to accept only text.
+/// @param slow Seconds between posts from the same account. Zero disables slow mode. The maximum is 86400.
+/// @auth A current room administrator.
+/// @emits RoomChanged prompts subscribers to refresh their room policy.
+/// @example {"name":"project-room","images":false,"slow":10}
+/// @return No return value. Invalid requests abort the action.
+fn setPolicy() {}
 
 /// Replace the full administrator list. The creator stays on it until ownership changes.
 /// @action setAdmins
@@ -196,7 +207,7 @@ struct Inbox;
 /// @field description Single line of at most 160 UTF-8 bytes. May be empty.
 /// @field picture Binary content ID of a picture in Files, exactly 36 bytes, or empty to omit.
 /// @field accent Hue in degrees from 0 to 359.
-/// @field keeper Optional account with Chat keys. Currently stored as metadata only.
+/// @field keeper Optional account with Chat keys. Eligible keepers help new members find peers.
 /// @field creator Account that controls handover and closure.
 /// @field admins Current administrators including the creator.
 /// @field public Public visibility flag, true for rooms created here.
@@ -204,6 +215,13 @@ struct Inbox;
 /// @field members Count of explicit memberships. Everyone has no membership rows.
 /// @field bans Number of active exclusions.
 struct Room;
+
+/// Optional room moderation row. Closing the room removes this row. Absence means images enabled and slow mode disabled.
+/// @type Policy
+/// @field name Exact room name in the registry.
+/// @field images Whether the clients accept image posts.
+/// @field slow Minimum seconds between one account's signed posts, from 0 through 86400.
+struct Policy;
 
 /// One explicit membership in a room.
 /// @type Member

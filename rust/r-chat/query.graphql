@@ -46,6 +46,20 @@ type Query {
   run out. The user only.
   """
   mail(user: AccountNumber!, id: UInt64!): Mail
+  "A page of the registry, including my membership and ban for each room."
+  roomBrowse(prefix: String!, mine: Boolean!, first: Int!, after: String!): RoomCardConnection
+  "One room, including the signed-in account's membership and ban."
+  roomCard(name: String!): RoomCard
+  """
+  A single snapshot of membership, bans and public signing keys.
+  The reader must also be a current member. Retains input order.
+  """
+  roomAccess(name: String!, accounts: [String!]!): [RoomAccess!]
+  """
+  A bounded, wrapping sample from an arbitrary account cursor, with
+  eligible creator and keeper first. Everyone samples published keys.
+  """
+  roomPeers(name: String!, start: UInt64!, limit: Int!): [String!]
   "The room of this name; none if there is none."
   room(name: String!): Room
   """
@@ -148,6 +162,26 @@ type PageInfo {
   endCursor: String
 }
 
+type RoomCardConnection {
+  edges: [RoomCardEdge!]!
+  pageInfo: PageInfo!
+  nodes: [RoomCard!]!
+}
+
+type RoomCardEdge {
+  node: RoomCard!
+  cursor: String!
+}
+
+"Room details plus membership at the block of the query."
+type RoomCard {
+  images: Boolean!
+  slow: Int!
+  room: Room!
+  joined: Boolean!
+  banned: Boolean!
+}
+
 """
 A room of the registry, as `chat` keeps it. `name`: its name, text
 of 3 to 32 small letters, digits and hyphens. `picture`: the binary
@@ -168,6 +202,16 @@ type Room {
   keeper: AccountNumber
   members: Int!
   bans: Int!
+}
+
+"A key and membership read together, including revocation."
+type RoomAccess {
+  images: Boolean!
+  slow: Int!
+  eligible: Boolean!
+  version: Int!
+  signing: [Int!]!
+  created: Int!
 }
 
 type RoomConnection {

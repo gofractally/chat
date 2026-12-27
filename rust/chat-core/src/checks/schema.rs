@@ -624,3 +624,53 @@ fn supervisor_history_is_not_a_chat_channel_protocol() {
         assert!(!schema.calls.iter().any(|c| c.name == old));
     }
 }
+
+#[test]
+fn public_image_reference_is_signed_and_bounded() {
+    let alice = who(1);
+    let mut cid = [0; 36];
+    cid[..4].copy_from_slice(&[1, 0x55, 0x12, 0x20]);
+    let image = RoomImage {
+        cid,
+        size: 256 * 1024,
+        mime: "image/png".into(),
+    };
+    let make = |image| {
+        chat_core::clear::make_room_post(
+            &alice.id,
+            "lobby",
+            ID,
+            alice.account,
+            1,
+            1000,
+            "",
+            None,
+            Some(image),
+        )
+    };
+    let line = make(image.clone()).unwrap();
+    assert_eq!(verify_room_line(&line, &alice.pin()), Ok(()));
+    for field in 0..3 {
+        let mut changed = line.clone();
+        let image = changed.line.image.as_mut().unwrap();
+        match field {
+            0 => image.cid[35] ^= 1,
+            1 => image.size -= 1,
+            _ => image.mime = "image/webp".into(),
+        }
+        assert_eq!(
+            verify_room_line(&changed, &alice.pin()),
+            Err(ClearError::BadSignature)
+        );
+    }
+    assert!(make(RoomImage {
+        size: 256 * 1024 + 1,
+        ..image.clone()
+    })
+    .is_err());
+    assert!(make(RoomImage {
+        mime: "image/svg+xml".into(),
+        ..image
+    })
+    .is_err());
+}

@@ -1,7 +1,6 @@
 # Chat
 
-Send private messages to people on your network and start a voice or
-video call with a contact.
+Join public rooms, send private messages and start a voice or video call with a contact.
 
 ## What you can do
 
@@ -19,6 +18,23 @@ video call with a contact.
   online or away status and receive read receipts in Home. When you
   share read receipts, viewing a new message in an active direct
   conversation can mark it as read for the sender.
+
+## Public rooms
+
+Open **Rooms** to search for a community or create one. Read recent
+posts first and scroll up for earlier ones. Tap an image to fetch it
+from an online member. You can mute someone on this device to hide
+their posts and stop passing them on. Room admins can turn images on
+or off and set a minimum time between posts.
+
+Room posts are public. The network records membership and room rules.
+Members share signed posts and images over WebRTC while the room is
+open. A post or image can disappear if nobody with a copy is online.
+Images can be up to 256 KiB. Each device keeps up to 16 MiB of recent
+public room data per account across rooms.
+
+Home controls who can connect. To reach people outside your contacts,
+review **Messages and calls** in Home before joining.
 
 ## Private conversations
 

@@ -25,6 +25,8 @@ mod history;
 pub mod live;
 pub mod query;
 pub mod rand;
+pub mod room_pql;
+mod rooms;
 pub mod store;
 
 use api::ApiHandler;
@@ -670,6 +672,135 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
 // ----------------------------------------------------------- the interface
 
 impl ApiHandler for Chat {
+    async fn rooms(
+        &self,
+        prefix: String,
+        mine: bool,
+        first: u32,
+        after: Option<String>,
+    ) -> Result<Connection<api::Room>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::rooms(prefix, mine, first, after).await
+    }
+    async fn room(&self, name: String) -> Result<Option<api::Room>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room(name).await
+    }
+    async fn room_peers(&self, name: String, limit: u32) -> Result<Vec<String>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_peers(name, limit).await
+    }
+    async fn room_eligible(&self, name: String, account: String) -> Result<bool> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_eligible(name, account).await
+    }
+    async fn room_create(
+        &self,
+        name: String,
+        title: String,
+        description: String,
+        accent: u16,
+    ) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_create(name, title, description, accent).await
+    }
+    async fn room_policy(&self, name: String, images: bool, slow: u32) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_policy(name, images, slow).await
+    }
+    async fn room_join(&self, name: String) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_join(name).await
+    }
+    async fn room_leave(&self, name: String) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_leave(name).await
+    }
+    async fn room_ban(&self, name: String, account: String, banned: bool) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_ban(name, account, banned).await
+    }
+    async fn room_mutes(&self) -> Result<Vec<String>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_mutes().await
+    }
+    async fn room_mute(&self, account: String, muted: bool) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_mute(account, muted).await
+    }
+    async fn room_post(
+        &self,
+        room: String,
+        text: Vec<u8>,
+        reply_to: Option<String>,
+        image: Option<api::RoomImage>,
+    ) -> Result<api::RoomPost> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_post(room, text, reply_to, image).await
+    }
+    async fn room_verify(
+        &self,
+        room: String,
+        from: String,
+        bytes: Vec<u8>,
+    ) -> Result<api::RoomPost> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_verify(room, from, bytes).await
+    }
+    async fn room_remember(
+        &self,
+        room: String,
+        from: String,
+        bytes: Vec<u8>,
+    ) -> Result<api::RoomPost> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_remember(room, from, bytes).await
+    }
+    async fn room_range(
+        &self,
+        room: String,
+        before_ms: u64,
+        before_id: Vec<u8>,
+        limit: u32,
+    ) -> Result<Vec<api::RoomPost>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_range(room, before_ms, before_id, limit).await
+    }
+    async fn room_get(&self, room: String, id: Vec<u8>) -> Result<Option<api::RoomPost>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_get(room, id).await
+    }
+    async fn room_image(&self, room: String, id: Vec<u8>) -> Result<Option<Vec<u8>>> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_image(room, id).await
+    }
+    async fn room_image_put(&self, room: String, id: Vec<u8>, bytes: Vec<u8>) -> Result<()> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_image_put(room, id, bytes).await
+    }
+    async fn room_usage(&self) -> Result<u32> {
+        crate::me()?;
+        engine::mine()?;
+        rooms::room_usage().await
+    }
     async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
         if host::sender() != envelope::HOST {
             return Err(Error::new("only the broker signs a plugin in"));

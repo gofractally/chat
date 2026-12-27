@@ -1,0 +1,523 @@
+{
+  "app": "chat",
+  "services": {
+    "chat": "server/chat.wasm",
+    "chat+1": "server/chat+1.wasm"
+  },
+  "plugin": "client/client-plugin.wasm",
+  "users": [
+    "alice",
+    "bob",
+    "carol",
+    "other"
+  ],
+  "frame": {
+    "entry": "tests/rooms.ts",
+    "schema": "site/message-schema",
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol"
+      ],
+      "carol": [
+        "bob"
+      ],
+      "other": []
+    },
+    "supervisor": true
+  },
+  "steps": [
+    {
+      "as": "alice",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "setup",
+      "expect": {
+        "published": true
+      }
+    },
+    {
+      "presented": true
+    },
+    {
+      "reset": true
+    },
+    {
+      "as": "alice",
+      "frame": "create",
+      "expect": {
+        "created": "alice"
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "browse",
+      "expect": {
+        "listed": true
+      }
+    },
+    {
+      "as": "other",
+      "frame": "rejectedPost",
+      "expect": {
+        "denied": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "open"
+    },
+    {
+      "as": "alice",
+      "frame": "seed",
+      "expect": {
+        "count": 27,
+        "unique": 27,
+        "ordered": true,
+        "bounded": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "join",
+      "expect": {
+        "joined": true,
+        "members": 2
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "open"
+    },
+    {
+      "as": "bob",
+      "frame": "linked",
+      "args": {
+        "min": 1
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "history",
+      "args": {
+        "n": 24
+      },
+      "expect": {
+        "count": 24,
+        "unique": 24,
+        "ordered": true,
+        "bounded": true,
+        "more": true,
+        "ranges": 1
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "older",
+      "expect": {
+        "count": 27,
+        "unique": 27,
+        "ordered": true,
+        "bounded": true,
+        "more": false,
+        "ranges": 2
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "join",
+      "expect": {
+        "joined": true,
+        "members": 3
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "open"
+    },
+    {
+      "as": "carol",
+      "frame": "linked",
+      "args": {
+        "min": 1
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "history",
+      "args": {
+        "n": 24
+      },
+      "expect": {
+        "count": 24,
+        "unique": 24,
+        "ordered": true,
+        "bounded": true,
+        "more": true,
+        "ranges": 1
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "upload",
+      "expect": {
+        "large": true,
+        "inline": false
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "arrived",
+      "args": {
+        "text": "pixel"
+      },
+      "expect": {
+        "author": "alice",
+        "idBytes": 16,
+        "image": 262144,
+        "blocks": 0
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "arrived",
+      "args": {
+        "text": "pixel"
+      },
+      "expect": {
+        "author": "alice",
+        "idBytes": 16,
+        "image": 262144,
+        "blocks": 0
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "load",
+      "expect": {
+        "matches": true,
+        "blocks": 1
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "load",
+      "expect": {
+        "matches": true,
+        "blocks": 1
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "check",
+      "args": {
+        "text": "pixel"
+      },
+      "expect": {
+        "sends": 1
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "check",
+      "args": {
+        "text": "pixel"
+      },
+      "expect": {
+        "sends": 1
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "tamper",
+      "expect": {
+        "bad": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "mute",
+      "args": {
+        "account": "alice",
+        "muted": true
+      },
+      "expect": {
+        "muted": true,
+        "hidden": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "text": "muted"
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "post",
+      "args": {
+        "text": "barrier"
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "arrived",
+      "args": {
+        "text": "barrier"
+      },
+      "expect": {
+        "author": "bob"
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "check",
+      "args": {
+        "text": "muted"
+      },
+      "expect": {
+        "missing": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "check",
+      "args": {
+        "text": "muted"
+      },
+      "expect": {
+        "missing": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "mute",
+      "args": {
+        "account": "alice",
+        "muted": false
+      },
+      "expect": {
+        "muted": false,
+        "hidden": false
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "linked",
+      "args": {
+        "min": 2
+      },
+      "expect": {
+        "connected": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "post",
+      "args": {
+        "text": "again"
+      },
+      "expect": {
+        "sent": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "arrived",
+      "args": {
+        "text": "again"
+      },
+      "expect": {
+        "author": "alice"
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "rejectedPolicy",
+      "expect": {
+        "denied": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "policy",
+      "args": {
+        "images": false,
+        "slow": 60
+      },
+      "expect": {
+        "images": false,
+        "slow": 60
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "applied",
+      "args": {
+        "images": false,
+        "slow": 60
+      },
+      "expect": {
+        "updated": true,
+        "hidden": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "rejectedImage",
+      "expect": {
+        "denied": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "rejectedFast",
+      "expect": {
+        "denied": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "policy",
+      "args": {
+        "images": true,
+        "slow": 0
+      },
+      "expect": {
+        "images": true,
+        "slow": 0
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "applied",
+      "args": {
+        "images": true,
+        "slow": 0
+      },
+      "expect": {
+        "updated": true
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "ban",
+      "args": {
+        "account": "carol"
+      },
+      "expect": {
+        "member": false
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "removed",
+      "expect": {
+        "closed": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "rejectedPost",
+      "expect": {
+        "denied": true
+      }
+    },
+    {
+      "as": "carol",
+      "frame": "noJoin",
+      "expect": {
+        "denied": true
+      }
+    },
+    {
+      "as": "bob",
+      "frame": "leave",
+      "expect": {
+        "joined": false
+      }
+    },
+    {
+      "as": "other",
+      "introductions": 0
+    },
+    {
+      "as": "other",
+      "background": {
+        "events": 0
+      }
+    },
+    {
+      "as": "alice",
+      "frame": "close"
+    },
+    {
+      "as": "bob",
+      "frame": "close"
+    },
+    {
+      "as": "carol",
+      "frame": "close"
+    },
+    {
+      "as": "other",
+      "frame": "close"
+    }
+  ],
+  "background": {
+    "enabled": [
+      "alice",
+      "bob",
+      "carol",
+      "other"
+    ],
+    "contacts": {
+      "alice": [
+        "bob"
+      ],
+      "bob": [
+        "alice",
+        "carol"
+      ],
+      "carol": [
+        "bob"
+      ],
+      "other": []
+    }
+  }
+}

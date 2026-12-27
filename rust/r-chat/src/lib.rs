@@ -47,7 +47,7 @@
 mod service {
     use chat::tables::{
         BanTable, BodyTable, FeaturedTable, InboxTable, KeysTable, MailHead, MailTable,
-        MemberTable, RoomTable,
+        MemberTable, PolicyTable, RoomTable,
     };
     use chat_wire::limits::{a_room_name, name_byte, MAX_RECIPIENTS, ROOM_NAME_MAX};
     use psibase::services::{accounts, http_server};
@@ -150,6 +150,98 @@ mod service {
             members: row.members,
             bans: row.bans,
         }
+    }
+
+    /// Room details plus membership at the block of the query.
+    #[derive(psio::GraphqlObject)]
+    pub struct RoomCard {
+        pub images: bool,
+        pub slow: u32,
+        pub room: Room,
+        pub joined: bool,
+        pub banned: bool,
+    }
+
+    /// A key and membership read together, including revocation.
+    #[derive(psio::GraphqlObject)]
+    pub struct RoomAccess {
+        pub images: bool,
+        pub slow: u32,
+        pub eligible: bool,
+        pub version: u32,
+        pub signing: Vec<u8>,
+        pub created: u32,
+    }
+
+    fn banned(name: &str, account: AccountNumber) -> bool {
+        BanTable::with_service(CHAT)
+            .get_index_pk()
+            .get(&(name.to_owned(), account))
+            .is_some()
+    }
+    fn joined(name: &str, account: AccountNumber) -> bool {
+        chat::the_default_room(name)
+            || MemberTable::with_service(CHAT)
+                .get_index_pk()
+                .get(&(name.to_owned(), account))
+                .is_some()
+    }
+    fn policy(name: &str) -> (bool, u32) {
+        PolicyTable::with_service(CHAT)
+            .get_index_pk()
+            .get(&name.to_owned())
+            .map_or((true, 0), |p| (p.images, p.slow))
+    }
+    fn card(room: Room, user: AccountNumber) -> RoomCard {
+        let banned = banned(&room.name, user);
+        let (images, slow) = policy(&room.name);
+        RoomCard {
+            images,
+            slow,
+            joined: !banned && joined(&room.name, user),
+            banned,
+            room,
+        }
+    }
+    fn eligible(name: &str, user: AccountNumber) -> bool {
+        joined(name, user) && !banned(name, user)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn room_pql_is_prepared_from_this_schema() {
+        use psio::graphql::{codegen, schema_of, Variables};
+        let schema = schema_of::<Query>().unwrap();
+        let fields="room { name title description picture accent creator admins created members bans } joined banned images slow";
+        let mut output=String::from("// Prepared from r-chat. Regenerate with its room_pql_is_prepared_from_this_schema test.\n");
+        for (name,query) in [
+            ("browse",format!("query($prefix:String!,$mine:Boolean!,$first:Int!,$after:String!){{roomBrowse(prefix:$prefix,mine:$mine,first:$first,after:$after){{edges{{cursor node{{{fields}}}}} pageInfo{{hasNextPage hasPreviousPage startCursor endCursor}}}}}}")),
+            ("detail",format!("query($name:String!){{roomCard(name:$name){{{fields}}}}}")),
+            ("access","query($name:String!,$accounts:[String!]!){roomAccess(name:$name,accounts:$accounts){eligible version signing created images slow}}".to_string()),
+            ("peers","query($name:String!,$start:UInt64!,$limit:Int!){roomPeers(name:$name,start:$start,limit:$limit)}".to_string()),
+        ] {
+            let options=codegen::Options{name,visibility:"pub",scalars:&[("AccountNumber","::psibase::AccountNumber"),("Account","::psibase::AccountNumber")],psio:"::psio"};
+            output.push_str(&codegen::rust_module(&schema,&query,None,&Variables::new(),&options).unwrap());
+        }
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(
+                if std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ends_with("query-service") {
+                    "client-plugin/src/room_pql.rs"
+                } else {
+                    "chat-client-plugin/src/room_pql.rs"
+                },
+            );
+        if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+            std::fs::write(&file, &output).unwrap();
+            std::fs::write(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("query.graphql"),
+                psio::graphql::to_sdl(&schema),
+            )
+            .unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), output);
     }
 
     /// The room of this name; text that can be no room's name is no room's.
@@ -485,6 +577,124 @@ mod service {
                 .get_index_pk()
                 .get(&id)
                 .and_then(|head| self.mail_of(head)))
+        }
+
+        /// A page of the registry, including my membership and ban for each room.
+        fn roomBrowse(
+            &self,
+            prefix: String,
+            mine: bool,
+            first: i32,
+            after: String,
+        ) -> Answer<Connection<RoomCard>> {
+            let user = self.user.ok_or("Sign in to Chat")?;
+            if !name_text(&prefix) {
+                return Err("Invalid room prefix".into());
+            }
+            let after = (!after.is_empty()).then_some(after);
+            let page = if mine {
+                self.rooms_of(user, Some(first), after)?
+            } else {
+                rooms_from(&prefix, Some(first), after)?
+            };
+            let edges = page
+                .edges
+                .into_iter()
+                .filter(|e| !mine || e.node.name.starts_with(&prefix))
+                .map(|e| Edge {
+                    cursor: e.cursor,
+                    node: card(e.node, user),
+                })
+                .collect();
+            Ok(Connection {
+                edges,
+                page_info: page.page_info,
+            })
+        }
+
+        /// One room, including the signed-in account's membership and ban.
+        fn roomCard(&self, name: String) -> Option<RoomCard> {
+            let user = self.user?;
+            Some(card(room(&name)?, user))
+        }
+
+        /// A single snapshot of membership, bans and public signing keys.
+        /// The reader must also be a current member. Retains input order.
+        fn roomAccess(&self, name: String, accounts: Vec<String>) -> Answer<Vec<RoomAccess>> {
+            if accounts.len() > 32 {
+                return Err("At most 32 room accounts".into());
+            }
+            let user = self.user.ok_or("Sign in to Chat")?;
+            let room = room(&name).ok_or("Room not found")?;
+            if !eligible(&name, user) {
+                return Err("Join this room first".into());
+            }
+            let keys = KeysTable::with_service(CHAT);
+            let (images, slow) = policy(&name);
+            accounts
+                .into_iter()
+                .map(|text| {
+                    let who =
+                        AccountNumber::from_exact(&text).map_err(|_| "Invalid room account")?;
+                    let key = keys
+                        .get_index_pk()
+                        .get(&who)
+                        .filter(|_| eligible(&name, who));
+                    Ok(RoomAccess {
+                        images,
+                        slow,
+                        eligible: key.is_some(),
+                        version: key.as_ref().map_or(0, |row| row.version),
+                        signing: key.map_or_else(Vec::new, |row| row.sign_key),
+                        created: room.created,
+                    })
+                })
+                .collect()
+        }
+
+        /// A bounded, wrapping sample from an arbitrary account cursor. Everyone
+        /// samples published keys. Avoid directing every joiner to the creator.
+        fn roomPeers(&self, name: String, start: u64, limit: i32) -> Answer<Vec<String>> {
+            let user = self.user.ok_or("Sign in to Chat")?;
+            let room = room(&name).ok_or("Room not found")?;
+            if !eligible(&name, user) {
+                return Err("Join this room first".into());
+            }
+            let limit = page_size(Some(limit));
+            let keys = KeysTable::with_service(CHAT);
+            let mut result = Vec::new();
+            let mut accept = |who: AccountNumber| {
+                if result.len() >= limit {
+                    return true;
+                }
+                if who != user
+                    && !result.contains(&who)
+                    && eligible(&name, who)
+                    && keys.get_index_pk().get(&who).is_some()
+                {
+                    result.push(who);
+                }
+                result.len() >= limit
+            };
+            let first = AccountNumber::new(start);
+            if chat::the_default_room(&name) {
+                let index = keys.get_index_pk();
+                let rows = index
+                    .range(first..)
+                    .chain(index.range(..first))
+                    .take(MAX_SCAN);
+                rows.map(|row| row.account).any(&mut accept);
+            } else {
+                let members = MemberTable::with_service(CHAT);
+                let index = members.get_index_pk();
+                let begin = (name.clone(), first);
+                let rows = index
+                    .range(begin.clone()..=(name.clone(), AccountNumber::MAX))
+                    .chain(index.range((name.clone(), AccountNumber::new(0))..begin))
+                    .take(MAX_SCAN);
+                rows.map(|row| row.account).any(&mut accept);
+            }
+            Ok(result.into_iter().map(|who| who.to_string()).collect())
         }
 
         /// The room of this name; none if there is none.

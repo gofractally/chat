@@ -15,14 +15,17 @@ import { Link, Outlet, useLocation } from "../../vendor/router.mjs";
 
 import { CallBar } from "../components/call-bar";
 import { useChat, useConversations } from "../hooks/use-chat";
+import { RoomIcon } from "../components/room-icon";
 import { ConversationList } from "./list";
 
 export const Shell = () => {
-    const { narrow, behind } = useChat();
+    const { narrow, behind, rtc } = useChat();
     const { pathname } = useLocation();
     const list = useConversations();
     const atList = pathname === "/";
-    const inConversation = pathname.startsWith("/c/");
+    const inRoom = pathname.startsWith("/rooms/");
+    const atRooms = pathname === "/rooms" || pathname === "/new-room" || inRoom;
+    const inConversation = pathname.startsWith("/c/") || inRoom;
     const unread = list.lines.reduce((n, line) => n + (line.request ? 0 : line.unread), 0);
     const requests = list.lines.filter((line) => line.request).length;
     return (
@@ -49,6 +52,11 @@ export const Shell = () => {
                                 </nav>
                             )}
                         </div>
+                        {!narrow && rtc.rooms && (
+                            <Link to="/rooms" className="room-link" data-testid="nav-rooms" aria-current={atRooms ? "page" : undefined}>
+                                <RoomIcon /> Public rooms
+                            </Link>
+                        )}
                         <ConversationList list={list} />
                     </aside>
                 )}
@@ -64,6 +72,12 @@ export const Shell = () => {
                         <MessageCircle aria-hidden />
                         <span>Chats{unread + requests > 0 ? ` (${unread + requests})` : ""}</span>
                     </Link>
+                    {rtc.rooms && (
+                        <Link to="/rooms" aria-current={atRooms ? "page" : undefined} aria-label="Public rooms" data-testid="nav-rooms">
+                            <RoomIcon />
+                            <span>Rooms</span>
+                        </Link>
+                    )}
                     <Link to="/new" aria-current={pathname === "/new" ? "page" : undefined} data-testid="nav-new">
                         <MessageSquarePlus aria-hidden />
                         <span>New message</span>
@@ -83,6 +97,6 @@ export const Nothing = () => (
     <div className="nothing" data-testid="nothing">
         <MessageCircle aria-hidden />
         <p>Choose a conversation, or start a new one.</p>
-        <p className="muted small">Messages are sealed on this device to the chat keys of the people in the conversation. No node can read them.</p>
+        <p className="muted small">Direct messages and private group chats are sealed on this device. Public rooms are open to everyone.</p>
     </div>
 );

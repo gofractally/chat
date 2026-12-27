@@ -15,6 +15,7 @@ import { ConversationPage } from "./pages/conversation";
 import { Gate, Starting } from "./pages/gate";
 import { InfoPage } from "./pages/info";
 import { NewGroup, NewMessage } from "./pages/new";
+import { CreateRoom, RoomDirectory, RoomPage } from "./pages/public-rooms";
 import { Nothing, Shell } from "./pages/shell";
 import type { ChatPlugin } from "./plugin";
 import type { Rtc } from "./rtc/types";
@@ -26,6 +27,9 @@ export const routes: RouteObject[] = [
         element: <Shell />,
         children: [
             { path: "", element: <Nothing /> },
+            { path: "rooms", element: <RoomDirectory /> },
+            { path: "rooms/:room", element: <RoomPage /> },
+            { path: "new-room", element: <CreateRoom /> },
             { path: "new", element: <NewMessage /> },
             { path: "new-group", element: <NewGroup /> },
             { path: "c/:conv", element: <ConversationPage /> },

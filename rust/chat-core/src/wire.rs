@@ -535,6 +535,16 @@ pub struct Welcome {
     pub sig: [u8; 64],
 }
 
+/// A public room attachment has one raw CIDv1 block. Only the reference
+/// and the expected media metadata are part of the signed envelope.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomImage {
+    pub cid: [u8; 36],
+    pub size: u32,
+    #[psio(max = 16)]
+    pub mime: String,
+}
+
 /// What a `RoomLine` signs: all of it but the signature.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomLineSigned {
@@ -549,6 +559,7 @@ pub struct RoomLineSigned {
     #[psio(max = 2000)]
     pub text: String,
     pub reply_to: Option<Id>,
+    pub image: Option<RoomImage>,
 }
 
 /// A line of a PUBLIC room: clear (anybody reads a public room), signed by
@@ -610,8 +621,8 @@ wire! {
     Knock => 128,
     WelcomeSigned => 64,
     Welcome => 128,
-    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 96,
-    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 160,
+    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 192,
+    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 256,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

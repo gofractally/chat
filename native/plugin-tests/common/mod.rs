@@ -65,6 +65,11 @@ pub struct Mail {
 
 #[derive(Debug, Clone, Default)]
 pub struct Chain {
+    /// Room access tests answer just the prepared binary query at the host boundary.
+    pub room_query: Option<fn(&Chain, &str, &[u8]) -> Vec<u8>>,
+    pub room_excluded: BTreeSet<u64>,
+    pub room_slow: u32,
+    pub room_no_images: bool,
     /// account -> (version, enc, sign)
     pub keys: BTreeMap<u64, (u32, Vec<u8>, Vec<u8>)>,
     /// The accounts of the network that have set no chat key (one that has, exists).
@@ -689,6 +694,18 @@ impl Host {
                     }
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
+                        if a.request.content_type == psibase_client_plugin::host::PQL {
+                            let answer = {
+                                let chain = self.chain.lock().unwrap();
+                                chain.room_query.expect("Unexpected prepared query")(
+                                    &chain,
+                                    &self.user,
+                                    &a.request.body,
+                                )
+                            };
+                            broker::reply(plugin, id, OK, psio::to_pssz(&answer));
+                            continue;
+                        }
                         let query = String::from_utf8(a.request.body).unwrap();
                         self.node_queries.push(query.clone());
                         if self.hold_queries {

@@ -6,7 +6,7 @@
 
 use crate::keys::{digest, verify_digest, Identity, PinnedKey};
 use crate::wire::{
-    self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, Welcome, WelcomeSigned,
+    self, Account, Knock, KnockSigned, RoomImage, RoomLine, RoomLineSigned, Welcome, WelcomeSigned,
     MAX_ROOM_NAME, MAX_ROOM_TEXT, MIN_ROOM_NAME,
 };
 use crate::Id;
@@ -154,7 +154,15 @@ pub fn verify_welcome(
 /// bytes, a text of 1 to `MAX_ROOM_TEXT`.
 fn line_allowed(line: &RoomLineSigned) -> bool {
     (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&line.room.len())
-        && !line.text.is_empty()
+        && (!line.text.trim().is_empty() || line.image.is_some())
+        && line.image.as_ref().is_none_or(|image| {
+            image.cid[..4] == [1, 0x55, 0x12, 0x20]
+                && (1..=256 * 1024).contains(&image.size)
+                && matches!(
+                    image.mime.as_str(),
+                    "image/png" | "image/jpeg" | "image/webp"
+                )
+        })
         && line.text.len() <= MAX_ROOM_TEXT
 }
 
@@ -177,6 +185,31 @@ pub fn make_room_line(
     text: &str,
     reply_to: Option<Id>,
 ) -> Result<RoomLine, ClearError> {
+    make_room_post(
+        identity,
+        room,
+        id,
+        author,
+        author_version,
+        at_ms,
+        text,
+        reply_to,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn make_room_post(
+    identity: &Identity,
+    room: &str,
+    id: Id,
+    author: Account,
+    author_version: u32,
+    at_ms: u64,
+    text: &str,
+    reply_to: Option<Id>,
+    image: Option<RoomImage>,
+) -> Result<RoomLine, ClearError> {
     let line = RoomLineSigned {
         room: room.to_string(),
         id,
@@ -185,6 +218,7 @@ pub fn make_room_line(
         at_ms,
         text: text.to_string(),
         reply_to,
+        image,
     };
     if !line_allowed(&line) {
         return Err(ClearError::Malformed);

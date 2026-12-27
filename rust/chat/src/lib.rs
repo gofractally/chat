@@ -308,6 +308,27 @@ pub mod tables {
         }
     }
 
+    /// Optional per-room moderation settings. Absence means images on, no slow mode.
+    #[table(name = "PolicyTable", index = 9)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Policy {
+        #[primary_key]
+        pub name: String,
+        pub images: bool,
+        pub slow: u32,
+    }
+
     /// A room's place in the featured order, which is the order of this
     /// key: most members first, then newest, then by name. One row for
     /// each room but the network's own (which is in no order: a client
@@ -719,6 +740,23 @@ pub mod service {
         told_room(&room);
     }
 
+    /// Room admins set whether images are accepted and the minimum seconds between
+    /// a sender's signed posts. Peers enforce this on receipt, including history.
+    #[action]
+    fn setPolicy(name: String, images: bool, slow: u32) {
+        let room = admin_room(&RoomTable::new(), &name);
+        if slow > 86400 {
+            abort_message("slow mode must be 0 to 86400 seconds");
+        }
+        let policies = PolicyTable::new();
+        if images && slow == 0 {
+            policies.erase(&name);
+        } else {
+            policies.put(&Policy { name, images, slow }).unwrap();
+        }
+        told_room(&room);
+    }
+
     /// Sets the room's admins: 1 to 16 accounts, each once, each a member
     /// of the room, the creator among them (the creator stops being an
     /// admin only by handing the room over). An admin. (The network's own
@@ -901,6 +939,7 @@ pub mod service {
         let rooms = RoomTable::new();
         let room = creators_room(&rooms, &name);
         rooms.remove(&room);
+        PolicyTable::new().erase(&name);
         FeaturedTable::new().remove(&crate::featured(room.members, room.created, &name));
         clear_room(&name, CLOSE_SWEEP);
         emit(

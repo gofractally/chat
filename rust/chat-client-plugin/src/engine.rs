@@ -3839,6 +3839,10 @@ pub async fn on_event(body: &[u8]) -> Result<()> {
             // (Not under the lock: an open query is told the count here.)
             crate::live::settled();
         }
+        Some(Event::RoomChanged(event)) => emit().room_changed(event.name),
+        Some(Event::RoomMember(event)) => emit().room_changed(event.name),
+        Some(Event::RoomMembership(event)) => emit().room_changed(event.name),
+        Some(Event::RoomBan(event)) => emit().room_changed(event.name),
         // THE FALLBACK INTRODUCER: an introduction (or a part of one) as a signalling event.
         Some(Event::Signal(signal)) => direct::signal_in(signal.from, &signal.data).await?,
         _ => {}

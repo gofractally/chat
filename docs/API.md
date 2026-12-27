@@ -79,6 +79,29 @@ stop();
 Supervisor sends binary data with an eight-byte Chat channel ID prefix. A zero ID denotes an introduction. Only visible messages use the notification-eligible message kind. A read packet contains a 16-byte conversation ID and 16-byte message ID. Its sender and instance come from Supervisor. Receiving a message or opening a connection never implies presence.
 
 
+## Public rooms
+
+The registry stores names, roles, membership, exclusions and policy. Public posts and image blocks travel between peers. A member can read and copy the contents. A local mute hides and stops forwarding that account's posts on this device.
+
+The client plugin uses [prepared PQL](../rust/chat-client-plugin/src/room_pql.rs) with PSSZ parameters and responses. The `r-chat` test `room_pql_is_prepared_from_this_schema` compares all four operations with the current query schema. Run that test with `PSIO_WRITE_FIXTURES=1` to regenerate the operations and [SDL](../rust/r-chat/query.graphql) following a schema edit.
+
+| Plugin methods | Contract |
+| --- | --- |
+| `rooms`, `room` | Use a room-name prefix, `mine` and a page cursor, or one exact name. Each card includes `joined`, `banned`, `images` and `slow` for the signed-in user. The network room `everyone` has implicit membership and no explicit joined row. |
+| `room_create`, `room_join`, `room_leave` | Submit the corresponding registry action. Prior key publication is required. |
+| `room_ban`, `room_policy` | Administrators may ban or unban one account, allow images and set slow mode from 0 through 86,400 seconds. A ban removes membership. An unbanned user joins again. An absent policy means images allowed and slow mode off. |
+| `room_peers`, `room_eligible` | The caller must have access to the room. A fresh random account cursor samples up to 50 candidates, wrapping once and checking at most 200 rows. The plugin removes local mutes. Membership, signing key and ban checks come from the same registry read. |
+| `room_mute`, `room_mutes` | Set or list up to 1,024 muted accounts on this device. The mute list is local to the signed-in account. |
+| `room_post` | Supply UTF-8 `text` bytes, an optional `reply_to` and an optional image descriptor. The plugin signs and retains the post. Text is bounded to 2,000 bytes and may be empty only with an image. |
+| `room_verify`, `room_remember` | Pass the exact signed envelope as `bytes` and the authenticated sending peer as `from`. Both verify the author and the relay. Only `room_remember` persists. Same ID and bytes are idempotent. A conflicting ID fails. |
+| `room_range`, `room_get` | Read eligible posts newest first, up to 32 per page, or by binary ID. Start with `before_ms: 0` and an empty `before_id`. Continue strictly below the last signed timestamp and 16-byte ID. A positive timestamp with an empty ID excludes all posts at that millisecond. |
+| `room_image_put`, `room_image` | Address by room and retained post ID. The plugin checks the signed CIDv1 raw SHA-256 digest, length (1–262,144 bytes) and PNG, JPEG or WebP signature. It reads only the local blockstore. |
+| `room_usage` | Reserved bytes of the device's 16 MiB public history budget for this account, across rooms. Includes envelope, index allowance and signed image sizes before download. Identical blocks are stored once, with a conservative reservation per reference. Eviction drops oldest posts and deletes unreferenced blocks. |
+
+A `RoomPost` exposes lowercase hex `id` and `reply_to` for rendering. The envelope, image CID, binary method arguments and image data are `Uint8Array`. Relay the original signed envelope. Recreating it from display fields loses the signature.
+
+Slow mode compares the signed timestamp against retained posts by the same author in the room, both before and after the proposed timestamp. This applies equally to local sends, relayed posts and older pages. It is a peer-enforced spacing rule. Clocks and retained history vary between peers, and a sender can choose a historical timestamp. Receivers reject posts dated before the room was created or more than two minutes into the future. The service neither orders public posts nor proves when the author actually sent them.
+
 ## Shared history
 
 [The plugin](../rust/chat-client-plugin/src/history.rs) opts into Supervisor replication using three persistent tables. Each row uses the Chat identity's storage seal. The table name and opaque primary key are authenticated. A network node has no plaintext copy of this history. Device discovery and transport belong to Supervisor. Chat opens a peer channel only to a different account.

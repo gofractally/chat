@@ -89,6 +89,7 @@ export type CallMedia = {
 };
 
 export interface Rtc {
+    rooms?: import("../rooms/controller").RoomController;
     availability?(account: string): "online" | "away" | "hidden";
     status?(account: string): Promise<"online" | "away" | "hidden">;
     background?(op: "request" | "settings" | "status"): Promise<string>;

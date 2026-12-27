@@ -6,6 +6,8 @@ import type { LivePeer, PeerEvent, PeerRoute } from "../supervisor-peer";
 import { directMedia, type MediaDeps } from "./direct-media";
 import { MAX_FRAME, fingerprintOf } from "./live";
 import type { Rtc } from "./types";
+import { roomController } from "../rooms/controller";
+import { isRoomFrame, isHint } from "../rooms/wire";
 
 type Plugin = Pick<ChatPlugin, "call" | "on">;
 type Channel = { account: string; route: PeerRoute; open: boolean; cid: string; early?: Uint8Array };
@@ -20,6 +22,7 @@ function packet(cid: string, bytes: Uint8Array) {
     return payload;
 }
 export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps = {}): Rtc {
+    const publicRooms = roomController(plugin, peer);
     const listeners = new Set<() => void>();
     const notify = () => {
         for (const f of listeners) f();
@@ -124,6 +127,7 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps = 
         };
         const receive = async (e: PeerEvent) => {
             if (!current()) return;
+            if (e.kind === "data" && (isRoomFrame(e.data) || isHint(e.data))) return publicRooms.receive(e);
             if (e.kind !== "data" && e.kind !== "message" && e.kind !== "receipt") return calls.receive(e);
             if (e.data.length <= 8 || e.data.length > MAX_FRAME + 8) return;
             const cid = toHex(e.data.subarray(0, 8)),
@@ -151,11 +155,13 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps = 
                 void write(c.account, packet(cid, fromHex(bytes)), c.route.instance, kind).catch(() => close(c));
             };
         const stops = [
+            publicRooms.start(user),
             peer.onMessage((e) => {
                 void receive(e).catch(quiet);
             }),
             peer.onClose(({ account, instance }) => {
                 for (const c of channels.values()) if (c.account === account && c.route.instance === instance) close(c);
+                publicRooms.close(account, instance);
                 calls.closed(account, instance);
                 availability.delete(account);
                 void plugin.call("presence", { accounts: [{ account, online: false }] }).catch(quiet);
@@ -196,6 +202,7 @@ export function supervisedRtc(plugin: Plugin, peer: LivePeer, deps: MediaDeps = 
         };
     };
     return {
+        rooms: publicRooms.rooms,
         start,
         startCall: (conv, video) => plugin.call("call_start", { conv, video }),
         accept: async (call) => {

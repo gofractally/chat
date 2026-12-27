@@ -1,4 +1,7 @@
-# Chat rooms: design (written before the build; nothing in this file is built unless section 12 says so)
+# Chat rooms design archive
+
+For the implemented public room behavior and its tests, see [Public rooms](docs/ROOMS.md). The following proposal predates that work.
+
 
 Owner's ruling: "groups need the feature set of Telegram chat groups (admins, moderators, ban lists)". This is the
 design for ROOMS. The small sealed groups of DESIGN.md (at most 32 members, a signed operation log inside the

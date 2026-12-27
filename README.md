@@ -1,6 +1,6 @@
 # Chat
 
-Private messages and group conversations in Psibase Home. One-to-one calls use a direct media connection after acceptance. Supervisor handles WebRTC messaging and call signaling. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The page renders the conversation and manages call media.
+Public rooms, private messages and group conversations in Psibase Home. One-to-one calls use a direct media connection after acceptance. Supervisor handles WebRTC messaging and call signaling. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The page renders the conversation and manages call media.
 
 ## Run in PsiDE
 
@@ -10,6 +10,17 @@ Private messages and group conversations in Psibase Home. One-to-one calls use a
 4. Use **Run in Home** on your disposable development chain. Review the Chat system package upgrade before confirming it. Open Chat in Home with a test account, set up Chat and start a conversation with a second test account. The room initializer leaves the existing **everyone** room intact.
 
 A clone and its matching SDK include the inputs for builds and editor tests. These steps require no JavaScript package installation. Running the app in Home uses a chain, the Supervisor, app permissions and signed-in accounts.
+
+## Public rooms
+
+Choose **Rooms**, browse or search by name, then open a room to join. The **Everyone** room uses Chat identities on the network. Other rooms have their own public membership list. Check Home’s **Messages and calls** settings if you cannot connect. Use **Everyone** there only if you want to allow non-contact introductions.
+
+See [Public room transport and tests](docs/ROOMS.md) for data placement, privacy, delivery, performance and scale assumptions. In the PsiDE **Tests** tab, run **tests/rooms.users.json** for four independent clients and **lib/room-mesh** for the 100,000-member model.
+
+```sh
+clpsi pside test . --sdk "$SDK" --browser chromium --suite tests/rooms.users.json
+clpsi pside test . --sdk "$SDK" --browser webkit --suite lib/room-mesh
+```
 
 ## Calls and privacy
 

@@ -31,7 +31,15 @@ import src28 from "../ui/src/rtc/types.ts?raw";
 import supervisord from "../ui/src/supervisor-peer.ts?raw";
 import supervised from "../ui/src/rtc/supervised.ts?raw";
 import directMedia from "../ui/src/rtc/direct-media.ts?raw";
+import roomIcon from "../ui/src/components/room-icon.tsx?raw";
+import roomStream from "../ui/src/components/room-stream.tsx?raw";
+import roomDetails from "../ui/src/components/room-details.tsx?raw";
+import publicRooms from "../ui/src/pages/public-rooms.tsx?raw";
 export const sources = {
+    "components/room-icon.tsx": roomIcon,
+    "components/room-stream.tsx": roomStream,
+    "components/room-details.tsx": roomDetails,
+    "pages/public-rooms.tsx": publicRooms,
     "supervisor-peer.ts": supervisord,
     "rtc/supervised.ts": supervised,
     "rtc/direct-media.ts": directMedia,
