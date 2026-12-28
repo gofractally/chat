@@ -1,6 +1,6 @@
 # Additional Chat tests
 
-PsiDE reads [tests/pside.json](../tests/pside.json) for normal development. The following suites need the native Rust toolchain or a live disposable chain. They are kept here with Chat so changes to the plugin or service can include test changes in the same commit.
+PsiDE and `psidk test .` read [tests/suite.json](../tests/suite.json) from the project root. The following suites need the native Rust toolchain or a live disposable chain. They are kept here with Chat so changes to the plugin or service can include test changes in the same commit.
 
 ## Rust and service tests
 

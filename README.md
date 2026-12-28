@@ -5,7 +5,7 @@ Private messages and group conversations in Psibase Home. Voice and video contro
 ## Run in PsiDE
 
 1. In a PsiDE release with the system package SDK pinned by [pside.lock](pside.lock), choose **Open from GitHub** and clone **gofractally/chat**, or open this project folder.
-2. Open **Tests** and select **Working files**. **Discover** lists 216 checks. **Run all** compiles the Rust test module and exercises it with the web tests in an isolated frame. A first run needs more time to compile. Rerunning the same checkout reuses the compiled bundle.
+2. Choose **Tests** → **Run all** or run `psidk test .` to compile the Rust test module and run its cases with the browser checks. Use `psidk test . --list` for the case names. A first run needs more time to compile. Rerunning the same checkout reuses the compiled bundle.
 3. Select **Build**. PsiDE compiles the action service for **@chat**, query service for **@chat+1**, client plugin, terminal entry and React page. The terminal entry currently only describes its status. The interactive app runs in Home.
 4. Use **Run in Home** on your disposable development chain. Review the Chat system package upgrade before confirming it. Open Chat in Home with a test account, set up Chat and start a conversation with a second test account. The room initializer leaves the existing **everyone** room intact.
 
@@ -26,8 +26,7 @@ For the second command, supply the build directory holding `schema/chat.json` an
 
 | Files | Purpose |
 | --- | --- |
-| [pside.json](pside.json), [network.json](network.json) | Local Rust units, web entry and network package |
-| [psibase.json](psibase.json) | Chat's runtime dependencies and what it uses them for |
+| [app.toml](app.toml), [network.json](network.json) | Local Rust units, web entry and network package |
 | [dependencies.lock](dependencies.lock), [deps](deps) | Required interface methods and pinned schema snapshots |
 | [rust](rust) | Contract, query, message formats, core library, plugin, API source and CLI |
 | [ui/src](ui/src), [site](site) | Home page, styles, settings bootstrap, CSP and published message schema |

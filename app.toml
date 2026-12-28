@@ -1,0 +1,28 @@
+account = "chat"
+
+[service]
+source = "rust/chat"
+
+[query]
+source = "rust/r-chat"
+
+[plugin]
+source = "rust/chat-client-plugin"
+
+[cli]
+source = "rust/chat-cli-view"
+
+[pages]
+source = "site"
+entry = "ui/src/main.tsx"
+single-page = true
+
+[pages.policy]
+img-src = "'self' data: blob: profiles.{{root}}/avatar/ branding.{{root}}"
+connect-src = "'self' profiles.{{root}} tokens.{{root}}"
+frame-src = "supervisor.{{root}}"
+media-src = "'self' blob: mediastream:"
+
+[dependencies]
+"profiles" = "Show account names and profile pictures with permission."
+"contacts" = "Choose contacts and display their nicknames with permission."

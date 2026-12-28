@@ -1,0 +1,18 @@
+[package]
+name = "chat-core"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+psio = "*"
+psibase_client_plugin = "*"
+p256 = "*"
+aes_gcm = "*"
+hkdf = "*"
+sha2 = "*"
+zeroize = "*"
