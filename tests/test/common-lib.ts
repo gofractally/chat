@@ -1,6 +1,4 @@
-// What the unit tests have in place of the supervisor's library (which
-// needs a browser to be loaded at all): the one part of it this page's
-// tested code RUNS, `openSettings`, which is plain code and is the
-// library's own file. The plugin, the dock and the account module are
-// reached only from main.tsx, which no test loads.
+// Record deep links without opening another app in the offline test frame.
+export const opened: [string,string][] = [];
+export const dock = { open(app: string, path: string) { opened.push([app,path]); } };
 export { openSettings, settingsPath } from "../shared/settings.ts";

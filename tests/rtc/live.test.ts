@@ -3,12 +3,12 @@
 // from the descriptions, how long it waits, how much it hands the channel,
 // and what it says when something ends.
 import { suite } from "../spec";
-const { afterEach, beforeEach, describe, expect, it, vi } = suite("rtc/live");
+const {afterEach, beforeEach, describe, expect, it, vi} = suite("rtc/live");
 
 import { FakePlugin, hex16 } from "../test/fake-plugin";
 
 import { GATHER_MS, HIGH_WATER, LABEL, MAX_FRAME, MAX_SDP, OPEN_MS, PRESENCE_MS, configOf, fingerprintOf, fitted, gathered, liveRtc, routeOf } from "../../ui/src/rtc/live";
-import type { IceServers } from "../../ui/src/rtc/types";
+import { type IceServers, MediaRefused } from "../../ui/src/rtc/types";
 
 const FP_A = Array.from({ length: 32 }, (_, i) => (i + 1).toString(16).padStart(2, "0").toUpperCase()).join(":");
 const FP_B = Array.from({ length: 32 }, (_, i) => (i + 0x41).toString(16).padStart(2, "0").toUpperCase()).join(":");
@@ -124,6 +124,7 @@ const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers
     let periodic: { ms: number; work: () => unknown } | undefined;
     let leave: (() => void) | undefined;
     const rtc = liveRtc({
+        media: { devices: undefined },
         peer: {
             present: () =>
                 more.inDock === false
@@ -555,11 +556,12 @@ describe("the rtc module that makes data channels", () => {
         expect(told).toBe(2);
     });
 
-    it("passes the call buttons to the plugin, as the module with no carrier does", async () => {
+    it("starts no call where the microphone cannot be asked for: the typed refusal, and the plugin is not told (the media: ./media.test.ts)", async () => {
         const t = made();
         await expect(t.rtc.startCall(hex16(1), false)).rejects.toThrow("Chat is still starting.");
         t.rtc.start(t.plugin, "alice");
-        await t.rtc.startCall(hex16(1), true);
-        expect(t.plugin.made("call_start")).toEqual([{ conv: hex16(1), video: true }]);
+        const refused = await t.rtc.startCall(hex16(1), true).catch((e) => e);
+        expect(refused instanceof MediaRefused).toBe(true);
+        expect(t.plugin.made("call_start")).toEqual([]);
     });
 });

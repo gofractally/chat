@@ -8,9 +8,10 @@
 // ../../DESIGN.md, "The client plugin's API", which that file follows). A
 // changed method, record or event is a change here, and where the compiler
 // then points. The carriers' half of the API (`rtc_*`, `intro_state`,
-// `presence`, `call_sdp`) is in ./rtc/types.ts: the components never call it.
+// `presence`, `call_local`) is in ./rtc/types.ts: the components never call it.
 //
-// How a value is spelled in JSON: a record's members as the Rust names them
+// Profile notices and their acknowledgments cross the bridge as raw PSSZ.
+// For the older chat methods, how a value is spelled in JSON: a record's members as the Rust names them
 // (snake case), a connection's own members in camel case (`pageInfo`),
 // bytes as hex text (a conversation, a message, a call: 16 bytes, 32 hex
 // digits), a 64-bit integer that does not fit a number as text, an absent
@@ -138,7 +139,7 @@ export type Channel = {
     verified_ms: Ms;
 };
 
-export type MessageKind = "text" | "missed" | "group" | "safety";
+export type MessageKind = "text" | "call" | "missed" | "group" | "safety";
 export type MessageState = "sending" | "waiting" | "sent" | "delivered" | "read" | "failed";
 
 export type Reaction = { emoji: string; by: string[] };
@@ -162,6 +163,7 @@ export type MessageLine = {
      *                  and `text` is what it was done to (the group's name, or the accounts, separated by spaces; for
      *                  "picture" the new picture's hash, or "" where the picture was taken away);
      *   kind "missed": "video" or "voice";
+     *   kind "call": outcome, with "voice <seconds>" or "video <seconds>" in text;
      *   kind "safety": the keys of `from` changed;
      *   state "failed" or "waiting": why, in the plugin's (or the host's) words. "waiting": the recipient has no chat
      *                  key yet (sent the first time it opens Chat; fails after 30 days), or it is too large for the mailbox.
@@ -197,18 +199,7 @@ export type OutPicture = { mime: string; bytes: Hex };
 /** A group's picture as the plugin has it: `hash` is the SHA-256 of `bytes`, which it checked against the group's signed log. */
 export type GroupPicture = { hash: string; mime: string; bytes: Hex };
 
-export type CallState = "ringing-out" | "ringing-in" | "connecting" | "active" | "ended";
-export type CallLine = {
-    call: Hex;
-    conv: Hex;
-    from: string;
-    video: boolean;
-    state: CallState;
-    reason: string;
-    /** Every peer's binding of the call to its chat key verified: the only thing "verified" is ever said from. */
-    verified: boolean;
-    peers: { account: string; cid: string; verified: boolean }[];
-};
+export type { CallLine, CallPeer, CallState } from "./rtc/types";
 
 // ----------------------------------------------------------------- methods
 
@@ -275,6 +266,7 @@ export type Methods = {
     accept_request: In<OnConv, null>;
     decline_request: In<OnConv, null>;
     acknowledge_safety: In<OnConv, null>;
+    ack_card_change: In<{ request: Uint8Array }, Uint8Array>;
 
     /** As the person types: my own account first, the people I talk to, and the account of exactly the name typed with what the chain says of it (`state`). It never raises a question of Contacts (a nickname is found only once Chat is allowed there). */
     people: In<{ filter: string }, Person[]>;
@@ -311,7 +303,6 @@ export type Events = {
     typing: { conv: Hex; account: string; on: boolean };
     /** What `status()` answers changed: ask again. */
     status: Record<string, never>;
-    call: CallLine;
     /** Send this through `dock.peer`. */
     peer_send: PeerOut;
     /** What `knocks()` answers changed. */
@@ -328,6 +319,8 @@ export type EventName = keyof Events;
 export interface ChatPlugin {
     call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]>;
     on<K extends EventName>(event: K, handler: (args: Events[K]) => void): () => void;
+    callAs<K extends keyof Methods>(owner: string, method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]>;
+    live(query: Uint8Array, onItem: (item: {answer: Uint8Array}) => void, onEnd?: (error?: string) => void): () => void;
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;

@@ -18,11 +18,15 @@ entry = "ui/src/main.tsx"
 single-page = true
 
 [pages.policy]
+script-src = "'self' 'wasm-unsafe-eval'"
+worker-src = "'self'"
 img-src = "'self' data: blob: profiles.{{root}}/avatar/ branding.{{root}}"
-connect-src = "'self' profiles.{{root}} tokens.{{root}}"
+connect-src = "'self' profiles.{{root}} tokens.{{root}} blob: data:"
 frame-src = "supervisor.{{root}}"
 media-src = "'self' blob: mediastream:"
 
 [dependencies]
 "profiles" = "Show account names and profile pictures with permission."
 "contacts" = "Choose contacts and display their nicknames with permission."
+"civility" = "Apply personal text filters when sending and reading messages."
+"veil" = "Check images before they are sent or displayed."

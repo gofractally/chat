@@ -15,8 +15,10 @@ import { Account } from "../components/account";
 import { Composer } from "../components/composer";
 import { Face, GroupFace } from "../components/face";
 import { Message } from "../components/message";
+import { ProfileNotice } from "../components/profile-notice";
 import { useChat, useEvent, useInfo, useThread } from "../hooks/use-chat";
 import { dayKey, dayName } from "../lib/format";
+import { callError } from "../lib/call-error";
 import { type ConvInfo, type Hex, type MessageLine, isConv, ms, why } from "../plugin";
 import { Title } from "./list";
 
@@ -121,6 +123,17 @@ const Conversation = ({ conv }: { conv: Hex }) => {
         else if (stood.current.first !== oldest) box.scrollTop = stood.current.top + (box.scrollHeight - stood.current.height);
         stood.current = { ...stood.current, height: box.scrollHeight, top: box.scrollTop, first: oldest };
     }, [thread.messages, oldest]);
+    // A notice can resize the thread without changing the messages. Keep
+    // the newest message visible unless the person has scrolled back.
+    useLayoutEffect(() => {
+        const box = log.current;
+        if (!box || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => {
+            if (stood.current.atEnd) box.scrollTop = box.scrollHeight;
+        });
+        observer.observe(box);
+        return () => observer.disconnect();
+    }, []);
     const scrolled = () => {
         const box = log.current;
         if (!box) return;
@@ -175,13 +188,14 @@ const Conversation = ({ conv }: { conv: Hex }) => {
     const call = (video: boolean) =>
         act(() =>
             rtc.startCall(conv, video).catch((e) => {
-                throw new Error(`The call could not be started: ${why(e)}`);
+                throw new Error(`The call could not be started: ${callError(e)}`);
             }),
         );
     const left = info?.left ?? false;
     // The conversation with my own account, and a group I am the only member of: nobody else reads what is written.
     const notes = !!info && !info.group && peer?.account === user;
     const alone = !!info && info.group && !left && info.members.length === 1;
+    const tooMany = !!info?.group && info.members.length > 4;
     return (
         <div className="conversation" data-testid="conversation" data-conv={conv}>
             <header className="conv-head">
@@ -205,7 +219,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     )}
                 </div>
                 <span className="grow" />
-                {info && !request && !left && !notes && !alone && (
+                {info && !request && !left && !notes && !alone && !tooMany && (
                     <>
                         <button type="button" className="icon-btn" aria-label="Voice call" data-testid="call-audio" disabled={busy} onClick={() => void call(false)}>
                             <Phone aria-hidden />
@@ -232,6 +246,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     </button>
                 </div>
             )}
+            {peer && !request && !left && !notes && <ProfileNotice key={peer.account} account={peer.account} />}
             <div className="log" ref={log} onScroll={scrolled} data-testid="log">
                 {thread.hasEarlier && (
                     <button type="button" className="btn wide" data-testid="earlier" disabled={thread.busy} onClick={() => ((stood.current.atEnd = false), void thread.earlier())}>

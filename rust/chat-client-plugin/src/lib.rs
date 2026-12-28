@@ -25,6 +25,7 @@ pub mod own;
 pub mod query;
 pub mod rand;
 pub mod store;
+mod veil;
 
 use api::ApiHandler;
 use chat_core::wire::{
@@ -121,10 +122,6 @@ fn me() -> Result<String> {
     Ok(user)
 }
 
-fn not_built<T>() -> Result<T> {
-    Err(Error::new(api::NOT_BUILT))
-}
-
 /// The status as memory has it (the device's id only where the seed is
 /// open). An account that signed in over another's seed is as on a device
 /// where none was opened: that seed was dropped at its sign-in.
@@ -175,6 +172,7 @@ fn state_word(state: u8) -> &'static str {
 fn kind_word(kind: u8) -> &'static str {
     match kind {
         code::MISSED => api::kind::MISSED,
+        code::CALL => api::kind::CALL,
         code::GROUP => api::kind::GROUP,
         code::SAFETY => api::kind::SAFETY,
         _ => api::kind::TEXT,
@@ -683,22 +681,23 @@ impl ApiHandler for Chat {
         if host::sender() != envelope::HOST {
             return Err(Error::new("only the broker signs a plugin in"));
         }
-        let first = with(|core| {
+        with(|core| {
             if core.user != user {
                 LOOKUP.set(Lookup::Unknown);
                 PROFILES_ANSWERED.set(false);
             }
             core.me = account(&user).unwrap_or(0);
             core.user = user;
-            !std::mem::replace(&mut core.started, true)
         });
         // (A seed that is open and is another account's than this one is dropped, here and now.)
         engine::drop_anothers();
-        if first {
-            pcp::spawn(engine::follow());
+        // A lazy load by Contacts must never start Chat's subscription.
+        // On a switch, discard the old badge without resolving any names.
+        if with(|core| core.identity.is_none()) {
+            pcp::badge::say(&host::user(), &pcp::badge::Badge::default());
         }
-        // (The account may be another now: what the plugin knows of this one is its badge.)
-        badge::look();
+        contact_settings::changed();
+        profile_notice::changed();
         // (And what an open query says of it.)
         live::say();
         Ok(())
@@ -761,7 +760,14 @@ impl ApiHandler for Chat {
 
     async fn live(&self, query: Vec<u8>) -> Result<pcp::live::Live> {
         me()?;
+        if let Some(peer) = query.strip_prefix(api::CARD_NOTICE) {
+            return profile_notice::serve(peer).await;
+        }
         live::serve(query).await
+    }
+
+    async fn ack_card_change(&self, request: Vec<u8>) -> Result<Vec<u8>> {
+        profile_notice::acknowledge(request).await
     }
 
     async fn opened(&self, conv: String) -> Result<()> {
@@ -1021,6 +1027,11 @@ impl ApiHandler for Chat {
                 )));
             }
         }
+        civility::before("message", &text).await?;
+        // Check every attachment before creating an envelope or queueing a delivery.
+        for attachment in &attachments {
+            veil::check(&attachment.name, &attachment.mime, &attachment.bytes).await?;
+        }
         let reply_to = reply_to.map(|id| id_of(&id)).transpose()?;
         let (id, others) = {
             let _guard = lock().await;
@@ -1182,7 +1193,7 @@ impl ApiHandler for Chat {
                 if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| {
                     msg.from != user
                         && !msg.deleted
-                        && (msg.kind == code::TEXT || msg.kind == code::MISSED)
+                        && (msg.kind == code::TEXT || msg.kind == code::MISSED || (msg.kind == code::CALL && msg.note == api::call_note::MISSED))
                 }) {
                     if with(|core| core.flag(&engine::seen_key(&conv, &msg.id))) {
                         continue;
@@ -1359,7 +1370,11 @@ impl ApiHandler for Chat {
             )));
         }
         let members = accounts(&members)?;
+        civility::before("group", &name).await?;
         let named = picture.as_ref().map(picture_ref).transpose()?;
+        if let Some(picture) = &picture {
+            veil::check_image(picture.bytes.clone()).await?;
+        }
         let conv = {
             let _guard = lock().await;
             let salt = rand::bytes::<16>()?;
@@ -1391,6 +1406,7 @@ impl ApiHandler for Chat {
         let identity = identity()?;
         let picture = api::OutPicture { mime, bytes };
         let named = picture_ref(&picture)?;
+        veil::check_image(picture.bytes.clone()).await?;
         {
             let _guard = lock().await;
             let (conv, row) = conv_row(&conv)?;
@@ -1479,6 +1495,7 @@ impl ApiHandler for Chat {
                 wire::MAX_GROUP_NAME
             )));
         }
+        civility::before("group", &name).await?;
         group_op(conv, What::Rename(Name { name })).await
     }
 
@@ -1662,30 +1679,76 @@ impl ApiHandler for Chat {
         Ok(direct::channels())
     }
 
-    // ---- declared, not built: calls ----
+    // ---- calls ----
 
-    async fn call_start(&self, _conv: String, _video: bool) -> Result<String> {
-        not_built()
+    async fn call_start(&self, conv: String, video: bool) -> Result<String> {
+        me()?;
+        mine()?;
+        let identity = identity()?;
+        let (id, row) = conv_row(&conv)?;
+        let others = recipients(&id, &row)?;
+        calls::start(&identity, id, row.group, others, video)
+            .await
+            .map(|call| hex(&call))
     }
-    async fn call_accept(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_accept(&self, call: String, video: bool) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::accept(&*identity()?, id_of(&call)?, video).await
     }
-    async fn call_decline(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_decline(&self, call: String) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::hangup(&*identity()?, id_of(&call)?).await
     }
-    async fn call_hangup(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_hangup(&self, call: String) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::hangup(&*identity()?, id_of(&call)?).await
     }
-    async fn call_sdp(
+    async fn call_local(&self, call: String, leg: String, sdp: String) -> Result<()> {
+        me()?;
+        mine()?;
+        if sdp.len() > wire::MAX_SDP {
+            return Err(Error::new(format!(
+                "a description is at most {} bytes",
+                wire::MAX_SDP
+            )));
+        }
+        calls::local(&*identity()?, id_of(&call)?, calls::leg_of(&leg)?, sdp).await
+    }
+    async fn call_connected(
         &self,
-        _call: String,
-        _cid: String,
-        _kind: String,
-        _sdp: String,
-        _fp_local: Vec<u8>,
-        _fp_remote: Vec<u8>,
+        call: String,
+        leg: String,
+        fp_local: Vec<u8>,
+        fp_remote: Vec<u8>,
     ) -> Result<()> {
-        not_built()
+        me()?;
+        mine()?;
+        calls::connected(
+            &*identity()?,
+            id_of(&call)?,
+            calls::leg_of(&leg)?,
+            fp_local,
+            fp_remote,
+        )
+        .await
+    }
+    async fn call_lost(&self, call: String, leg: String) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::lost(&*identity()?, id_of(&call)?, calls::leg_of(&leg)?).await
+    }
+    async fn call_media(&self, call: String, audio: bool, video: bool) -> Result<()> {
+        me()?;
+        mine()?;
+        calls::media(&*identity()?, id_of(&call)?, audio, video).await
+    }
+    async fn calls(&self) -> Result<Vec<api::CallInfo>> {
+        me()?;
+        mine()?;
+        Ok(calls::all())
     }
 }
 
@@ -1707,11 +1770,39 @@ async fn group_op(conv: String, what: What) -> Result<()> {
     engine::flush().await.map(|_| ())
 }
 
+mod civility;
+pub mod contact_settings;
+mod per_contact;
+mod profile_notice;
+mod calls;
+
 psibase_client_plugin::export! {
     contract: 2,
-    interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
+    interfaces: [api::api::Tag, api::events::api::Tag, civility::api::Tag, civility::events::api::Tag, contact_settings::api::Tag],
+    tables: [contact_settings::Stored, store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
+        if contact_settings::handles(&m.method, &m.body) {
+            return contact_settings::dispatch(
+                &m.method,
+                &m.body,
+                per_contact::schema,
+                per_contact::snapshot,
+                per_contact::save,
+            ).await;
+        }
+        if civility::handles(&m.method) {
+            return civility::api_dispatch(&civility::Local, &m.method, &m.body).await;
+        }
+
+        // Only normal Chat use starts the background connection. A provider
+        // read, write or LiveQuery has already returned above.
+        if m.method != "login"
+            && (me().is_ok() || (m.method == "card" && pcp::card::for_this_caller()))
+            && with(|core| !std::mem::replace(&mut core.started, true))
+        {
+            pcp::spawn(engine::follow());
+            badge::look();
+        }
         api::api_dispatch(&Chat, &m.method, &m.body).await
     },
 }

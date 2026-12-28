@@ -1,3 +1,4 @@
+import { veil } from "../veil";
 // A GROUP'S PICTURE, MADE SMALL ON THIS DEVICE before the plugin is given
 // it (../../../DESIGN.md, "A group's picture"). The plugin takes at most
 // `PICTURE_CAP` bytes: the picture rides, sealed, in the one message that
@@ -63,7 +64,9 @@ export const shrink = async (file: Blob): Promise<SmallPicture> => {
             if (!blob || (blob.type !== "image/webp" && blob.type !== "image/jpeg")) return null;
             return { mime: blob.type, bytes: new Uint8Array(await blob.arrayBuffer()) };
         };
-        return await fit(encode);
+        const made = await fit(encode);
+        await veil().requireUpload(new Blob([made.bytes as BlobPart], { type: made.mime }));
+        return made;
     } finally {
         image.close();
     }

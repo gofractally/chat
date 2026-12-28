@@ -1,4 +1,6 @@
-import { pictureUrl } from "../ui/src/components/face";
+import { publicPhoto } from "../ui/src/lib/portrait";
+import { opened } from "./test/common-lib";
+import { fixture } from "./portrait";
 import { fields, sources } from "./sources";
 //
 // The page itself over the plugin mocked at its API (test/fake-plugin.ts),
@@ -20,6 +22,7 @@ import { type Vault, vaultSeedStore } from "../ui/src/identity";
 import { ATTACHMENT_CAP } from "../ui/src/lib/attachments";
 import type { CallLine, Hex } from "../ui/src/plugin";
 import type { CallMedia, Rtc } from "../ui/src/rtc/types";
+import { NO_MEDIA } from "../ui/src/rtc/media";
 import { DAY, FakePlugin, NOON, hex16, pictureHash } from "./test/fake-plugin";
 
 import { App, type Router, routes } from "../ui/src/app";
@@ -55,23 +58,28 @@ const fakeRtc = (plugin: FakePlugin) => {
     const listeners = new Set<() => void>();
     /** How the channel to an account travels, as a test says. */
     const routes = new Map<string, "direct" | "relayed">();
-    const of = (call: Hex) => media.get(call) ?? { muted: false, camera: false, route: null };
+    const of = (call: Hex) => media.get(call) ?? NO_MEDIA;
     const set = (call: Hex, patch: Partial<CallMedia>) => {
         media.set(call, { ...of(call), ...patch });
         listeners.forEach((l) => l());
     };
     const rtc: Rtc = {
         start: () => () => undefined,
-        startCall: (conv, video) => (pressed.push(`start ${video ? "video" : "audio"}`), plugin.call("call_start", { conv, video })),
+        startCall: async (start, video) => {
+            const conv = typeof start === "function" ? await start() : start;
+            pressed.push(`start ${video ? "video" : "audio"}`);
+            return plugin.call("call_start", { conv, video });
+        },
         accept: async (call) => void pressed.push(`accept ${call}`),
         decline: async (call) => void pressed.push(`decline ${call}`),
         hangup: async (call) => void pressed.push(`hangup ${call}`),
         setMuted: (call, muted) => (pressed.push(`muted ${muted}`), set(call, { muted })),
-        setCamera: (call, camera) => (pressed.push(`camera ${camera}`), set(call, { camera })),
+        setCamera: async (call, camera) => (pressed.push(`camera ${camera}`), set(call, { camera })),
+        switchCamera: async () => undefined,
+        setOutput: () => undefined,
         media: of,
         route: (account) => routes.get(account) ?? null,
         subscribe: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
-        attach: (call) => (pressed.push(`attach ${call}`), () => undefined),
     };
     const routed = (account: string, route: "direct" | "relayed") => {
         routes.set(account, route);
@@ -143,6 +151,13 @@ async function chooseFiles(id: string, files: File[]) {
     try {
         await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
         for (const read of reads) await read;
+        // Veil can still be checking another file when the previous read
+        // resolves. The composer re-enables the input after the whole batch.
+        if (id === "file-input") {
+            const deadline = performance.now() + 3000;
+            while (input.disabled && performance.now() < deadline) await wait(5);
+            expect(input.disabled, "Attachment checks timed out").toBe(false);
+        }
         await settle();
     } finally {
         for (const file of files) Reflect.deleteProperty(file, "arrayBuffer");
@@ -169,7 +184,7 @@ const accountsIn = (within: Element | null) => Array.from(within?.querySelectorA
 const alice = () =>
     new FakePlugin("alice")
         .ready()
-        .contact("bob", "Bobby", "Robert Stone", true, BOB_AVATAR)
+        .contact("bob", "Bobby", "Robert Stone", true, "/avatar/bob")
         .contact("carol", "", "Carol Jones")
         .contact("dave", "", "", false)
         .account("erin", "Erin Vale")
@@ -177,8 +192,7 @@ const alice = () =>
 
 // The test frame accepts only inline images. Keep the blob identifier in
 // a fragment for the URL lifetime checks, without fetching a real object.
-const BOB_AVATAR = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E";
-const blobFixture = (label: string) => BOB_AVATAR + "#" + label;
+const blobFixture = (label: string) => fixture + "#" + label;
 const platform = { create: URL.createObjectURL, revoke: URL.revokeObjectURL, media: window.matchMedia };
 
 /** bob (a day ago and today), a group, and carol with nothing new. */
@@ -200,7 +214,7 @@ const revoked: string[] = [];
 beforeEach(() => {
     document.body.innerHTML = "";
     narrow = false;
-    made.length = revoked.length = 0;
+    made.length = revoked.length = opened.length = 0;
     vi.useFakeTimers({ toFake: ["Date"], now: NOON });
     window.matchMedia = ((query: string) => ({ matches: narrow, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
     URL.createObjectURL = (blob: Blob) => (made.push(blobFixture(`blob:test/${made.length}.${blob.type}.${blob.size}`)), made.at(-1)!);
@@ -230,8 +244,8 @@ describe("the list", () => {
         expect(text(row(1))).toContain("Bobby");
         expect(text(row(1))).toContain("at one");
         // The picture Profiles has for bob, asked for through this page's own host; the dot of somebody online.
-        expect(find<HTMLImageElement>("picture", row(1)!)!.getAttribute("src")).toBe(BOB_AVATAR);
-        expect(pictureUrl("/avatar/bob")).toBe("/proxy/profiles/avatar/bob");
+        expect(find<HTMLImageElement>("picture", row(1)!)!.getAttribute("src")).toBe(blobFixture("/proxy/profiles/avatar/bob"));
+        expect(publicPhoto("bob", "/avatar/bob")).toBe("/proxy/profiles/avatar/bob");
         expect(find("online", row(1)!)).toBeTruthy();
         expect(find("online", row(2)!)).toBeNull();
         expect(find("waiting", row(2)!)).toBeTruthy();
@@ -255,6 +269,88 @@ describe("the list", () => {
         await show(alice());
         expect(text(find("list-empty"))).toContain("No conversations yet");
         expect(find("nothing")).toBeTruthy();
+    });
+});
+
+// The PSSZ fixtures deliberately use a revision above Number.MAX_SAFE_INTEGER.
+const change = Uint8Array.of(25,0,0,0,1,25,0,0,0,28,0,0,0,34,0,0,0,99,0,0,0,128,112,96,80,64,48,32,16,
+    82,111,98,87,114,105,116,101,114,47,97,118,97,116,97,114,47,98,111,98);
+const quiet = Uint8Array.of(25,0,0,0,0,25,0,0,0,25,0,0,0,25,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+describe("account cards", () => {
+    it("shows the account’s own bordered photo and lets Contacts review it without dismissing", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        expect([...plugin.watching.keys()]).toEqual(["CN01bob"]);
+        const publish = plugin.watching.get("CN01bob")!;
+        await say(() => publish({ answer: quiet }));
+        expect(find("profile-notice")).toBeNull();
+        const unauthorized = change.slice();
+        unauthorized.fill(0, 21, 29);
+        await say(() => publish({ answer: unauthorized }));
+        expect(find("profile-notice")).toBeNull();
+        await say(() => publish({ answer: change }));
+        const notice = find("profile-notice")!;
+        expect(accountsIn(notice)).toEqual(["bob"]);
+        expect(text(notice)).toContain("Rob · Writer");
+        expect(find("portrait", notice)!.style.backgroundImage).toContain("data:image/svg+xml");
+        expect(find<HTMLImageElement>("picture",notice)!.getAttribute("src")).toBe(blobFixture("/proxy/profiles/avatar/bob?v=99"));
+        expect(opened).toEqual([]);
+        await press(find("review-card"));
+        expect(opened).toEqual([["contacts", "/?contact=bob&review=photo"]]);
+        expect(plugin.made("ack_card_change")).toEqual([]);
+        expect(find("profile-notice")).toBeTruthy();
+        await press(find("keep-card"));
+        expect(plugin.made("ack_card_change")).toEqual([{request: Uint8Array.of(13,0,0,0,13,0,0,0,128,112,96,80,64,48,32,16,1,98,111,98)}]);
+        expect(find("profile-notice")).toBeNull();
+        await say(() => publish({ answer: change }));
+        expect(find("profile-notice")).toBeNull();
+        const newer = change.slice();
+        newer[21]++;
+        await say(() => publish({ answer: newer }));
+        expect(find("profile-notice")).toBeTruthy();
+        await say(() => publish({ answer: quiet }));
+        expect(find("profile-notice")).toBeNull();
+    });
+    it("drops stale replies and never requests changes for groups, requests or self", async () => {
+        const plugin = talking().dm(4, "erin", {request: true}).dm(5, "alice");
+        await show(plugin, `/c/${hex16(1)}`);
+        const publish = plugin.watching.get("CN01bob")!;
+        await say(() => publish({ answer: change }));
+        plugin.ackReply = Uint8Array.of(0);
+        await press(find("keep-card"));
+        expect(text(find("profile-notice"))).toContain("Try again");
+        await say(() => publish({ answer: Uint8Array.of(7) }));
+        expect(find("profile-notice")).toBeNull();
+        for (const n of [3,4,5]) {
+            await go(`/c/${hex16(n)}`);
+            expect(plugin.watching.size).toBe(0);
+            await say(() => publish({ answer: change }));
+            expect(find("profile-notice")).toBeNull();
+        }
+        expect(plugin.made("people_in_contacts")).toEqual([]);
+    });
+    it("only uses a profile picture pinned to that account", async () => {
+        expect(publicPhoto("bob","/avatar/alice")).toBe("");
+        expect(publicPhoto("bob","https://example.org/avatar/bob")).toBe("");
+        expect(publicPhoto("bob","/avatar/bob",15)).toBe("/proxy/profiles/avatar/bob?v=15");
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const photo = find("picture",find("conversation")!)!;
+        await say(() => photo.dispatchEvent(new Event("error")));
+        expect(find("robot",find("conversation")!)!.style.backgroundImage).toContain("data:image/svg+xml");
+    });
+    it("requires a deliberate press to open a recipient and sends nothing", async () => {
+        const plugin = talking();
+        await show(plugin, "/new/bob");
+        expect(accountsIn(find("recipient"))).toEqual(["bob"]);
+        expect(plugin.made("open_dm")).toEqual([]);
+        await press(find("recipient-open"));
+        expect(plugin.made("open_dm")).toEqual([{account:"bob"}]);
+        expect(find("conversation")!.dataset.conv).toBe(hex16(1));
+        expect(plugin.made("send_text")).toEqual([]);
+        await go("/new/evil%2Fpath");
+        expect(find("recipient-open")).toBeNull();
+        expect(plugin.made("open_dm")).toHaveLength(1);
     });
 });
 
@@ -330,6 +426,31 @@ describe("a conversation", () => {
         await press(find("send"));
         expect(text(find("composer-error"))).toBe("bob has no chat key.");
         expect(composer()!.value).toBe("hello?");
+    });
+
+    it("keeps the exact draft, attachments and reply when the author chooses Reconsider", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const lunch = plugin.conv(hex16(1)).messages.find((m) => m.text === "lunch?")!;
+        await press(find("message-more", bubble(lunch.id)!));
+        await press(button("Reply", bubble(lunch.id)!));
+        const draft = "  Maybe next time.  ";
+        await type(composer(), draft);
+        await choose(new File(["hello"], "notes.txt", { type: "text/plain" }));
+        const call = plugin.call.bind(plugin);
+        const refused = "Civility: review your draft before sending.";
+        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error(refused)) : call(method as "status", args))) as typeof plugin.call;
+        await press(find("send"));
+        expect(text(find("composer-error"))).toBe(refused);
+        expect(composer()!.value).toBe(draft);
+        expect(plugin.conv(hex16(1)).draft).toBe(draft);
+        expect(text(find("picked"))).toContain("notes.txt");
+        expect(text(find("reply-bar"))).toContain("lunch?");
+        plugin.call = call;
+        await press(find("send"));
+        expect(plugin.made("send_text")[0].reply_to).toBe(lunch.id);
+        expect(composer()!.value).toBe("");
+        expect(plugin.conv(hex16(1)).draft).toBe("");
     });
 
     it("replies: the bar above the text, `reply_to` in the call, and the quote in the bubble that jumps to what it answers", async () => {
@@ -617,6 +738,16 @@ describe("a conversation", () => {
 
 describe("attachments", () => {
     const file = (name: string, size: number, mime: string) => new File([new Uint8Array(size).fill(7)], name, { type: mime });
+
+    it("keeps a rejected image out of the composer and the plugin", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await choose(file("rejected.png", 32, "image/png"));
+        expect(text(find("composer-error"))).toContain("Image declined by Veil.");
+        expect(find("picked")).toBeNull();
+        expect(find<HTMLButtonElement>("send")!.disabled).toBe(true);
+        expect(plugin.made("send_text")).toEqual([]);
+    });
 
     it("says the caps, and refuses a file over them with a sentence", async () => {
         const plugin = talking();
@@ -1118,7 +1249,39 @@ describe("a group", () => {
 // ------------------------------------------------------------------- calls
 
 describe("a call", () => {
-    const ring = (more: Partial<CallLine> = {}): CallLine => ({ call: hex16(0xc1), conv: hex16(1), from: "bob", video: true, state: "ringing-in", reason: "", verified: false, peers: [{ account: "bob", cid: "c1", verified: false }], ...more });
+    it("displays local voice and video history with outcome and duration", async () => {
+        const plugin = talking();
+        plugin.say(1,"alice","video 87",NOON,{kind:"call",note:"answered"});
+        plugin.say(1,"bob","voice 0",NOON+1000,{kind:"call",note:"missed"});
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(text(all("system-line")[0])).toContain("Video call · 1:27");
+        expect(text(all("system-line")[1])).toContain("Voice call from @bob · Missed");
+    });
+    it("does not ring, accept requests, or make a group until the linked call is confirmed", async () => {
+        const plugin = talking();
+        const { pressed } = await show(plugin, "/new/bob?call=voice&as=alice");
+        expect(pressed).toEqual([]);
+        expect(plugin.made("open_dm")).toEqual([]);
+        expect(plugin.made("call_start")).toEqual([]);
+        await press(button("Start voice call"));
+        expect(plugin.made("call_start")).toEqual([{conv:hex16(1),video:false}]);
+        await go("/new/bob?call=video&as=other");
+        expect(find("recipient-open")).toBeNull();
+        await go("/new/bob?call=video&as=alice");
+        await press(button("Start video call"));
+        expect(plugin.made("call_start")[1]).toEqual({conv:hex16(1),video:true});
+        for (const query of ["peer=bob&peer=bob","peer=alice&peer=bob","peer=bob","peer=bob&peer=carol&peer=erin&peer=frank"]) {
+            await go("/new?call=video&as=alice&" + query);
+            expect(find("recipient-open")).toBeNull();
+        }
+        await go("/new?call=video&peer=bob&peer=carol&as=alice");
+        expect(accountsIn(find("recipient"))).toEqual(["bob","carol"]);
+        expect(plugin.made("create_group")).toEqual([]);
+        await press(button("Create group and start video call"));
+        expect(plugin.made("create_group")).toEqual([{name:"Group call", members:["bob","carol"],picture:null}]);
+        expect(plugin.made("call_start")[2]).toEqual({conv:plugin.convs.at(-1)!.conv, video:true});
+    });
+    const ring = (more: Partial<CallLine> = {}) => ({info: {call: hex16(0xc1), conv: hex16(1), group: false, from: "bob", outgoing: false, video: true, state: "ringing-in", reason: "", verified: false, at_ms: NOON, active_ms: 0, audio: true, camera: false, peers: [{ account: "bob", device: "", leg: "c1", verified: false, state:"ringing", audio:true, video:true }], ...more} as CallLine});
 
     it("is started by the buttons of the conversation, through the carriers' module", async () => {
         const plugin = talking();
@@ -1153,7 +1316,8 @@ describe("a call", () => {
         const bar = () => find("call")!;
         expect(text(bar())).toContain("Incoming video call");
         expect(accountsIn(bar())).toEqual(["bob"]);
-        expect(pressed).toContain(`attach ${hex16(0xc1)}`);
+        expect(find("remote-media")).toBeNull();
+        expect(pressed).toEqual([]);
         expect(button("Hang up", bar())).toBeUndefined();
         await press(button("Accept", bar()));
         expect(pressed).toContain(`accept ${hex16(0xc1)}`);

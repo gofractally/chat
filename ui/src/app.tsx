@@ -14,7 +14,7 @@ import { type Identity, type Memo, type SeedStore, bootstrap, publishThisDevice 
 import { ConversationPage } from "./pages/conversation";
 import { Gate, Starting } from "./pages/gate";
 import { InfoPage } from "./pages/info";
-import { NewGroup, NewMessage } from "./pages/new";
+import { NewGroup, NewMessage, Recipient } from "./pages/new";
 import { Nothing, Shell } from "./pages/shell";
 import type { ChatPlugin } from "./plugin";
 import type { Rtc } from "./rtc/types";
@@ -27,6 +27,7 @@ export const routes: RouteObject[] = [
         children: [
             { path: "", element: <Nothing /> },
             { path: "new", element: <NewMessage /> },
+            { path: "new/:account", element: <Recipient /> },
             { path: "new-group", element: <NewGroup /> },
             { path: "c/:conv", element: <ConversationPage /> },
             { path: "c/:conv/info", element: <InfoPage /> },

@@ -45,6 +45,15 @@ fn intro() -> Body {
     })
 }
 
+fn call_body() -> Body {
+    Body::Call(CallSignal {
+        call: ID,
+        from_device: ID,
+        to_device: None,
+        what: MediaWhat::Ringing,
+    })
+}
+
 /// One of every type an envelope may name, BY ITS NAME: a type added to the
 /// schema with no line here fails `every_declared_type_goes_round`.
 fn sample(name: &str) -> Option<ChatWire> {
@@ -61,6 +70,7 @@ fn sample(name: &str) -> Option<ChatWire> {
             attachments: vec![],
         }))),
         "intro" => ChatWire::Intro(sealed(intro())),
+        "call-signal" => ChatWire::Media(sealed(call_body())),
         "knock" => ChatWire::Knock(knock),
         "welcome" => ChatWire::Welcome(make_welcome(&who(2).id, who(2).account, 1, &knock, 2000)),
         "room-line" => ChatWire::RoomLine(
@@ -161,6 +171,7 @@ fn inside(name: &str) -> Option<Message> {
             ops: vec![SignedOp::default()],
         }),
         "introduction" => intro(),
+        "media-signal" => call_body(),
         _ => return None,
     };
     Some(Message {
@@ -171,12 +182,12 @@ fn inside(name: &str) -> Option<Message> {
     })
 }
 
-const SEALED: [&str; 2] = ["mail", "intro"];
+const SEALED: [&str; 3] = ["mail", "intro", "call-signal"];
 
 #[test]
 fn every_declared_type_goes_round() {
     let schema = ChatWire::schema();
-    assert_eq!((schema.app.as_str(), schema.version), ("chat", 1));
+    assert_eq!((schema.app.as_str(), schema.version), ("chat", 2));
     let published: MessageSchema = psio::from_pssz(&schema::published()).unwrap();
     let mut wire = 0;
     for of in &schema.messages {
@@ -211,7 +222,7 @@ fn every_declared_type_goes_round() {
             )
         });
         assert_eq!(message.name(), of.name);
-        // CLEAR OR SEALED is what the schema says, and only these two are sealed.
+        // CLEAR OR SEALED is what the schema says, and only the declared types are sealed.
         assert_eq!(of.sealed, SEALED.contains(&of.name.as_str()), "{}", of.name);
         let packed = schema::pack(&message).unwrap();
         assert_eq!(ChatWire::open(&packed), Ok(message.clone()), "{}", of.name);
@@ -224,7 +235,7 @@ fn every_declared_type_goes_round() {
                 header.sealed,
                 header.id
             ),
-            ("chat", of.name.as_str(), 1, of.sealed, None)
+            ("chat", of.name.as_str(), 2, of.sealed, None)
         );
         // The flag turned: refused, each way.
         let turned = psio::to_pssz(&MessageEnvelope {
@@ -253,8 +264,8 @@ fn every_declared_type_goes_round() {
         );
         assert!(said.json.starts_with('{'), "{}: {}", of.name, said.json);
     }
-    assert_eq!(wire, 19, "the types an envelope may name");
-    assert_eq!(schema.messages.len(), 21);
+    assert_eq!(wire, 20, "the types an envelope may name");
+    assert_eq!(schema.messages.len(), 23);
 }
 
 #[test]
@@ -269,7 +280,7 @@ fn the_published_schema_is_the_file_the_site_serves() {
         assert_eq!(unsafe { matches_site_schema(now.as_ptr(), now.len()) }, 1);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    assert_eq!(include_bytes!("../../../site-settings/message-schema").as_slice(), now);
+    assert_eq!(include_bytes!("../../../../site/message-schema").as_slice(), now);
     // And it says what the Rust types say.
     let published: MessageSchema = psio::from_pssz(&now).unwrap();
     assert_eq!(published, ChatWire::schema());
@@ -311,8 +322,10 @@ fn the_published_schema_is_the_file_the_site_serves() {
             "want clear",
             "fetched clear",
             "state clear",
+            "call-signal sealed",
             "message clear in mail",
             "introduction clear in intro",
+            "media-signal clear in call-signal",
         ]
     );
     let calls: Vec<String> = published
@@ -420,7 +433,8 @@ fn each_type_rides_only_the_carriers_that_protect_it() {
     assert_eq!(taken(Carrier::Mailbox), ["mail"]);
     // Through the dock (the node passes it and could read it): what is sealed, and what is clear, signed and without content.
     // (And a `part`: a piece of an `intro` larger than the introducer passes at once. Its bytes are sealed.)
-    assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome", "part"]);
+    assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome", "part", "call-signal"]);
+    assert!(taken(Carrier::Channel).contains(&"call-signal"));
     assert_eq!(taken(Carrier::Signal), ["intro", "part"]);
     assert_eq!(taken(Carrier::Handshake), ["hello", "proof"]);
     assert_eq!(taken(Carrier::Room), ["room-line"]);

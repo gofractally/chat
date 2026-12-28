@@ -209,6 +209,7 @@ pub mod code {
     pub const MISSED: u8 = 1;
     pub const GROUP: u8 = 2;
     pub const SAFETY: u8 = 3;
+    pub const CALL: u8 = 4;
 
     pub const SENDING: u8 = 0;
     pub const WAITING: u8 = 1;

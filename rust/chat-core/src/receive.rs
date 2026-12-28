@@ -162,7 +162,7 @@ fn check(
                 _ => return Err(Reject::UnknownConversation),
             }
         }
-        Body::Text(_) | Body::React(_) | Body::Receipt(_) | Body::Missed(_) => {
+        Body::Text(_) | Body::React(_) | Body::Receipt(_) | Body::Missed(_) | Body::Call(_) => {
             if !is_dm {
                 match lookup.membership(conv, from) {
                     Membership::Group(true) => {}

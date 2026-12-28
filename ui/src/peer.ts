@@ -23,7 +23,7 @@ export interface PeerPort {
     call(account: string, bytes: Uint8Array, options?: { instance?: string; onReply?(reply: { from: string; instance: string; data: Uint8Array }): void }): { replies: Promise<unknown[]>; close(): void };
 }
 
-export const startPeer = (plugin: ChatPlugin, port: PeerPort): (() => void) => {
+export const startPeer = (plugin: Pick<ChatPlugin, "call" | "on">, port: PeerPort): (() => void) => {
     let over = false;
     const quiet = () => undefined;
     const heard = (message: { from: string; instance: string; data: Uint8Array }) => void plugin.call("peer_in", { from: message.from, instance: message.instance, bytes: toHex(message.data) }).catch(quiet);

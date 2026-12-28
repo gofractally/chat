@@ -7,7 +7,7 @@ let now = 0;
 let fake = false;
 let day: number | undefined;
 export class Date extends globalThis.Date {
-    static now() { return day ?? globalThis.Date.now(); }
+    static now() { return day === undefined ? globalThis.Date.now() : day + now; }
 }
 
 

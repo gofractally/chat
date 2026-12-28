@@ -2,42 +2,45 @@
 // app's site, as the plugin had it from Profiles; asked for through this
 // page's own host, `/proxy/profiles/...`, because a page may not ask
 // another app's host), and where there is none, or it does not load, the
-// identicon every app draws for the account's name. A GROUP has the
+// same offline, account-bound robot and rim as Contacts. A GROUP has the
 // picture its members gave it (`ConvLine.picture`: the hash of bytes the
 // plugin holds and checked against the group's signed log), and until one
 // is set the generated one: the first letter of its name on a colour of
 // its own.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useChat } from "../hooks/use-chat";
 import { blobUrl } from "../hooks/use-blob";
-import { hueOf, identicon } from "../lib/identicon";
+import { hueOf } from "../lib/identicon";
+import { publicPhoto } from "../lib/portrait";
 import { type ChatPlugin, type Hex, fromHex } from "../plugin";
 
-export const pictureUrl = (avatar: string): string => (avatar.startsWith("/") ? `/proxy/profiles${avatar}` : avatar);
+declare global {
+    function contactsPersonCoin(account: string, size: number, portrait: boolean): string;
+}
 
-export const Identicon = ({ account, size }: { account: string; size: number }) => {
-    const { hue, cells } = identicon(account);
-    return (
-        <svg viewBox="0 0 7 7" width={size} height={size} aria-hidden data-testid="identicon" className="face">
-            <rect width="7" height="7" rx="1.5" fill="#27272a" />
-            {cells.map(([x, y]) => (
-                <rect key={`${x}.${y}`} x={x} y={y} width="1.02" height="1.02" fill={`hsl(${hue} 65% 62%)`} />
-            ))}
-        </svg>
-    );
-};
+function artwork(account: string, size: number, photo: boolean) {
+    const svg = contactsPersonCoin(account, size, photo);
+    const slot = photo && svg.match(/<image href="portrait" [^>]*?width="([\d.]+)"[^>]*\/>/);
+    const art = slot ? svg.replace(slot[0], "") : svg;
+    return {
+        backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(art)}")`,
+        diameter: slot ? slot[1] + "%" : undefined,
+    };
+}
 
-export const Face = ({ account, avatar, size, online }: { account: string; avatar?: string; size: number; online?: boolean }) => {
-    /** The picture that did not load: the identicon stands in for that one, and a later picture is tried again. */
+// Only our local graphic becomes CSS. The picture remains an ordinary
+// image, with a circular crop, Veil's display filter, and a failure fallback.
+export const Face = ({ account, avatar = "", size, online, block }: {
+    account: string; avatar?: string; size: number; online?: boolean; block?: number;
+}) => {
     const [broken, setBroken] = useState("");
+    const src = publicPhoto(account, avatar, block);
+    const photo = !!src && broken !== src;
+    const { backgroundImage, diameter } = useMemo(() => artwork(account, size, photo), [account, size, photo]);
     return (
-        <span className="face-box" style={{ width: size, height: size }}>
-            {!avatar || broken === avatar ? (
-                <Identicon account={account} size={size} />
-            ) : (
-                <img src={pictureUrl(avatar)} alt="" width={size} height={size} data-testid="picture" onError={() => setBroken(avatar)} className="face" />
-            )}
+        <span className="face-box account-face" style={{ width: size, height: size, backgroundImage }} data-testid={photo ? "portrait" : "robot"}>
+            {photo && diameter && <img key={src} src={src} alt="" data-testid="picture" style={{ width: diameter, height: diameter }} onError={() => setBroken(src)} />}
             {online && <i className="online-dot" data-testid="online" role="img" aria-label="online" />}
         </span>
     );

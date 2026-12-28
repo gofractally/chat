@@ -145,6 +145,17 @@ export class FakePlugin implements ChatPlugin {
 
     // ---- the plugin ----
 
+    readonly watching = new Map<string, (item: { answer: Uint8Array }) => void>();
+    ackReply: Uint8Array | Promise<Uint8Array> = Uint8Array.of(1);
+    live(query: Uint8Array, receive: (item: { answer: Uint8Array }) => void) {
+        const key = new TextDecoder().decode(query);
+        this.watching.set(key, receive);
+        return () => { this.watching.delete(key); };
+    }
+    async callAs<K extends keyof Methods>(user: string, method: K, args: Methods[K]["args"]) {
+        if (!user || user !== this.user) throw Error("another-account");
+        return this.call(method, args);
+    }
     state(): ClientPluginState {
         return { status: this.status_, reason: "", user: this.user, service: "chat", session: 1 };
     }
@@ -279,6 +290,7 @@ export class FakePlugin implements ChatPlugin {
                 case "send_text": {
                     const s = args as Methods["send_text"]["args"];
                     const c = this.conv(s.conv);
+                    c.draft = "";
                     const answered = s.reply_to ? c.messages.find((m) => m.id === s.reply_to) : undefined;
                     // Nobody else there: a note to self is read, a line in a group of one is sent. To an account with no chat key: it waits.
                     const others = c.members.filter((m) => m !== this.user);
@@ -456,13 +468,16 @@ export class FakePlugin implements ChatPlugin {
                     if (known && said && !found.some((c) => c.account === known)) found.push({ account: known, nickname: filter, name: said.name, avatar: said.avatar, state: said.state, me: false });
                     return found;
                 }
+                case "ack_card_change":
+                    return this.ackReply;
                 case "contacts_lookup":
                     return this.lookup === "allowed";
+                case "calls": return [];
                 case "call_start": {
                     if (!this.built) throw new Error("not built yet");
                     const s = args as Methods["call_start"]["args"];
                     const call = hex16(0xca11 + this.nextCall++);
-                    this.emit("call", { call, conv: s.conv, from: this.user, video: s.video, state: "ringing-out", reason: "", verified: false, peers: [] });
+                    this.emit("call", { info: {call, conv: s.conv, group: this.conv(s.conv).group, from: this.user, outgoing: true, video: s.video, state: "ringing-out", reason: "", verified: false, at_ms: this.now, active_ms: 0, audio: true, camera: s.video, peers: []} });
                     return call;
                 }
                 case "call_accept":

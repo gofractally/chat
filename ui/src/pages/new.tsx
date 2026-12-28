@@ -10,8 +10,12 @@
 // The form is made of the parts the group's sheet is made of
 // (components/group-sheet.tsx), and its fields are components/fields.tsx's.
 import { ArrowLeft, X } from "../../vendor/icons.mjs";
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "../../vendor/router.mjs";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useLocation } from "../../vendor/router.mjs";
+import { Account } from "../components/account";
+import { Face } from "../components/face";
+import { accountPattern } from "../lib/portrait";
+import { callError } from "../lib/call-error";
 
 import { AddRow, Card, GroupTop, PersonRow } from "../components/group-sheet";
 import { PeoplePicker } from "../components/people-picker";
@@ -38,7 +42,88 @@ const Head = ({ title }: { title: string }) => {
     );
 };
 
+// A deep link can be opened by any app. Never accept a request or reverse
+// a decline on navigation. The user sees and confirms the exact recipient.
+export const Recipient = () => {
+    const { account } = useParams();
+    const { search } = useLocation();
+    const query = new URLSearchParams(search);
+    return <RecipientCard key={`${account}${search}`} account={account} query={query} />;
+};
+
+const RecipientCard = ({ account, query }: { account?: string; query: URLSearchParams }) => {
+    const { user, plugin, person, rtc } = useChat();
+    const navigate = useNavigate();
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const active = useRef(false);
+    const mode = query.get("call");
+    const calling = mode === "voice" || mode === "video";
+    const peers = account ? [account] : query.getAll("peer");
+    const group = !account;
+    const wrongAccount = query.has("as") && (query.get("as") !== user || query.getAll("as").length !== 1);
+    const valid = !wrongAccount && (!mode || calling) && query.getAll("call").length <= 1 &&
+        (group ? calling && peers.length >= 2 && peers.length <= 3 : !query.has("peer")) &&
+        new Set(peers).size === peers.length && peers.every(id => accountPattern.test(id) && (!calling || id !== user));
+    const existing = useRef("");
+    useEffect(() => {
+        active.current = true;
+        return () => { active.current = false; };
+    }, []);
+    const open = async () => {
+        if (!valid || busy || user !== plugin.state().user) return;
+        setBusy(true);
+        setError("");
+        const prepare = async () => {
+            if (!active.current || user !== plugin.state().user) throw Error("The account changed.");
+            // If signaling fails, retry the same group without creating a duplicate.
+            if (!existing.current) {
+                existing.current = account
+                    ? await plugin.callAs(user, "open_dm", { account })
+                    : await plugin.callAs(user, "create_group", { name: "Group call", members: peers, picture: null });
+            }
+            if (!active.current || user !== plugin.state().user) throw Error("The account changed.");
+            return existing.current;
+        };
+        try {
+            // Ask for the microphone (and camera) on this gesture. The plugin
+            // opens or creates a conversation only after permission is given.
+            if (calling) await rtc.startCall(prepare, mode === "video");
+            else await prepare();
+            if (active.current && user === plugin.state().user) navigate(`/c/${existing.current}`, { replace: true });
+        } catch (e) {
+            if (active.current) { setBusy(false); setError(callError(e)); }
+        }
+    };
+    const title = mode === "voice" ? "Voice call" : mode === "video" ? "Video call" : "New message";
+    return <div className="sheet" data-testid="recipient">
+        <Head title={title} />
+        <section className="recipient">
+            {valid ? <>
+                {peers.map(id => <div key={id} className={group ? "call-recipient" : "direct-recipient"}>
+                    <Face account={id} avatar={person(id)?.avatar} size={group ? 44 : 88} />
+                    <h2><Account name={id} /></h2>
+                </div>)}
+                {group ? <p>{existing.current ? "Your group is ready." : "This will create a new Chat group with these people. Everyone in the group can see who joined."}</p> :
+                    account !== user && <p>Opening this chat accepts message requests from this account.{!calling && " Nothing will be sent."}</p>}
+                {calling && <p>Uses your {mode === "video" ? "camera and microphone" : "microphone"}.</p>}
+                <button type="button" className="btn primary" data-testid="recipient-open" disabled={busy} onClick={() => void open()}>
+                    {busy ? "Opening…" : calling ? `${group && !existing.current ? "Create group and start" : "Start"} ${mode} call` :
+                        account === user ? "Open notes to self" : "Open conversation"}
+                </button>
+                {error && <p role="alert" className="error">{error}</p>}
+            </> : <p role="alert">{wrongAccount ? "This link was opened for a different account." : "This link doesn’t name valid recipients."}</p>}
+            <Link to="/new" className="btn">Choose someone else</Link>
+        </section>
+    </div>;
+};
+
 export const NewMessage = () => {
+    const { search } = useLocation();
+    return new URLSearchParams(search).has("peer") ? <Recipient /> : <PickRecipient />;
+};
+
+const PickRecipient = () => {
     const { plugin } = useChat();
     const navigate = useNavigate();
     const [error, setError] = useState("");

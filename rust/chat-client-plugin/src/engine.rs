@@ -313,6 +313,7 @@ pub fn drop_anothers() {
         return;
     }
     direct::forget();
+    crate::calls::forget();
     with(|core| {
         *core = Core {
             user: std::mem::take(&mut core.user),
@@ -343,6 +344,7 @@ pub(crate) fn emit() -> events::api::Proxy<Notify> {
 }
 
 pub fn changed(conv: &Id) {
+    crate::contact_settings::changed();
     emit().changed(hex(conv));
     // (Whatever a view reads again, the badge may be another for.)
     crate::badge::touched(conv);
@@ -351,6 +353,7 @@ pub fn changed(conv: &Id) {
 }
 
 pub fn status_changed() {
+    crate::contact_settings::changed();
     emit().status();
     crate::live::say();
 }
@@ -800,7 +803,7 @@ async fn append(
     // (The last line the list shows is the last text or missed call: this one, unless one comes after it.)
     let last = !after
         .iter()
-        .any(|held| !held.deleted && (held.kind == code::TEXT || held.kind == code::MISSED));
+        .any(|held| !held.deleted && (matches!(held.kind, code::TEXT | code::MISSED | code::CALL)));
     with(|core| {
         if let Some(row) = core.convs.get_mut(conv) {
             row.count = count + 1;
@@ -813,6 +816,10 @@ async fn append(
                     } else {
                         preview(&msg.text)
                     };
+                    row.last_from = msg.from;
+                }
+                code::CALL if last => {
+                    row.last_text = call_title(&msg.note).into();
                     row.last_from = msg.from;
                 }
                 code::MISSED if last => {
@@ -1099,7 +1106,7 @@ async fn recount_unread(identity: &Identity, conv: &Id) -> Result<()> {
         if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize) {
             let counts = msg.from != me
                 && !msg.deleted
-                && (msg.kind == code::TEXT || msg.kind == code::MISSED);
+                && (msg.kind == code::TEXT || msg.kind == code::MISSED || (msg.kind == code::CALL && msg.note == api::call_note::MISSED));
             if counts && !with(|core| core.flag(&seen_key(conv, &msg.id))) {
                 unread += 1;
             }
@@ -1672,6 +1679,9 @@ async fn place_inner(
         }
     };
 
+    if matches!(message.body, Body::Call(_)) {
+        return Ok(Placed::Dropped("a call signal is not mail"));
+    }
     *accepted = Some(message.id);
     let env = store::key_env(from, &message.id);
     if store::get::<store::Env>(identity, &env).await?.is_some() {
@@ -1816,7 +1826,7 @@ async fn place_inner(
             .await
         }
         // Introductions and own-device state come with the direct carrier.
-        Body::Intro(_) | Body::Own(_) => false,
+        Body::Call(_) | Body::Intro(_) | Body::Own(_) => false,
     };
     store::put::<store::Env>(identity, &env, if keep { bytes } else { &[] }).await?;
     Ok(Placed::Stored)
@@ -2747,6 +2757,9 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
         }
         // A piece of an introduction that is larger than the introducer passes at once.
         ChatWire::Part(part) => direct::peer_part(from, instance, part).await?,
+        ChatWire::Media(sealed) if id.is_none() => {
+            crate::calls::signal_in(from, crate::calls::Via::Peer(instance.to_string()), sealed).await?;
+        }
         _ => {}
     }
     Ok(())
@@ -3693,6 +3706,7 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         return Err(Error::new(api::LOCKED));
     }
     direct::forget();
+    crate::calls::forget();
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);
         *core = Core {
@@ -3939,4 +3953,45 @@ pub async fn follow() -> Result<()> {
             let _ = host::sleep(2_000).await;
         }
     }
+}
+
+fn call_title(note: &str) -> &'static str {
+    match note {
+        api::call_note::MISSED => "Missed call",
+        api::call_note::DECLINED => "Call declined",
+        api::call_note::CANCELLED => "Call cancelled",
+        api::call_note::BUSY => "Busy",
+        api::call_note::NO_ANSWER => "No answer",
+        _ => "Call",
+    }
+}
+
+/// A local line in this device's sealed conversation history. A media
+/// session never sends a mailbox action, even when no device answered.
+pub async fn call_log(identity: &Identity, conv: &Id, call: &Id, log: wire::CallLog) -> Result<()> {
+    use wire::call_outcome as outcome;
+    let note = match log.outcome {
+        outcome::MISSED => api::call_note::MISSED,
+        outcome::DECLINED => api::call_note::DECLINED,
+        outcome::CANCELLED => api::call_note::CANCELLED,
+        outcome::NO_ANSWER => api::call_note::NO_ANSWER,
+        outcome::BUSY => api::call_note::BUSY,
+        _ => api::call_note::ANSWERED,
+    };
+    // Do not accept an arbitrary sender's call identifier as the key of
+    // a message. Include the sender and a separate domain for local rows.
+    let key = chat_core::keys::digest(b"psibase chat/1/local-call", &store::pack(&(*conv, *call, log.from)));
+    let id: Id = key[..16].try_into().unwrap();
+    if store::get::<store::Loc>(identity, &store::key_loc(conv, &id)).await?.is_some() {
+        return Ok(());
+    }
+    let line = Msg {
+        id, from: log.from, sent_ms: log.at_ms, kind: code::CALL, state: code::SENT,
+        note: note.into(), text: format!("{} {}", if log.video { "video" } else { "voice" }, log.secs),
+        ..Msg::default()
+    };
+    // Local history has no remote message id to acknowledge or receipt.
+    append(identity, conv, line, &[], log.outcome == outcome::MISSED).await?;
+    changed(conv);
+    Ok(())
 }

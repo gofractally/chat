@@ -12,6 +12,7 @@
 //! `AccountNumber`. Suite 1 is P-256: ECDH + HKDF-SHA-256 + AES-256-GCM to
 //! seal, ECDSA (SHA-256 digests, RFC 6979, low S, 64 bytes r||s) to sign.
 
+pub mod call;
 pub mod clear;
 pub mod conv;
 pub mod group;

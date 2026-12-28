@@ -43,7 +43,7 @@ pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of Chat's, as any carrier has it.
-    pub enum ChatWire: app = "chat", version = 1 {
+    pub enum ChatWire: app = "chat", version = 2 {
         sealed Mail("mail") => Sealed, max = MAX_SEALED;
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;
@@ -63,6 +63,9 @@ psibase_client_plugin::messages! {
         clear Want("want") => Want, max = MAX_FRAME;
         clear Fetched("fetched") => Fetched, max = 64;
         clear State("state") => StateEntries, max = MAX_FRAME;
+        // Append a sealed type without changing the original envelope
+        // indices. No call signal is ever sent using legacy clear frames.
+        sealed Media("call-signal") => Sealed, max = MAX_FRAME - 64;
     }
     inside {
         // What a `mail` opens to: `Message.body` says which (a text, a
@@ -71,6 +74,7 @@ psibase_client_plugin::messages! {
         "message" in "mail" => Message;
         // What an `intro` opens to: a `Message` whose body is `Intro`.
         "introduction" in "intro" => Message;
+        "media-signal" in "call-signal" => Message;
     }
     calls {
         "knock": "knock" => "welcome";
@@ -111,7 +115,7 @@ impl Carrier {
             Carrier::Signal => matches!(message, Intro(_) | Part(_)),
             // (A `part` here is a piece of an `intro` that is larger than the introducer passes at once: what the
             // pieces make is opened as an `intro`, sealed and signed, or it is nothing.)
-            Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_) | Part(_)),
+            Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_) | Part(_) | Media(_)),
             Carrier::Handshake => matches!(message, Hello(_) | Proof(_)),
             Carrier::Channel => !matches!(message, Knock(_) | Welcome(_) | RoomLine(_) | Intro(_)),
             Carrier::Room => matches!(message, RoomLine(_)),

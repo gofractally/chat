@@ -2,10 +2,14 @@
   "entry": "tests/web.ts",
   "imports": {
     "@psibase/common-lib": "tests/test/common-lib.ts",
-    "../lib/group-picture": "tests/picture.ts"
+    "../lib/group-picture": "tests/picture.ts",
+    "../lib/portrait": "tests/portrait.ts"
   },
   "preamble": {
+    "ui/src/veil.ts": "import { tab as window } from \"../../tests/veil\";",
     "ui/src/lib/format.ts": "import { Date } from \"../../../tests/clock\";",
+    "ui/src/rtc/ice.ts": "import { setTimeout, clearTimeout, Date } from \"../../../tests/clock\";",
+    "ui/src/rtc/sdp.ts": "import { setTimeout, clearTimeout } from \"../../../tests/clock\";",
     "ui/src/rtc/live.ts": "import { setTimeout, clearTimeout } from \"../../../tests/clock\";"
   },
   "worker": {

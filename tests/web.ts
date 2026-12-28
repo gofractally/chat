@@ -1,3 +1,4 @@
+import "../site/account-robots.js";
 import "./core.test";
 import "./storage";
 import { run } from "./spec";
@@ -9,6 +10,8 @@ import "./lib/grow.test.ts";
 import "./main.test.ts";
 import "./peer.test.ts";
 import "./rtc/live.test.ts";
+import "./rtc/ice.test.ts";
+import "./rtc/media.test.ts";
 import "./rtc/none.test.ts";
 
 await run();

@@ -145,6 +145,8 @@ pub enum Body {
     Own(Own),
     /// A group's picture: the operation that names it, and its bytes.
     Picture(GroupPicture),
+    /// Authenticated live media signaling. Never a mailbox item.
+    Call(CallSignal),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -749,4 +751,165 @@ pub fn unpack<T: Wire>(bytes: &[u8]) -> Result<T, WireError> {
 /// (otherwise it goes as `Part`s).
 pub fn fits_frame(packed_envelope: usize) -> bool {
     packed_envelope <= MAX_FRAME
+}
+
+/// The most accounts in one call, the device itself included: a call of
+/// more than two is a MESH (every pair has a connection of its own), so a
+/// device sends its picture and sound `n - 1` times and decodes `n - 1`.
+pub const MAX_CALL_PARTIES: usize = 4;
+
+/// A call signal is sealed to its recipient as part of the signed Message.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallSignal {
+    pub call: Id,
+    pub from_device: Id,
+    /// None: every device of the account (it rings on each).
+    pub to_device: Option<Id>,
+    pub what: MediaWhat,
+}
+
+/// (pssz index order is the wire format: new alternatives are appended.)
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub enum MediaWhat {
+    Offer(MediaOffer),
+    Answer(MediaAnswer),
+    /// This device rings.
+    Ringing,
+    /// The person declined, on this device.
+    Decline,
+    /// This device is in another call.
+    Busy,
+    /// The sender leaves the call, or takes its offer back (the devices
+    /// that ring stop).
+    Hangup(CallEnd),
+    /// TO THE SENDER'S OWN ACCOUNT: the call was answered (or declined) on
+    /// that device; the others stop ringing.
+    Taken(CallTaken),
+    /// What the sender sends now: its microphone, its camera.
+    Media(CallMedia),
+    /// Who the sender is connected to in this call: the receiver offers to
+    /// each it has no connection with (a group call is a mesh).
+    Roster(CallRoster),
+}
+
+/// THE MEDIA OFFER OF A CALL, from the device that makes the connection.
+/// `fp` is the SHA-256 fingerprint of the DTLS certificate of that device's
+/// connection, the one its `sdp` names: SIGNED with everything else here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MediaOffer {
+    /// The caller's camera is on from the start.
+    pub video: bool,
+    /// To a device that is IN the call already (another member of a group
+    /// call): it is answered without ringing, or not at all.
+    pub join: bool,
+    pub fp: [u8; 32],
+    #[psio(max = 12000)]
+    pub sdp: String,
+}
+
+/// THE ANSWER, from the ONE device the person accepted on. `fp` is the
+/// fingerprint of the answering device's certificate; `offer_fp` the one
+/// of the offer it answers: both ends of the connection, signed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MediaAnswer {
+    pub video: bool,
+    pub fp: [u8; 32],
+    pub offer_fp: [u8; 32],
+    #[psio(max = 12000)]
+    pub sdp: String,
+}
+
+/// Why a `Hangup` (`call_end`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallEnd {
+    pub reason: u8,
+}
+
+/// The reasons of a [`CallEnd`].
+pub mod call_end {
+    /// The sender hung up.
+    pub const LEFT: u8 = 0;
+    /// The caller stopped before anybody answered.
+    pub const CANCELLED: u8 = 1;
+    /// Nobody answered in time.
+    pub const TIMEOUT: u8 = 2;
+    /// Another device of the account answered: this one is not needed.
+    pub const ELSEWHERE: u8 = 3;
+    /// The connection was not the one that was signed: refused.
+    pub const UNVERIFIED: u8 = 4;
+    /// No connection could be made, or it was lost.
+    pub const FAILED: u8 = 5;
+    /// The call asked to join is over (or is not on this device).
+    pub const OVER: u8 = 6;
+    /// Both called each other at once: this offer is withdrawn for the other's.
+    pub const GLARE: u8 = 7;
+    /// The callee is in another call.
+    pub const BUSY: u8 = 8;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallTaken {
+    pub device: Id,
+    /// False: it was declined there.
+    pub accepted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallMedia {
+    pub audio: bool,
+    pub video: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallParty {
+    pub account: Account,
+    pub device: Id,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallRoster {
+    #[psio(max = 8)]
+    pub parties: Vec<CallParty>,
+}
+
+/// WHAT BECAME OF A CALL, for the account that keeps it: the value of the
+/// state entry `call/<conv>/<call>` (`crate::state::CALL`), from which the
+/// call's line in the conversation is drawn on every device of the account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallLog {
+    /// Who called.
+    pub from: Account,
+    pub video: bool,
+    /// `call_outcome`.
+    pub outcome: u8,
+    /// When it rang.
+    pub at_ms: u64,
+    /// How long it was talked for (an answered call).
+    pub secs: u32,
+    /// The other account of a conversation of two (0: a group's call): a
+    /// device of the account that does not have the conversation yet makes it.
+    pub peer: Account,
+}
+
+/// What became of a call, ascending: of two devices' words about one call
+/// THE GREATER HOLDS (it was answered on one device and missed on another:
+/// it was answered).
+pub mod call_outcome {
+    /// It rang here and was not answered.
+    pub const MISSED: u8 = 1;
+    /// The account's own call: nobody answered.
+    pub const NO_ANSWER: u8 = 2;
+    /// The account's own call, taken back before an answer.
+    pub const CANCELLED: u8 = 3;
+    /// The account's own call: the other was in a call.
+    pub const BUSY: u8 = 4;
+    /// Declined (by the one called).
+    pub const DECLINED: u8 = 5;
+    /// Talked: `secs` says for how long.
+    pub const ANSWERED: u8 = 6;
 }

@@ -11,6 +11,7 @@ const { afterEach, beforeEach, describe, expect, it, vi } = suite("components/pe
 import { App, routes } from "../../ui/src/app";
 import { type Vault, vaultSeedStore } from "../../ui/src/identity";
 import type { Rtc } from "../../ui/src/rtc/types";
+import { NO_MEDIA } from "../../ui/src/rtc/media";
 import { FakePlugin } from "../test/fake-plugin";
 
 
@@ -22,11 +23,12 @@ const rtc: Rtc = {
     decline: async () => undefined,
     hangup: async () => undefined,
     setMuted: () => undefined,
-    setCamera: () => undefined,
-    media: () => ({ muted: false, camera: false, route: null }),
+    setCamera: async () => undefined,
+    switchCamera: async () => undefined,
+    setOutput: () => undefined,
+    media: () => NO_MEDIA,
     route: () => null,
     subscribe: () => () => undefined,
-    attach: () => () => undefined,
 };
 
 let root: Root;

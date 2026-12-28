@@ -41,7 +41,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
                                     {": "}
                                 </>
                             ) : null}
-                            {line.last_text}
+                            <span data-civility="preview" data-civ-author={line.last_from ?? ""}>{line.last_text}</span>
                         </span>
                         {line.safety_changed && <ShieldAlert className="warn-mark" role="img" aria-label="Safety info changed" />}
                         {line.waiting && (
@@ -81,7 +81,7 @@ const Request = ({ line }: { line: ConvLine }) => {
                     {!line.group && line.peer && line.title && line.title !== line.peer && <Account name={line.peer} />}
                 </span>
                 {/* (The text only. What is attached is neither shown nor asked for before the request is accepted.) */}
-                <span className="row-last">{line.last_text}</span>
+                <span className="row-last"><span data-civility="preview" data-civ-author={line.last_from ?? ""}>{line.last_text}</span></span>
             </Link>
             <span className="request-acts">
                 <button type="button" className="btn primary" disabled={busy} onClick={() => act(() => plugin.call("accept_request", { conv: line.conv }).then(() => navigate(`/c/${line.conv}`)))}>

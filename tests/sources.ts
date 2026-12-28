@@ -28,7 +28,13 @@ import src25 from "../ui/src/plugin.ts?raw";
 import src26 from "../ui/src/rtc/live.ts?raw";
 import src27 from "../ui/src/rtc/none.ts?raw";
 import src28 from "../ui/src/rtc/types.ts?raw";
+import notice from "../ui/src/components/profile-notice.tsx?raw";
+import change from "../ui/src/lib/card-change.ts?raw";
+import portrait from "../ui/src/lib/portrait.ts?raw";
 export const sources = {
+    "components/profile-notice.tsx": notice,
+    "lib/card-change.ts": change,
+    "lib/portrait.ts": portrait,
     "app.tsx": src0,
     "components/account.tsx": src1,
     "components/call-bar.tsx": src2,

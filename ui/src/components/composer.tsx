@@ -1,3 +1,4 @@
+import { veil } from "../veil";
 // WHERE A MESSAGE IS WRITTEN. The draft is the plugin's (`set_draft`, a
 // moment after the last key; every device of the account has it), the
 // reply is a bar above the text, and what is attached is checked against
@@ -36,15 +37,15 @@ export const Composer = ({
     const { plugin, narrow } = useChat();
     const [text, setText] = useState(draft);
     const [picked, setPicked] = useState<Picked[]>([]);
+    const [checking, setChecking] = useState(false);
+    const [sending, setSending] = useState(false);
+    const pending = useRef(false);
     const [error, setError] = useState("");
     const input = useRef<HTMLTextAreaElement>(null);
     // (The field grows with its text where the browser does not do that by itself: lib/grow.ts.)
     useLayoutEffect(() => {
         if (input.current) growToFit(input.current, getComputedStyle(input.current));
     }, [text]);
-    /** What is in the composer now, for an answer that comes later. */
-    const shown = useRef({ text, picked });
-    shown.current = { text, picked };
     const files = useRef<HTMLInputElement>(null);
 
     // THE DRAFT: given to the plugin once after a burst of keys, and at once when the conversation is left.
@@ -84,12 +85,12 @@ export const Composer = ({
     // typed here meanwhile (a key since the question was asked, or text the plugin has not got): what is being
     // written is never replaced.
     useEvent(plugin, "changed", (said) => {
-        if (said.conv !== conv || unsaved.current) return;
+        if (said.conv !== conv || unsaved.current || pending.current) return;
         const asked = edits.current;
         void plugin
             .call("conversation", { conv })
             .then((info) => {
-                if (edits.current !== asked || unsaved.current || info.draft === had.current) return;
+                if (edits.current !== asked || unsaved.current || pending.current || info.draft === had.current) return;
                 const mine = had.current;
                 had.current = info.draft;
                 setText((now) => (now === mine ? info.draft : now));
@@ -110,6 +111,7 @@ export const Composer = ({
 
     const choose = async (list: FileList | null) => {
         setError("");
+        setChecking(true);
         let now = picked;
         for (const file of Array.from(list ?? [])) {
             const no = refusal(file, now);
@@ -117,40 +119,49 @@ export const Composer = ({
                 setError(no);
                 continue;
             }
-            now = [...now, { name: file.name, mime: file.type || "application/octet-stream", bytes: new Uint8Array(await file.arrayBuffer()) }];
+            try {
+                await veil().requireFile(file, file.name);
+                now = [...now, { name: file.name, mime: file.type || "application/octet-stream", bytes: new Uint8Array(await file.arrayBuffer()) }];
+            } catch (error) {
+                setError(why(error));
+            }
         }
         setPicked(now);
+        setChecking(false);
         if (files.current) files.current.value = "";
     };
 
-    // SENT: the plugin stores the message at once and says so (`changed`: the bubble, "Sending"); its call answers
-    // only when the transaction was applied or refused, which the bubble then says. So the composer is free again
-    // as soon as the message is handed over. A call that is REFUSED was not stored: what was written comes back.
-    const send = () => {
+    // The plugin may need the author to review the message. Keep the draft,
+    // its whitespace, attachments and reply target until sending succeeds.
+    const send = async () => {
         const body = text.trim();
-        const attached = picked;
-        if (!body && attached.length === 0) return;
-        setText("");
-        setPicked([]);
+        if (pending.current || checking || (!body && !picked.length)) return;
+        pending.current = true;
+        setSending(true);
         setError("");
-        saveDraft("");
+        if (unsaved.current) saveDraft(text);
         stopTyping();
-        const handed = plugin.call("send_text", {
-            conv,
-            text: body,
-            reply_to: reply?.id ?? null,
-            attachments: attached.map((p) => ({ name: p.name, mime: p.mime, bytes: toHex(p.bytes) })),
-        });
-        onSent();
-        input.current?.focus();
-        handed.catch((e) => {
+        try {
+            await plugin.call("send_text", {
+                conv,
+                text: body,
+                reply_to: reply?.id ?? null,
+                attachments: picked.map((p) => ({ name: p.name, mime: p.mime, bytes: toHex(p.bytes) })),
+            });
+            if (!input.current) return;
+            setText("");
+            setPicked([]);
+            // send_text clears the saved draft as part of storing the message.
+            had.current = "";
+            edits.current++;
+            onSent();
+        } catch (e) {
             setError(why(e));
-            // (Unless something else was written meanwhile: that stays, and the sentence says what happened.)
-            if (shown.current.text || shown.current.picked.length) return;
-            setText(body);
-            setPicked(attached);
-            if (body) saveDraft(body);
-        });
+        } finally {
+            pending.current = false;
+            setSending(false);
+            input.current?.focus();
+        }
     };
 
     const attached = picked.reduce((n, p) => n + p.bytes.length, 0);
@@ -160,7 +171,7 @@ export const Composer = ({
                 <div className="reply-bar" data-testid="reply-bar">
                     <CornerUpLeft aria-hidden />
                     <span className="reply-text">{reply.text || reply.attachments[0]?.name || "A message"}</span>
-                    <button type="button" className="icon-btn" aria-label="Do not reply" onClick={onCancelReply}>
+                    <button type="button" className="icon-btn" aria-label="Do not reply" disabled={sending} onClick={onCancelReply}>
                         <X aria-hidden />
                     </button>
                 </div>
@@ -170,7 +181,7 @@ export const Composer = ({
                     {picked.map((p, i) => (
                         <li key={`${i}.${p.name}`}>
                             <span className="file-name">{p.name}</span> <small className="muted">{sizeOf(p.bytes.length)}</small>
-                            <button type="button" className="icon-btn" aria-label={`Remove ${p.name}`} onClick={() => setPicked(picked.filter((_, at) => at !== i))}>
+                            <button type="button" className="icon-btn" disabled={checking || sending} aria-label={`Remove ${p.name}`} onClick={() => setPicked(picked.filter((_, at) => at !== i))}>
                                 <X aria-hidden />
                             </button>
                         </li>
@@ -184,8 +195,8 @@ export const Composer = ({
                 </p>
             )}
             <div className="composer-line">
-                <input ref={files} type="file" multiple hidden data-testid="file-input" onChange={(e) => void choose(e.target.files)} />
-                <button type="button" className="icon-btn" aria-label="Attach a picture or a file" title={CAP_WORDS} onClick={() => files.current?.click()}>
+                <input ref={files} type="file" multiple hidden disabled={checking || sending} data-testid="file-input" onChange={(e) => void choose(e.target.files)} />
+                <button type="button" className="icon-btn" disabled={checking || sending} aria-label="Attach a picture or a file" title={CAP_WORDS} onClick={() => files.current?.click()}>
                     <Paperclip aria-hidden />
                 </button>
                 <MessageField
@@ -194,6 +205,7 @@ export const Composer = ({
                     words="Message"
                     rows={1}
                     maxLength={TEXT_CAP}
+                    readOnly={sending}
                     value={text}
                     onChange={(e) => typed(e.target.value)}
                     onKeyDown={(e) => {
@@ -202,12 +214,12 @@ export const Composer = ({
                         send();
                     }}
                 />
-                <button type="button" className="icon-btn send" aria-label="Send" data-testid="send" disabled={!text.trim() && picked.length === 0} onClick={send}>
+                <button type="button" className="icon-btn send" aria-label="Send" data-testid="send" disabled={sending || checking || (!text.trim() && picked.length === 0)} onClick={send}>
                     <SendHorizontal aria-hidden />
                 </button>
             </div>
             <p className="caps muted small" data-testid="caps">
-                {CAP_WORDS}
+                {checking ? "Checking attachments on this device…" : CAP_WORDS}
             </p>
         </div>
     );

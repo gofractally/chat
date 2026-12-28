@@ -1,0 +1,51 @@
+{
+  "app": "chat",
+  "services": { "chat": "server/chat.wasm", "chat+1": "server/chat+1.wasm" },
+  "plugin": "client/client-plugin.wasm",
+  "users": ["alice", "bob", "carol"],
+  "frame": {
+    "entry": "tests/peer.ts",
+    "schema": "site/message-schema",
+    "contacts": { "alice": ["bob"], "bob": ["alice"], "carol": [] }
+  },
+  "steps": [
+    { "as": "alice", "frame": "provision", "expect": { "user": "alice", "unlocked": true, "published": true } },
+    { "as": "bob", "frame": "provision", "expect": { "user": "bob", "unlocked": true, "published": true } },
+    { "as": "carol", "frame": "provision", "expect": { "user": "carol", "unlocked": true, "published": true } },
+    { "as": "alice", "frame": "start" },
+    { "as": "bob", "frame": "start" },
+    { "as": "carol", "frame": "start" },
+    { "presented": true },
+    { "as": "alice", "frame": "ready", "expect": { "introducer": "provider" } },
+    { "as": "bob", "frame": "ready", "expect": { "introducer": "provider" } },
+    { "as": "carol", "frame": "ready", "expect": { "introducer": "provider" } },
+
+    { "reset": true },
+    { "as": "alice", "frame": "open", "args": { "account": "bob" } },
+    { "as": "bob", "frame": "open", "args": { "account": "alice" } },
+    { "as": "alice", "frame": "connect", "args": { "account": "bob" }, "expect": { "account": "bob", "verified": true, "via": "provider", "direct": true } },
+    { "as": "bob", "frame": "connect", "args": { "account": "alice" }, "expect": { "account": "alice", "verified": true, "via": "provider", "direct": true } },
+    { "as": "alice", "frame": "send", "args": { "account": "bob", "text": "Bob, are you here?" }, "expect": { "state": "delivered", "frame": true } },
+    { "as": "bob", "frame": "received", "args": { "account": "alice", "text": "Bob, are you here?" }, "expect": { "matches": 1, "frame": true, "total": 1 } },
+    { "as": "bob", "frame": "send", "args": { "account": "alice", "text": "Yes, Alice!" }, "expect": { "state": "delivered", "frame": true } },
+    { "as": "alice", "frame": "received", "args": { "account": "bob", "text": "Yes, Alice!" }, "expect": { "matches": 1, "frame": true, "total": 2 } },
+    { "as": "carol", "introductions": 0 },
+    { "as": "carol", "frame": "activity", "expect": { "introductions": 0, "frames": 0, "peers": 0, "channels": 0 } },
+
+    { "reset": true },
+    { "as": "bob", "frame": "watch" },
+    { "as": "carol", "frame": "open", "args": { "account": "alice" } },
+    { "as": "alice", "frame": "open", "args": { "account": "carol" } },
+    { "as": "carol", "frame": "connect", "args": { "account": "alice" }, "expect": { "account": "alice", "verified": true, "via": "provider", "direct": true } },
+    { "as": "alice", "frame": "connect", "args": { "account": "carol" }, "expect": { "account": "carol", "verified": true, "via": "provider", "direct": true } },
+    { "as": "carol", "frame": "send", "args": { "account": "alice", "text": "Hello from Carol." }, "expect": { "state": "delivered", "frame": true } },
+    { "as": "alice", "frame": "received", "args": { "account": "carol", "text": "Hello from Carol." }, "expect": { "matches": 1, "frame": true, "total": 1 } },
+    { "as": "alice", "frame": "send", "args": { "account": "carol", "text": "Welcome, Carol!" }, "expect": { "state": "delivered", "frame": true } },
+    { "as": "carol", "frame": "received", "args": { "account": "alice", "text": "Welcome, Carol!" }, "expect": { "matches": 1, "frame": true, "total": 2 } },
+    { "as": "bob", "introductions": 0 },
+    { "as": "bob", "frame": "activity", "expect": { "introductions": 0, "frames": 0, "peers": 1, "channels": 1 } },
+    { "as": "alice", "frame": "close" },
+    { "as": "bob", "frame": "close" },
+    { "as": "carol", "frame": "close" }
+  ]
+}

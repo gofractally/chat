@@ -2,6 +2,14 @@
 
 Use the [plugin](../rust/chat-client-api/src/lib.rs) for conversations in Home. The [service](chat.rs) stores key records, sealed mail and a public room registry. The [query service](chat-rpc.rs) exposes a PQL interface for reading the network's records. A public room is a directory entry with members. Private group conversations have a separate membership log managed by the plugin.
 
+## Direct message alerts in Contacts
+
+Open a person's Chat controls in Contacts in Home or clpsi. **Mute direct alerts** removes that person's conversation from future Home notices and the badge count. Turning off **Show message previews** replaces the text in new direct notices with “New message”. Requests always hide their text. Both settings take effect the next time Chat evaluates its badge. Unread markers inside Chat, group conversations and delivery continue as usual. Reset a field to restore its default. Alerts and previews start enabled.
+
+**Direct conversation** shows the current local status. A locked Chat stays locked. Reading the status never opens a conversation, fetches keys or starts mailbox synchronization.
+
+Chat owns the [PSSZ provider](../rust/chat-client-plugin/src/per_contact.rs). Its own view and the Contacts plugin acting for the Contacts view can use `contact_schema`, `contact_settings`, `set_contact_setting` and a `live` query for the selected account. Local storage is scoped to the chain, user and Chat plugin. These preferences are available before the seed is unlocked and are separate from the sealed, synchronized chat history. Chat can apply them without permission to read any address book fields.
+
 ## Reading the network
 
 **@chat+1** serves requests for the Chat host. Obtain its binary schema with `GET /pql-schema`, compile the query against that schema using PSIO, and send the request bytes to `POST /pql` with the `application/octet-stream` content type. Decode the binary answer with the same schema and compiled query. Use the platform's AccountNumber scalar handler for account names. The [documented GraphQL schema](../rust/r-chat/query.graphql) describes the syntax for the compiler. There is no text GraphQL endpoint.

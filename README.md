@@ -1,6 +1,20 @@
 # Chat
 
-Private messages and group conversations in Psibase Home. Voice and video controls use simulated media in tests. The plugin does not implement live calls yet. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The web page renders the conversation and manages the browser's media and peer connections.
+Private messages and group conversations in Psibase Home. Start a voice or video call from a conversation, Contacts or Teams. Calls support two to four participants. The browser asks for devices only after you choose to start or answer. Give Chat permission in Home and enable the corresponding browser media permissions. Participants need Chat open and online. Media travels over WebRTC after the client plugins verify the call identity and connection fingerprints. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The web page renders the conversation and manages the browser's media and peer connections.
+
+## Test a call
+
+Use `tests/calls.users.json` with a peer-enabled PsiDE test runner. This optional scenario requires multi-user support beyond the standard workspace suite. Alice and Bob decline, redial, verify media and hang up. Carol must stay outside the calls. Each user has a separate plugin and page on a disposable test chain. The test generates synthetic audio and video in those pages. No physical capture, real login or paid relay is needed.
+
+The separate `tests/call-loopback.cjs` exercises two browser contexts with the real call controls, synthetic devices and simulated signaling. The native tests in `rust/test-native.sh` cover group calls, timeouts and device changes. Real NAT traversal and device quality require separate checks.
+
+## Message checks
+
+Home supplies the shared Civility and Veil clients under `/common/`. The plugin checks outgoing text before sending. If Civility flags the wording, **Reconsider** keeps the draft and **Send anyway** continues. If Civility is unavailable, the user gets a notice. Veil requires a successful check before an image can be sent. Readers apply their own text and image preferences on display.
+
+The warning estimates which of three illustrative settings would filter a message. It measures no actual recipients. The choice expires after a minute.
+
+These are personal client settings. They do not enforce a network posting policy. If you choose a remote Civility model, checked text can reach that provider, including private messages.
 
 ## Run in PsiDE
 
@@ -13,7 +27,7 @@ A clone and its matching SDK include the inputs for builds and editor tests. The
 
 ## Check types and API documentation
 
-Use PsiDE's TypeScript check on the working files or run the command below with Node and the matching PsiDE SDK directory. The check uses the editor's strict compiler and pinned React and Common API declarations. It checks the application and browser tests together without installing packages. [Vendor types](ui/vendor/declarations.d.ts) describe the router and icon exports used by this app.
+Use PsiDE's TypeScript check on the working files or run the command below with Node and the matching PsiDE SDK directory. The check uses the editor's strict compiler and pinned React and Common API declarations. It checks the application and browser tests together without installing packages. [Router](ui/vendor/router.d.mts) and [icon](ui/vendor/icons.d.mts) declarations describe the router and icon exports used by this app.
 
 ```sh
 node tools/check.mjs /path/to/PsiDE
@@ -39,7 +53,7 @@ The SDK supplies React and the supervisor library. [tools/package-lock.json](too
 
 ## What the tests cover
 
-The 131 web cases exercise conversation rendering, contacts and requests, key setup, group membership, attachments, message drafts, media controls, peer signaling and error handling. They use real browser DOM events with in-memory plugin, Vault, storage and peer fixtures. They do not open microphones, contact another account or use real wallet credentials.
+The browser tests exercise conversation rendering, contacts and requests, key setup, group membership, attachments, message drafts, media controls, peer signaling and error handling. They use real browser DOM events with in-memory plugin, Vault, storage and peer fixtures. They do not open microphones, contact another account or use real wallet credentials.
 
 The 85 Rust cases run the same source under Cargo and in PsiDE's disposable Wasm module. They check bounds, message formats and the published schema, direct connections, group updates, sealing and receiving, ordering, stored state and conflict handling. The test module and its host fixtures stay out of the installed app.
 

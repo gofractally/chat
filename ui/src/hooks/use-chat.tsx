@@ -107,7 +107,9 @@ export const ChatProvider = ({
     }, [plugin]);
 
     const dismissCall = useCallback((call: Hex) => setCalls((had) => had.filter((c) => c.call !== call)), []);
-    useEvent(plugin, "call", (line) => {
+    const callVersion = useRef(0);
+    useEvent(plugin, "call", ({ info: line }) => {
+        callVersion.current++;
         setCalls((had) => (had.some((c) => c.call === line.call) ? had.map((c) => (c.call === line.call ? line : c)) : [...had, line]));
         if (line.state === "ended") setTimeout(() => dismissCall(line.call), ENDED_SHOWN_MS);
     });
@@ -142,6 +144,18 @@ export const ChatProvider = ({
 
     // The carriers, for as long as the page is shown as this account.
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
+    // A call may already be ringing when this frame opens. Restore only
+    // the invitation, never access a camera or microphone automatically.
+    useEffect(() => {
+        let current = true;
+        const version = callVersion.current;
+        void plugin.callAs(user, "calls", {}).then(list => {
+            if (current && callVersion.current === version && Array.isArray(list)) {
+                setCalls(list.filter(line => line.state === "ringing-in"));
+            }
+        }, () => undefined);
+        return () => { current = false; };
+    }, [plugin, user]);
 
     const chat = useMemo<Chat>(
         () => ({ plugin, user, rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),

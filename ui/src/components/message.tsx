@@ -5,7 +5,7 @@
 //
 // The text is drawn as the characters it is: nothing in it is a link, a
 // picture or an account's name, whatever it looks like.
-import { CornerUpLeft, Download, MoreHorizontal, PhoneMissed, RotateCw, ShieldAlert, SmilePlus, Trash2 } from "../../vendor/icons.mjs";
+import { CornerUpLeft, Download, MoreHorizontal, Phone, Video, PhoneMissed, RotateCw, ShieldAlert, SmilePlus, Trash2 } from "../../vendor/icons.mjs";
 import { Fragment, memo, useState } from "react";
 
 import { Account } from "./account";
@@ -82,7 +82,16 @@ const Accounts = ({ names }: { names: string[] }) => (
 const SystemLine = ({ line }: { line: MessageLine }) => {
     const who = line.mine ? "You" : <Account name={line.from} />;
     let said: React.ReactNode;
-    if (line.kind === "missed")
+    if (line.kind === "call") {
+        const [mode, duration] = line.text.split(" ");
+        const seconds = /^\d{1,10}$/.test(duration) ? Number(duration) : 0;
+        const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        const result: Record<string, string> = {
+            answered: time, missed: "Missed", "no-answer": "No answer", cancelled: "Cancelled", busy: "Busy", declined: "Declined",
+        };
+        const Icon = line.note === "missed" ? PhoneMissed : mode === "video" ? Video : Phone;
+        said = <><Icon aria-hidden /> {mode === "video" ? "Video call" : "Voice call"}{!line.mine && <> from {who}</>} · {result[line.note] || "Ended"}</>;
+    } else if (line.kind === "missed")
         said = (
             <>
                 <PhoneMissed aria-hidden /> {line.mine ? `No answer to your ${line.note === "video" ? "video call" : "call"}` : <>Missed {line.note === "video" ? "video call" : "call"} from {who}</>}
@@ -94,8 +103,8 @@ const SystemLine = ({ line }: { line: MessageLine }) => {
                 <ShieldAlert aria-hidden /> The safety info of <Account name={line.from} /> changed
             </>
         );
-    else if (line.note === "created") said = <>{who} created the group “{line.text}”</>;
-    else if (line.note === "renamed") said = <>{who} named the group “{line.text}”</>;
+    else if (line.note === "created") said = <>{who} created the group “<span data-civility="group" data-civ-author={line.from}>{line.text}</span>”</>;
+    else if (line.note === "renamed") said = <>{who} named the group “<span data-civility="group" data-civ-author={line.from}>{line.text}</span>”</>;
     else if (line.note === "added") said = <>{who} added <Accounts names={namesIn(line.text)} /></>;
     else if (line.note === "removed") said = <>{who} removed <Accounts names={namesIn(line.text)} /></>;
     else if (line.note === "left") said = <>{who} left the group</>;
@@ -143,10 +152,10 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
                 )}
                 {line.reply_to && (
                     <button type="button" className="quote" data-testid="reply-quote" onClick={() => onJump(line.reply_to!)}>
-                        <CornerUpLeft aria-hidden /> {line.reply_preview ?? "A message"}
+                        <CornerUpLeft aria-hidden /> <span data-civility="preview">{line.reply_preview ?? "A message"}</span>
                     </button>
                 )}
-                {line.text && <p className="text">{line.text}</p>}
+                {line.text && <p className="text" data-civility="message" data-civ-author={line.from} data-civ-item={line.mine ? "" : line.id}>{line.text}</p>}
                 {!request && line.attachments.length > 0 && (
                     <div className="attached">
                         {line.attachments.map((at) => (isPicture(at.mime) ? <Picture key={at.index} conv={conv} id={line.id} at={at} /> : <FileChip key={at.index} conv={conv} id={line.id} at={at} />))}

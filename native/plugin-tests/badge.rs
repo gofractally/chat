@@ -964,3 +964,51 @@ fn a_host_that_names_no_account_fails_the_badge_that_had_one_to_name_and_no_othe
         );
     }
 }
+
+#[test]
+fn contacts_edits_hide_notification_text_and_mute_a_single_peer() {
+    use chat_client_plugin::contact_settings::{Edit, Snapshot, Value};
+    let world = World::new();
+    let (alice, _others) = alice_who_knows(&world, &[BOBBY, CAROL]);
+    let set = |revision, id, number| -> Snapshot {
+        let value = Value {
+            id,
+            number,
+            inherited: false,
+            text: String::new(),
+        };
+        let edit = Edit {
+            account: BOBBY.to_string(),
+            revision,
+            value,
+        };
+        alice.call("set_contact_setting", (edit,))
+    };
+    let saved = set(0, 2, 0);
+    assert_eq!(saved.number(2), 0);
+    mail(
+        &world,
+        BOBBY,
+        ALICE,
+        id([0xab, 0xcd, 0xef], 1),
+        THEN_MS + 100_250,
+        text("Lunch on Friday?"),
+    );
+    world.settle(&[&alice]);
+    assert_eq!(badge(&alice).notices[0].text, "New message");
+    set(1, 1, 1);
+    mail(
+        &world,
+        CAROL,
+        ALICE,
+        id([1, 2, 3], 2),
+        THEN_MS + 100_500,
+        text("Meet at six?"),
+    );
+    world.settle(&[&alice]);
+    let shown = badge(&alice);
+    assert_eq!(shown.count, 1);
+    assert_eq!(shown.notices[0].text, "Meet at six?");
+    set(2, 1, 0);
+    assert_eq!(badge(&alice).count, 2);
+}

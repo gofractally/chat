@@ -395,7 +395,7 @@ pub struct Host {
     pub chain: Shared,
     pub store: Store,
     /// The subscription's request, and how many of the chain's events it has been sent.
-    subscription: Option<u64>,
+    pub subscription: Option<u64>,
     sent_events: usize,
     /// This many mail events are sent AFTER the others of the next delivery.
     pub delay_mails: usize,
@@ -600,6 +600,21 @@ impl Host {
                 let id = envelope.request;
                 // Another app's plugin, through the broker.
                 match envelope.to.as_str() {
+                    "civility" => {
+                        assert_eq!(envelope.method, "moderate");
+                        broker::reply(
+                            plugin,
+                            id,
+                            OK,
+                            psio::to_pssz(&(0u8, 0u32, vec![0u8; 8], 1u32, 1u32)),
+                        );
+                        continue;
+                    }
+                    "veil" => {
+                        assert_eq!(envelope.method, "check");
+                        broker::reply(plugin, id, OK, vec![1]);
+                        continue;
+                    }
                     "profiles" => {
                         assert_eq!(envelope.method, "profiles");
                         self.profiles_asked += 1;

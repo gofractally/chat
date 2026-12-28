@@ -93,6 +93,18 @@ impl Open {
         let request = self.request;
         peer.on(move |host| host.items(request))
     }
+    /// A cold start now emits the local answer immediately. Only when the
+    /// first Chat request arrives does the plugin start following the chain.
+    #[track_caller]
+    fn cold_start(&self, peer: &Peer) -> Live {
+        let mut items = self.items(peer);
+        assert_eq!(items.len(), 2);
+        assert!(!items[0].followed);
+        assert!(items[1].followed);
+        items[0].followed = true;
+        assert_eq!(items[0], items[1]);
+        items.pop().unwrap()
+    }
     /// THE ONE item that came since this was last asked.
     #[track_caller]
     fn item(&self, peer: &Peer) -> Live {
@@ -188,6 +200,48 @@ fn me_and(world: &World, user: &str, people: &[&str]) -> (Peer, Vec<Peer>) {
     (me, others)
 }
 
+#[test]
+fn contacts_can_watch_and_edit_while_chat_stays_offline_and_locked() {
+    use chat_client_plugin::contact_settings::{live_query, Edit, Snapshot, Value};
+    let world = World::new();
+    world.account(READABLE);
+    let me = Peer::start(&world.chain, READABLE, Store::default());
+    me.on(|host| {
+        let request = host.open("contacts", "contacts", live_query(LONG));
+        let read = |host: &mut common::Host| -> Snapshot {
+            let items = host.items(request);
+            assert_eq!(items.len(), 1);
+            psio::from_pssz(&items[0].answer).unwrap()
+        };
+        let before = read(host);
+        assert_eq!(before.text(3), "Chat is locked");
+        let edit = Edit {
+            account: LONG.into(),
+            revision: before.revision,
+            value: Value {
+                id: 1,
+                number: 1,
+                ..Default::default()
+            },
+        };
+        let body = psio::to_pssz(&(edit,));
+        assert!(host
+            .raw_from("mail", "contacts", "set_contact_setting", body.clone())
+            .is_err());
+        assert!(host.items(request).is_empty());
+        host.raw_from("contacts", "contacts", "set_contact_setting", body)
+            .unwrap();
+        let after = read(host);
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(after.number(1), 1);
+        assert!(host.node_queries.is_empty());
+        assert_eq!(host.contacts_asked + host.profiles_asked, 0);
+        assert!(host.subscription.is_none());
+        host.withdraw(request);
+    });
+    open(&me, STATUS).cold_start(&me);
+}
+
 // ------------------------------------------------------------------ status
 
 #[test]
@@ -198,7 +252,7 @@ fn the_status_is_answered_before_the_seed_is_open_and_again_at_each_thing_that_c
         let me = Peer::start(&world.chain, user, Store::default());
         let status = open(&me, STATUS);
         // BEFORE THE SEED IS OPEN: who is signed in, and nothing else is known.
-        let first = status.item(&me);
+        let first = status.cold_start(&me);
         assert_eq!(
             (first.block, first.pending, first.followed),
             (0, false, true)
@@ -244,7 +298,7 @@ fn the_status_is_answered_before_the_seed_is_open_and_again_at_each_thing_that_c
         let device = travels.device.clone();
         let me = Peer::start(&world.chain, user, me.stop());
         let status = open(&me, STATUS);
-        let kept = status.said(&me);
+        let kept = status.query.read(&status.cold_start(&me).answer);
         assert_eq!(kept["data"]["status"]["device"], json!(device));
         assert_eq!(kept["data"]["status"]["unlocked"], json!(false));
     });
@@ -664,7 +718,10 @@ fn somebody_who_knocks_is_said_once_also_while_the_seed_is_not_open() {
         world.account(user);
         let me = Peer::start(&world.chain, user, Store::default());
         let knocks = open(&me, "{ knocks }");
-        assert_eq!(knocks.said(&me), json!({"data": {"knocks": []}}));
+        assert_eq!(
+            knocks.query.read(&knocks.cold_start(&me).answer),
+            json!({"data": {"knocks": []}})
+        );
 
         // Bobby writes to the account, which has no chat key: one knock leaves, and the page hands it in.
         let conv = writer.open_dm(user);
@@ -700,7 +757,7 @@ fn while_the_seed_is_not_open_the_lists_fail_as_locked_and_are_answered_when_it_
             &me,
             "{ conversations { nodes { conv } } requests { nodes { conv } } knocks }",
         );
-        let said = both_lists.said(&me);
+        let said = both_lists.query.read(&both_lists.cold_start(&me).answer);
         assert_eq!(
             said["data"],
             json!({"conversations": null, "requests": null, "knocks": []})
@@ -1792,7 +1849,7 @@ fn somebody_who_knocks_is_said_by_name() {
         let me = Peer::start(&world.chain, user, Store::default());
         let knocks = open(&me, "{ knocks }");
         // (Nobody has knocked: the first answer.)
-        knocks.said(&me);
+        knocks.cold_start(&me);
 
         let conv = writer.open_dm(user);
         writer.send(&conv, "Do you have Chat?");

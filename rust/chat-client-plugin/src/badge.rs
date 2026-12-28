@@ -165,7 +165,7 @@ pub async fn now() -> Result<(String, Badge)> {
         return Ok((user, Badge::default()));
     };
     let touched = TOUCHED.take();
-    let waiting: Vec<Id> = with(|core| {
+    let mut waiting: Vec<Id> = with(|core| {
         // (What was looked up stands for the conversations that have not changed since.)
         core.noticed.retain(|conv, _| !touched.contains(conv));
         core.convs
@@ -173,6 +173,24 @@ pub async fn now() -> Result<(String, Badge)> {
             .filter(|row| waits(row))
             .map(|row| row.id)
             .collect()
+    });
+    // One paged read of the app's own overrides for the whole badge.
+    // Unread counts in Chat are independent of alert preferences.
+    let settings = if with(|core| {
+        waiting
+            .iter()
+            .any(|id| core.convs.get(id).is_some_and(|row| !row.group))
+    }) {
+        crate::contact_settings::all_local().await?
+    } else {
+        Default::default()
+    };
+    with(|core| {
+        waiting.retain(|id| {
+            core.convs
+                .get(id)
+                .is_some_and(|row| !crate::per_contact::muted(row, settings.get(&row.peer)))
+        });
     });
     // A CONVERSATION OF TWO IS CALLED BY THE OTHER ACCOUNT, by its name (the names every plugin keeps,
     // `psibase_client_plugin::names::kept`): the host is asked for the names of those that need asking,
@@ -201,11 +219,7 @@ pub async fn now() -> Result<(String, Badge)> {
             Some(Notice {
                 id: notice_id(line.sent_ms, &line.id),
                 title: crate::title_of(core.me, row, kept::written),
-                text: if row.request {
-                    REQUEST.to_string()
-                } else {
-                    line.words
-                },
+                text: crate::per_contact::preview(row, settings.get(&row.peer), line.words),
                 path: format!("/c/{}", hex(conv)),
                 at: u32::try_from(line.sent_ms / 1000).unwrap_or(u32::MAX),
             })

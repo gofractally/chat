@@ -1,4 +1,5 @@
 // Use the same offline compiler and declarations as PsiDE's editor.
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,14 +17,14 @@ const check = await checkTypes(project);
 console.log(check.message);
 if (!check.ok) process.exitCode = 1;
 if (output) {
-    const { generateDocs, readDocs } = await load("schema-docs.mjs");
-    for (const service of ["chat", "chat-rpc"]) {
-        const path = "docs/" + service + ".rs";
-        const data = project.get(path);
-        const schema = await readFile(join(output,"schema",service + ".json"));
-        const bytes = await generateDocs(schema, [{ path, language: "rust", data }]);
-        const doc = await readDocs(bytes, schema);
-        const api = JSON.parse(schema.toString()).schema;
+    for (const [service, stem] of [["chat", "chat"], ["chat-rpc", "chat-query"]]) {
+        const schema = await readFile(join(output, "server", stem + ".schema.json"));
+        const api = JSON.parse(schema.toString());
+        const doc = JSON.parse(await readFile(join(output, "schema", service + ".docs.json"), "utf8"));
+        assert.equal(doc.format, "psibase.api-docs");
+        assert.equal(doc.version, 1);
+        assert.equal(doc.service, api.service);
+        assert.equal(doc.schemaSha256, createHash("sha256").update(schema).digest("hex"));
         const names = object => Object.keys(object).sort();
         assert.deepEqual(names(doc.actions), names(api.actions));
         const types = api.types.types.filter(item => !item.name.startsWith("@"));
