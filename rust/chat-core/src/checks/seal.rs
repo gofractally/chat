@@ -10,6 +10,49 @@ fn resign(sealed: &mut Sealed, by: &Identity) {
 }
 
 #[test]
+fn the_private_statement_binds_the_entire_message_and_stays_inside_the_seal() {
+    let (alice, bob) = (who(1), who(2));
+    let mut msg = text(conv::dm(alice.account, bob.account), 7, "hello bob");
+    assert!(msg.requires_statement());
+    // Before statements, the wire record had only these four fields.
+    #[derive(psio::PsszPack)]
+    struct Legacy {
+        id: [u8; 16],
+        conv: [u8; 16],
+        sent_ms: u64,
+        body: Body,
+    }
+    let legacy = psio::to_pssz(&Legacy {
+        id: msg.id,
+        conv: msg.conv,
+        sent_ms: msg.sent_ms,
+        body: msg.body.clone(),
+    });
+    assert_eq!(wire::unpack::<wire::Message>(&legacy).unwrap(), msg);
+    let statement = msg.statement_bytes().unwrap();
+    let proof = [0xab; 68];
+    msg.statement = Some(proof);
+    assert_eq!(msg.statement_bytes().unwrap(), statement);
+    let sealed = seal(&alice.id, alice.account, 1, &[bob.pin()], &msg, &rnd(1)).unwrap();
+    assert!(!wire::pack(&sealed).unwrap().windows(68).any(|part| part == proof));
+    assert_eq!(open(&bob.id, bob.account, 1, &sealed, &alice.pin()).unwrap(), msg);
+    for i in 0..5 {
+        let mut other = msg.clone();
+        match i {
+            0 => other.id[0] ^= 1,
+            1 => other.conv[0] ^= 1,
+            2 => other.sent_ms += 1,
+            3 => other.body = Body::Text(Text::default()),
+            _ => {
+                let Body::Text(body) = &mut other.body else { unreachable!() };
+                body.reply_to = Some([1; 16]);
+            }
+        }
+        assert_ne!(other.statement_bytes().unwrap(), statement);
+    }
+}
+
+#[test]
 fn a_message_to_one_account_round_trips_through_bytes() {
     let (alice, bob) = (who(1), who(2));
     let msg = text(conv::dm(alice.account, bob.account), 7, "hello bob");

@@ -149,6 +149,89 @@ fn closeRoom() {}
 /// @return No return value. Invalid requests abort the action.
 fn sweepRoom() {}
 
+/// Look up a single public post accepted by Chat. This lookup never reads sealed mail.
+/// @action getAppPost
+/// @param owner The service that owns the room.
+/// @param room Room slug within the owner's namespace.
+/// @param id Exact room-local sequence number.
+/// @auth Anyone can read a public post. No membership required.
+/// @return The authenticated AppPost, or no value for a missing, removed or expired post.
+fn getAppPost() {}
+
+/// Post a public line as the signed author. The first post creates a timeline owned by the calling service. Each room retains at most 64 posts. Transaction history remains public.
+/// @action postAppRoom
+/// @param room Local slug of 3 to 32 lowercase letters, digits or hyphens. Start with a letter. No trailing or doubled hyphen.
+/// @param author Signer of the matching top-level postRoom action to the service.
+/// @param text One line of 1 to 240 UTF-8 bytes. Wait three seconds between posts and thirty before repeating the last line.
+/// @param proof A 16-byte message nonce, 4-byte Vault root version and 64-byte K1 signature over this exact public statement.
+/// @auth The sender is the owning service. The signed postRoom action must match the room and text exactly.
+/// @emits AppRoomChanged identifies the public timeline to refresh.
+/// @return No return value. Invalid requests abort the action.
+fn postAppRoom() {}
+
+/// Publish to an existing room from a different app. Chat asks for permission before submitting. The owner checks its policy with checkRoomPost before publication.
+/// @action postRoomAs
+/// @param owner The service that controls the room.
+/// @param room Local room slug under owner.
+/// @param via The originating application named in the signed action. Only the owner's relay can use its own attribution.
+/// @param text One public line of 1 to 240 UTF-8 bytes. Subject to the same exclusions and posting limits as postAppRoom.
+/// @param proof A 16-byte message nonce, 4-byte Vault root version and 64-byte K1 signature over this exact public statement.
+/// @auth The author signs the direct Chat action. The originating app cannot select another author.
+/// @emits AppRoomChanged identifies the public timeline to refresh.
+/// @return No return value. Invalid requests abort the action.
+fn postRoomAs() {}
+
+/// Reply from Chat to an active public post. The room owner checks the text with checkRoomPost. The original post may later leave the room's 64-post window.
+/// @action replyRoom
+/// @param owner The service that controls the room.
+/// @param room Local room slug under owner.
+/// @param target Sequence number of an active post in this room.
+/// @param text One public line of 1 to 240 UTF-8 bytes. Replies and other posts share the same posting limits.
+/// @param proof A 16-byte message nonce, 4-byte Vault root version and 64-byte K1 signature over this exact public statement.
+/// @auth The author signs a direct Chat action including the target. The originating app is Chat.
+/// @emits AppRoomChanged identifies the public timeline to refresh.
+/// @return No return value. Invalid requests abort the action.
+fn replyRoom() {}
+
+/// Set, replace or remove your public reaction to a post. Each post can have reactions from up to 128 distinct accounts.
+/// @action reactRoom
+/// @param owner The service that controls the room.
+/// @param room Local room slug under owner.
+/// @param target Sequence number of an active post in this room.
+/// @param emoji Reaction code from 1 to 6, or 0 to remove your reaction.
+/// @auth The reacting account signs a direct Chat action. The room must be open and the signer must be allowed to post.
+/// @emits AppRoomChanged when the reaction changes.
+/// @return No return value. Selecting the existing value has no effect. Invalid requests abort the action.
+fn reactRoom() {}
+
+/// Pause posting in a public app room or reopen it. Existing posts, bans and sequence numbers survive closure.
+/// @action closeAppRoom
+/// @param room Room slug under the sender's service account.
+/// @param closed True to close, false to reopen.
+/// @auth The owner only.
+/// @emits AppRoomChanged when the state changes.
+/// @return No return value. Invalid requests abort the action.
+fn closeAppRoom() {}
+
+/// Change an account's ability to post in the service's public room. The room can have up to 1024 banned accounts.
+/// @action banAppRoom
+/// @param room Room slug under the sender's service account.
+/// @param account Account to ban or unban.
+/// @param banned True to ban, false to unban.
+/// @auth The owner only.
+/// @emits AppRoomChanged when the ban changes.
+/// @return No return value. Invalid requests abort the action.
+fn banAppRoom() {}
+
+/// Remove a post from the active public timeline. This cannot erase transaction history.
+/// @action dropAppPost
+/// @param room Room slug under the sender's service account.
+/// @param id Room-local post sequence number.
+/// @auth The owner only.
+/// @emits AppRoomChanged identifies the timeline to refresh.
+/// @return No return value. Invalid requests abort the action.
+fn dropAppPost() {}
+
 /// Psibase account identifier. Use the account name in action JSON. PQL clients need the AccountNumber scalar handler for names.
 /// @type AccountNumber
 struct AccountNumber;
@@ -223,3 +306,47 @@ struct Ban;
 /// @field older Unsigned 32-bit maximum minus creation time.
 /// @field name Room name used to break ties.
 struct Featured;
+
+/// Public timeline under a service account. Separate from membership rooms and sealed mail.
+/// @type AppRoom
+/// @field owner Owning service.
+/// @field room Room slug relative to the service.
+/// @field last Last post sequence. Removal never reuses an ID.
+/// @field bans Number of accounts excluded from posting.
+/// @field closed True when posting is suspended.
+struct AppRoom;
+
+/// One active public message.
+/// @type AppPost
+/// @field owner Owning service.
+/// @field room Room slug relative to the service.
+/// @field id Sequence in this room, starting at 1.
+/// @field author Signer of the post.
+/// @field via The originating service. The owner relays directly and the user declares any other source in the signed Chat request.
+/// @field sent Block time of publication in seconds.
+/// @field text Public plain text.
+/// @field transaction Original posting transaction ID in bytes, absent for older rows.
+/// @field proof Optional PSSZ pair containing the parent post ID (zero for an original post) and the message nonce plus Vault receipt. Excluded from timeline reads.
+struct AppPost;
+
+/// Additional public data for a reply or a post with reactions. Removed together with its post.
+/// @type AppActivity
+/// @field owner Owning service.
+/// @field room Room slug relative to the service.
+/// @field id The post this row describes.
+/// @field reply_to Parent sequence in this room, or zero for an original post. A parent may no longer be available.
+/// @field reactions Up to 128 public reactions, one per account.
+struct AppActivity;
+
+/// A signed public reaction.
+/// @type AppReaction
+/// @field actor Account that signed the reaction.
+/// @field emoji Reaction code from 1 to 6.
+struct AppReaction;
+
+/// Exclusion from a public app room.
+/// @type AppBan
+/// @field owner Owning service.
+/// @field room Room slug relative to the service.
+/// @field account Account barred from posting.
+struct AppBan;

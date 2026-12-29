@@ -2,6 +2,12 @@
 
 Private messages and group conversations in Psibase Home. Start a voice or video call from a conversation, Contacts or Teams. Calls support two to four participants. The browser asks for devices only after you choose to start or answer. Give Chat permission in Home and enable the corresponding browser media permissions. Participants need Chat open and online. Media travels over WebRTC after the client plugins verify the call identity and connection fingerprints. The network stores public Chat keys and sealed mail until readers acknowledge it or the mail expires. The client plugin handles identity, messages, storage and access to other apps. The web page renders the conversation and manages the browser's media and peer connections.
 
+## Public app rooms
+
+Open a public discussion from its host app with **Open in Chat**. The header identifies the app that owns the room. Each message shows its author and time. A “via” label appears only when the message came from a different app. Messages are public and can remain in transaction history. Private conversations and calls are separate. See the [room API](docs/API.md#public-rooms-for-other-apps) for implementation details.
+
+For a public post, Chat checks the signature with the Contacts key directory. Direct messages and attachments stay private. Blocking a person in Chat hides their messages and silences their calls for your current account on this device.
+
 ## Test a call
 
 Use `tests/calls.users.json` with a peer-enabled PsiDE test runner. This optional scenario requires multi-user support beyond the standard workspace suite. Alice and Bob decline, redial, verify media and hang up. Carol must stay outside the calls. Each user has a separate plugin and page on a disposable test chain. The test generates synthetic audio and video in those pages. No physical capture, real login or paid relay is needed.
@@ -15,6 +21,19 @@ Home supplies the shared Civility and Veil clients under `/common/`. The plugin 
 The warning estimates which of three illustrative settings would filter a message. It measures no actual recipients. The choice expires after a minute.
 
 These are personal client settings. They do not enforce a network posting policy. If you choose a remote Civility model, checked text can reach that provider, including private messages.
+
+## Provider checks
+
+Build [Contacts](https://github.com/gofractally/contacts) at the revision pinned by the same psinet checkout. Run both checks from the Chat repository before deploying.
+
+```sh
+psidk deps check .
+psidk deps check providers --source ../out-contacts
+```
+
+The first check covers the base SDK interfaces. The preview SDK predates Contacts' key directory, so the [provider lock](providers/dependencies.lock) also verifies `contacts.verifyApp` against the actual compiled Contacts folder. Both checks must pass. The [provider documentation](providers/docs/index.html) is a separate dependency check target. Deploy only the main Chat build.
+
+The Home setup needs the matching Contacts client plugin and Vault publishing account signing keys to Contacts. A signature that cannot be verified cannot authorize a new post.
 
 ## Run in PsiDE
 

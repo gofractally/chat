@@ -13,14 +13,22 @@
 import { MessageCircle, MessageSquarePlus, UsersRound } from "../../vendor/icons.mjs";
 import { Link, Outlet, useLocation } from "../../vendor/router.mjs";
 
+import { BlockedAccounts, ChatPeople, usePeople } from "../components/people-actions";
 import { CallBar } from "../components/call-bar";
 import { useChat, useConversations } from "../hooks/use-chat";
 import { ConversationList } from "./list";
 
 export const Shell = () => {
+    const { plugin, user } = useChat();
+    return <ChatPeople plugin={plugin} user={user} key={user}><ChatShell /></ChatPeople>;
+};
+
+function ChatShell() {
     const { narrow, behind } = useChat();
+    const { blocked } = usePeople();
     const { pathname } = useLocation();
-    const list = useConversations();
+    const all = useConversations();
+    const list = blocked.size ? { ...all, lines: all.lines.filter(line => !line.peer || !blocked.has(line.peer)) } : all;
     const atList = pathname === "/";
     const inConversation = pathname.startsWith("/c/");
     const unread = list.lines.reduce((n, line) => n + (line.request ? 0 : line.unread), 0);
@@ -38,6 +46,7 @@ export const Shell = () => {
                     <aside className="side" data-testid="pane-list">
                         <div className="side-top">
                             <h1>Chats</h1>
+                            <BlockedAccounts />
                             {!narrow && (
                                 <nav aria-label="Chat" className="side-nav">
                                     <Link to="/new" className="icon-btn" title="New message" aria-label="New message" data-testid="nav-new">

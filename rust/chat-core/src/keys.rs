@@ -8,7 +8,7 @@ use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+pub use zeroize::Zeroizing;
 
 /// A compressed SEC1 point of P-256.
 pub type Key = [u8; 33];

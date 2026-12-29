@@ -27,6 +27,13 @@ if (output) {
         assert.equal(doc.schemaSha256, createHash("sha256").update(schema).digest("hex"));
         const names = object => Object.keys(object).sort();
         assert.deepEqual(names(doc.actions), names(api.actions));
+        const byName = new Map(api.types.types.map(({name, type}) => [name, type.value]));
+        for (const [name, action] of Object.entries(api.actions)) {
+            const declared = action.params.value;
+            const params = declared.Type ? byName.get(declared.Type.type) : declared;
+            const fields = params.Object?.members ?? [];
+            assert.deepEqual(doc.actions[name].params.map(x => x.name), fields.map(x => x.name), name);
+        }
         const types = api.types.types.filter(item => !item.name.startsWith("@"));
         assert.deepEqual(names(doc.types), types.map(item => item.name).sort());
         for (const { name, type } of types) {

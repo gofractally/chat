@@ -31,7 +31,11 @@ import src28 from "../ui/src/rtc/types.ts?raw";
 import notice from "../ui/src/components/profile-notice.tsx?raw";
 import change from "../ui/src/lib/card-change.ts?raw";
 import portrait from "../ui/src/lib/portrait.ts?raw";
+import publicRoom from "../ui/src/pages/public-room.tsx?raw";
+import roomData from "../ui/src/lib/public-room.ts?raw";
 export const sources = {
+    "pages/public-room.tsx": publicRoom,
+    "lib/public-room.ts": roomData,
     "components/profile-notice.tsx": notice,
     "lib/card-change.ts": change,
     "lib/portrait.ts": portrait,

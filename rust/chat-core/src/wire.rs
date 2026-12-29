@@ -128,6 +128,29 @@ pub struct Message {
     pub conv: Id,
     pub sent_ms: u64,
     pub body: Body,
+    /// Vault's account-bound K1 statement inside the ciphertext. Optional on
+    /// the wire for control frames and old local history. New content must
+    /// include it, regardless of whether it arrived by mailbox or WebRTC.
+    pub statement: Option<[u8; 68]>,
+}
+
+impl Message {
+    /// The transport already authenticates control traffic with pinned keys.
+    /// Explicitly list all bodies so a new one must choose its policy.
+    pub fn requires_statement(&self) -> bool {
+        match self.body {
+            Body::Text(_) | Body::React(_) | Body::Group(_) | Body::Picture(_) | Body::Missed(_) => true,
+            Body::Receipt(_) | Body::Intro(_) | Body::Own(_) | Body::Call(_) => false,
+        }
+    }
+
+    /// Stable PSSZ preimage for an independent Vault proof. Include the ID,
+    /// conversation, time and the complete body, including any reply and
+    /// attachments. Recipient slots may change when a held draft is released.
+    pub fn statement_bytes(&self) -> Result<Vec<u8>, WireError> {
+        psio::try_to_pssz(&(self.id, self.conv, self.sent_ms, &self.body))
+            .map_err(|_| WireError::Malformed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

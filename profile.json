@@ -53,6 +53,17 @@
           "max": 0,
           "step": 0,
           "choices": []
+        },
+        {
+          "id": 5,
+          "kind": 1,
+          "label": "Block in Chat",
+          "help": "Hide this person’s messages and silence incoming calls from them in Chat on this device.",
+          "min": 0,
+          "max": 0,
+          "step": 0,
+          "choices": [],
+          "default": 0
         }
       ]
     },

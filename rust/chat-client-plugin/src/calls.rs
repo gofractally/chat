@@ -307,6 +307,7 @@ async fn say(
         what,
     });
     let message = Message {
+        statement: None,
         id: rand::bytes::<16>()?,
         conv: if to == me { conv::dm(me, me) } else { of },
         sent_ms: pcp::now_ms(),
@@ -616,10 +617,11 @@ pub async fn start(
     identity: &Identity,
     of: Id,
     group: bool,
-    others: Vec<Account>,
+    mut others: Vec<Account>,
     video: bool,
 ) -> Result<Id> {
     let _guard = lock().await;
+    others.retain(|account| !crate::per_contact::blocked(*account));
     if c(|calls| calls.current.is_some()) {
         return Err(Error::new("you are in a call already"));
     }
@@ -1145,7 +1147,7 @@ pub async fn signal_in(from: Account, via: Via, sealed: Sealed) -> Result<()> {
     {
         return Ok(());
     }
-    if from != me && !with(|core| core.known(from)) {
+    if from != me && (crate::per_contact::blocked(from) || !with(|core| core.known(from))) {
         // A stranger rings nowhere, and learns nothing.
         return Ok(());
     }
@@ -1676,6 +1678,7 @@ pub async fn signal_in(from: Account, via: Via, sealed: Sealed) -> Result<()> {
                     .iter()
                     .filter(|party| {
                         party.account != me
+                            && !crate::per_contact::blocked(party.account)
                             && !call.legs.iter().any(|leg| leg.account == party.account)
                     })
                     .take(room)

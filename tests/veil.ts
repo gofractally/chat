@@ -1,4 +1,4 @@
-// Only injected by tests/pside.json. No real files, model or network needed.
+// Only injected by tests/suite.json. No real files, model or network needed.
 export const tab = {
     Veil: {
         async requireFile(_input: Blob, name: string) {

@@ -359,7 +359,8 @@ const T0: u64 = 1_700_000_000_000;
 /// The same, saying it was sent at `sent_ms`.
 fn mail_at(from: &str, to: &str, text: &str, id: u8, sent_ms: u64) -> Vec<u8> {
     let (sender, reader) = (identity_of(from), identity_of(to));
-    let message = Message {
+    let mut message = Message {
+        statement: None,
         id: [id; 16],
         conv: conv::dm(account(from), account(to)),
         sent_ms,
@@ -368,6 +369,7 @@ fn mail_at(from: &str, to: &str, text: &str, id: u8, sent_ms: u64) -> Vec<u8> {
             ..Text::default()
         }),
     };
+    common::vault::sign_private(account(from), &mut message);
     let sealed = seal::seal(
         &sender,
         account(from),

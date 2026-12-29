@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat provider requirements</title>
+<h1>Chat provider requirements</h1>
+<p>Before deploying Chat, run <code>psidk deps check providers --source /path/to/built/contacts</code> from the Chat checkout. This checks the actual provider service compiled for your network. The SDK preview supplies the base Contacts interface and lacks the signing directory.</p>
+<p>Public room posts require <a href="https://github.com/gofractally/contacts/blob/main/rust/contacts/src/lib.rs">Contacts.verifyApp</a>. Chat supplies the author, originating app, key version, context, digest and signature. Only a current key may authorize a new post.</p>
+<p>Chat also uses the Contacts client plugin's <code>signing_key</code> and <code>verify_app</code> methods. Install the matching Contacts plugin and publish the account's Vault signing key before sending a message.</p>
+</html>

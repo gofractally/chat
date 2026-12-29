@@ -1,6 +1,6 @@
 {
   "app": "chat",
-  "services": { "chat": "server/chat.wasm", "chat+1": "server/chat+1.wasm" },
+  "services": { "chat": "server/chat.wasm", "chat+1": "server/chat-query.wasm" },
   "plugin": "client/client-plugin.wasm",
   "users": ["alice", "bob", "carol"],
   "frame": {

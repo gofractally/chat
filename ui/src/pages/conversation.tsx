@@ -15,9 +15,10 @@ import { Account } from "../components/account";
 import { Composer } from "../components/composer";
 import { Face, GroupFace } from "../components/face";
 import { Message } from "../components/message";
+import { usePeople } from "../components/people-actions";
 import { ProfileNotice } from "../components/profile-notice";
 import { useChat, useEvent, useInfo, useThread } from "../hooks/use-chat";
-import { dayKey, dayName } from "../lib/format";
+import { timeGap, dayKey, dayName } from "../lib/format";
 import { callError } from "../lib/call-error";
 import { type ConvInfo, type Hex, type MessageLine, isConv, ms, why } from "../plugin";
 import { Title } from "./list";
@@ -87,6 +88,9 @@ const Conversation = ({ conv }: { conv: Hex }) => {
     const navigate = useNavigate();
     const { info, error: infoError, reload } = useInfo(conv);
     const thread = useThread(conv);
+    const { blocked, manage } = usePeople();
+    const peer = info ? peerOf(info, user) : undefined;
+    const stopped = !!peer && blocked.has(peer.account);
     const [reply, setReply] = useState<MessageLine | null>(null);
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
@@ -105,7 +109,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
 
     // READ: when it is opened, and whenever something came while it is shown. (On the device: no transaction.)
     const newest = thread.messages.at(-1)?.id;
-    const known = !!info && !thread.loading;
+    const known = !!info && !thread.loading && !stopped;
     useEffect(() => {
         if (!known || request) return;
         void plugin.call("mark_read", { conv }).catch(() => undefined);
@@ -163,17 +167,34 @@ const Conversation = ({ conv }: { conv: Hex }) => {
     }, [seeking, thread]);
     const jump = useCallback((id: Hex) => setSeeking({ id, pages: 0 }), []);
 
+    const pictures = useMemo(
+        () => new Map(info?.members.map(m => [m.account, m.avatar])),
+        [info?.members],
+    );
     const rows = useMemo(() => {
         const out: ({ day: string; at: number } | MessageLine)[] = [];
         let day = "";
         for (const line of thread.messages) {
+            if (blocked.has(line.from)) continue;
             const at = ms(line.sent_ms);
             const key = dayKey(at);
             if (key !== day) out.push({ day: (day = key), at });
             out.push(line);
         }
         return out;
-    }, [thread.messages]);
+    }, [thread.messages, blocked]);
+    useEffect(() => {
+        if (reply && blocked.has(reply.from)) setReply(null);
+    }, [reply, blocked]);
+
+    const afterGap = (i: number) => {
+        const row = rows[i];
+        const previous = rows[i - 1];
+        if (!previous || "day" in previous || !row || "day" in row) return false;
+        return timeGap(ms(previous.sent_ms), ms(row.sent_ms));
+    };
+    const sameSpeaker = (row: typeof rows[number] | undefined, line: MessageLine) =>
+        !!row && !("day" in row) && row.kind === "text" && row.from === line.from && row.mine === line.mine;
 
     if (infoError && !info)
         return (
@@ -184,7 +205,11 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                 </Link>
             </div>
         );
-    const peer = info ? peerOf(info, user) : undefined;
+    if (stopped) return <div className="nothing" data-testid="conversation-blocked">
+        <p>This account is blocked in Chat.</p>
+        <button type="button" className="btn" onClick={manage}>Manage blocked accounts</button>
+        <Link to="/" className="btn">Back to Chats</Link>
+    </div>;
     const call = (video: boolean) =>
         act(() =>
             rtc.startCall(conv, video).catch((e) => {
@@ -259,13 +284,18 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     </p>
                 )}
                 <ol className="thread">
-                    {rows.map((row) =>
+                    {rows.map((row, i) =>
                         "day" in row ? (
                             <li key={`day.${row.day}`} className="day" data-testid="day">
                                 <span>{dayName(row.at)}</span>
                             </li>
                         ) : (
-                            <Message key={row.id} conv={conv} line={row} group={info?.group ?? false} request={request} onReply={setReply} onJump={jump} onError={setError} />
+                            <Message key={row.id} conv={conv} line={row} group={info?.group ?? false}
+                                showTime={afterGap(i)}
+                                first={afterGap(i) || !sameSpeaker(rows[i - 1], row)}
+                                last={afterGap(i + 1) || !sameSpeaker(rows[i + 1], row)}
+                                avatar={request ? "" : pictures.get(row.from)}
+                                request={request} onReply={setReply} onJump={jump} onError={setError} />
                         ),
                     )}
                 </ol>

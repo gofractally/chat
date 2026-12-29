@@ -5153,3 +5153,71 @@ fn the_registry_and_its_events_give_the_registry_again(chain: psibase::Chain) ->
     );
     Ok(())
 }
+
+// --------------------------------------------------------- service-owned rooms
+
+#[psibase::test_case(packages("Chat"))]
+fn public_room_reads_and_failed_posts_allocate_nothing(chain: psibase::Chain) -> Outcome {
+    let [alice, bob, source, owner] = people(&chain)?;
+    let slug = "lobby".to_string();
+    let query = format!(
+        r#"query {{
+            appRoom(owner: "{owner}", room: "lobby") {{
+                exists closed messages {{ id author via sent text }}
+            }}
+            appRoomBanned(owner: "{owner}", room: "lobby", account: "{alice}")
+        }}"#
+    );
+    let empty = serde_json::json!({
+        "appRoom": {"exists": false, "closed": false, "messages": []},
+        "appRoomBanned": false,
+    });
+    assert_eq!(answer(&chain, None, &query), empty);
+    assert_eq!(ask_through(&chain, Some(bob), true, &query)["data"], empty);
+    told(&chain);
+
+    // A room owner alone cannot speak for another account, and an ordinary
+    // account cannot create a room or take its owner's attribution.
+    let relay = Wrapper::push_from(&chain, owner);
+    let author = Wrapper::push_from(&chain, alice);
+    assert!(
+        why(relay.postAppRoom(slug.clone(), alice, "Hi".into(), vec![0; 84]).get())
+            .contains("matching postRoom")
+    );
+    assert!(why(author
+        .postRoomAs(owner, slug.clone(), source, "Hi".into(), Vec::new())
+        .get())
+    .contains("no such room"));
+    assert!(why(author
+        .postRoomAs(owner, slug.clone(), owner, "Hi".into(), Vec::new())
+        .get())
+    .contains("owning service"));
+    for bad in ["lobby/other", "Other", "x", "room-"] {
+        assert!(why(relay.postAppRoom(bad.into(), alice, "Hi".into(), Vec::new()).get()).contains("room name"));
+    }
+    assert!(why(relay.postAppRoom(slug.clone(), alice, "a\nb".into(), Vec::new()).get()).contains("one line"));
+    assert!(why(relay.closeAppRoom(slug.clone(), true).get()).contains("no such room"));
+    assert!(why(relay.banAppRoom(slug.clone(), bob, true).get()).contains("no such room"));
+    assert!(why(relay.dropAppPost(slug.clone(), 1).get()).contains("no such room"));
+    assert_eq!(answer(&chain, None, &query), empty);
+    assert!(chain
+        .open::<AppRoom, AppRoomTable>()
+        .get_index_pk()
+        .iter()
+        .next()
+        .is_none());
+    assert!(chain
+        .open::<AppPost, AppPostTable>()
+        .get_index_pk()
+        .iter()
+        .next()
+        .is_none());
+    assert!(chain
+        .open::<AppBan, AppBanTable>()
+        .get_index_pk()
+        .iter()
+        .next()
+        .is_none());
+    assert!(told(&chain).is_empty());
+    Ok(())
+}

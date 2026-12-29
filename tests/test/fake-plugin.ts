@@ -4,6 +4,8 @@
 // page asked. It also plays the chain's key row and the plugin's own
 // rules that the page shows the refusals of (only the admin removes; a
 // request has no attachment to give).
+// @ts-ignore Pinned PSIO runtime.
+import { PsszSchema } from "../../ui/psio/pssz.js";
 import { accountNamePattern } from "../shared/account-form.ts";
 import type { ClientPluginState } from "@psibase/common-lib";
 
@@ -145,10 +147,22 @@ export class FakePlugin implements ChatPlugin {
 
     // ---- the plugin ----
 
+    private readonly blockList = new PsszSchema({
+        u8: { Int: { bits: 8, isSigned: false } },
+        text: { Custom: { id: "utf8", type: { List: "u8" } } },
+    }).type({ List: "text" });
+    readonly blocked = new Set<string>();
+    private listener?: (item: { answer: Uint8Array }) => void;
+    publishBlocks() { this.listener?.({ answer: this.blockList.encode([...this.blocked]) }); }
     readonly watching = new Map<string, (item: { answer: Uint8Array }) => void>();
     ackReply: Uint8Array | Promise<Uint8Array> = Uint8Array.of(1);
     live(query: Uint8Array, receive: (item: { answer: Uint8Array }) => void) {
         const key = new TextDecoder().decode(query);
+        if (key === "CB01") {
+            this.listener = receive;
+            this.publishBlocks();
+            return () => { this.listener = undefined; };
+        }
         this.watching.set(key, receive);
         return () => { this.watching.delete(key); };
     }
@@ -228,6 +242,10 @@ export class FakePlugin implements ChatPlugin {
         const a = args as Record<string, never>;
         const answer = (): unknown => {
             switch (method as keyof Methods) {
+                case "reply_to_room":
+                case "react_in_room":
+                case "post_to_room":
+                    return "transaction";
                 case "status":
                     return this.statusNow();
                 case "make_seed_needed":
@@ -467,6 +485,14 @@ export class FakePlugin implements ChatPlugin {
                     const said = known ? this.accounts.get(known) : undefined;
                     if (known && said && !found.some((c) => c.account === known)) found.push({ account: known, nickname: filter, name: said.name, avatar: said.avatar, state: said.state, me: false });
                     return found;
+                }
+                case "suggest_contact": return true;
+                case "set_chat_block": {
+                    const { account, blocked } = args as Methods["set_chat_block"]["args"];
+                    if (blocked) this.blocked.add(account);
+                    else this.blocked.delete(account);
+                    this.publishBlocks();
+                    return true;
                 }
                 case "ack_card_change":
                     return this.ackReply;

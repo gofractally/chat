@@ -112,7 +112,7 @@ fn changes(peer: &Peer, conv: &str) -> Vec<(String, String)> {
 fn identity(user: &str) -> Identity {
     Identity::from_seed(
         &<[u8; 32]>::try_from(seed(user)).unwrap(),
-        &[0xc0, 0xff, 0xee],
+        &common::vault::CHAIN,
     )
 }
 
@@ -367,7 +367,8 @@ fn bytes_that_are_not_what_the_signed_operation_names_are_refused() {
     };
     assert_eq!(bytes, real);
     let lie = |id: u8, bytes: Vec<u8>| {
-        let forged = Message {
+        let mut forged = Message {
+            statement: None,
             id: [id; 16],
             body: Body::Picture(GroupPicture {
                 op: op.clone(),
@@ -375,6 +376,7 @@ fn bytes_that_are_not_what_the_signed_operation_names_are_refused() {
             }),
             ..message.clone()
         };
+        common::vault::sign_private(him, &mut forged);
         chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(
             seal::seal(&his, him, 1, &[mine.pinned(me, 1)], &forged, &[id; 64]).unwrap(),
         ))
@@ -427,12 +429,14 @@ fn somebody_who_is_not_a_member_cannot_change_it() {
     let mut op = op;
     op.op.seq = 2;
     let op = chat_core::group::sign_op(&hers, op.op, her, 1);
-    let forged = Message {
+    let mut forged = Message {
+        statement: None,
         id: [5; 16],
         conv: id_of(&conv),
         sent_ms: 9_999,
         body: Body::Picture(GroupPicture { op, bytes }),
     };
+    common::vault::sign_private(her, &mut forged);
     let pins = [
         identity("alice").pinned(account("alice"), 1),
         identity("bob").pinned(account("bob"), 1),

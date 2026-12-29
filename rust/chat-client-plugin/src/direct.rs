@@ -381,6 +381,7 @@ async fn send_intro(
         what,
     });
     let message = Message {
+        statement: None,
         id: rand::bytes::<16>()?,
         conv: conv::dm(me, account),
         sent_ms: pcp::now_ms(),
@@ -1233,7 +1234,7 @@ async fn channel(identity: &Identity, cid: &Cid, bytes: &[u8]) -> Result<()> {
             }
             Ok(())
         }
-        ChatWire::Typing(typing) if !own => {
+        ChatWire::Typing(typing) if !own && !crate::per_contact::blocked(account) => {
             let member = with(|core| match core.groups.get(&typing.conv) {
                 Some(group) => group.is_member(account) && group.is_member(me),
                 None => {

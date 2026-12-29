@@ -724,6 +724,7 @@ fn what_was_packed_before_pictures_existed_packs_the_same_and_a_picture_fits_the
         What::Picture(PictureRef::of(&bytes, "image/webp")),
     );
     let message = Message {
+        statement: None,
         id: [1; 16],
         conv: *g.id(),
         sent_ms: 9,

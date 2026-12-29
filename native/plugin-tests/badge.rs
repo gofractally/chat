@@ -25,7 +25,7 @@ const THEN_MS: u64 = 1_699_999_000_000;
 fn identity_of(user: &str) -> Identity {
     Identity::from_seed(
         &<[u8; 32]>::try_from(seed(user)).unwrap(),
-        &[0xc0, 0xff, 0xee],
+        &common::vault::CHAIN,
     )
 }
 
@@ -69,12 +69,14 @@ fn file(words: &str, files: &[(&str, &str)]) -> Body {
 /// mailbox: a message that says the time `sent_ms` and has the id `id`.
 fn mail(world: &World, from: &str, to: &str, id: [u8; 16], sent_ms: u64, body: Body) {
     let (him, me) = (account(from), account(to));
-    let message = Message {
+    let mut message = Message {
+        statement: None,
         id,
         conv: ids::dm(me, him),
         sent_ms,
         body,
     };
+    common::vault::sign_private(him, &mut message);
     let sealed = seal::seal(
         &identity_of(from),
         him,

@@ -265,9 +265,10 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
     let me = common::account("alice");
     let identity = Identity::from_seed(
         &<[u8; 32]>::try_from(seed("alice")).unwrap(),
-        &[0xc0, 0xff, 0xee],
+        &common::vault::CHAIN,
     );
-    let message = Message {
+    let mut message = Message {
+        statement: None,
         id: [9; 16],
         conv: ids::dm(me, me),
         sent_ms: 1_700_003_600_000,
@@ -277,6 +278,7 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
             attachments: vec![],
         }),
     };
+    common::vault::sign_private(me, &mut message);
     let sealed = chat_core::seal::seal(
         &identity,
         me,
@@ -318,9 +320,10 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
     let bob = world.member("bob");
     let theirs = Identity::from_seed(
         &<[u8; 32]>::try_from(seed("bob")).unwrap(),
-        &[0xc0, 0xff, 0xee],
+        &common::vault::CHAIN,
     );
-    let forged = Message {
+    let mut forged = Message {
+        statement: None,
         id: [8; 16],
         conv: ids::dm(me, me),
         sent_ms: 1,
@@ -330,6 +333,7 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
             attachments: vec![],
         }),
     };
+    common::vault::sign_private(common::account("bob"), &mut forged);
     let sealed = chat_core::seal::seal(
         &theirs,
         common::account("bob"),
@@ -662,13 +666,14 @@ fn a_bare_sealed_in_the_mailbox_is_dropped_and_acknowledged() {
     let (me, him) = (common::account("alice"), common::account("bob"));
     let his = Identity::from_seed(
         &<[u8; 32]>::try_from(seed("bob")).unwrap(),
-        &[0xc0, 0xff, 0xee],
+        &common::vault::CHAIN,
     );
     let mine = Identity::from_seed(
         &<[u8; 32]>::try_from(seed("alice")).unwrap(),
-        &[0xc0, 0xff, 0xee],
+        &common::vault::CHAIN,
     );
-    let message = Message {
+    let mut message = Message {
+        statement: None,
         id: [9; 16],
         conv: ids::dm(me, him),
         sent_ms: 1,
@@ -678,6 +683,7 @@ fn a_bare_sealed_in_the_mailbox_is_dropped_and_acknowledged() {
             attachments: vec![],
         }),
     };
+    common::vault::sign_private(him, &mut message);
     let sealed =
         chat_core::seal::seal(&his, him, 1, &[mine.pinned(me, 1)], &message, &[3; 64]).unwrap();
     world.chain(|chain| {

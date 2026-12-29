@@ -11,7 +11,7 @@ mkdir -p "$tmp/site" "$tmp/rust"
 cp "$here/../site/message-schema" "$tmp/site/message-schema"
 cp "$sdk/packages/user/Cargo.lock" "$tmp/rust/Cargo.lock"
 
-# PsiDE resolves the local crate graph from app.toml and Cargo.toml. For Cargo use the SDK's
+# PsiDE uses app.toml and local manifests. For native tests use the SDK's
 # matching manifests, resolving the paths to this app's own crate sources.
 python3 - "$here" "$sdk" "$tmp/rust" <<'PY'
 import json, pathlib, re, shutil, sys
@@ -37,6 +37,10 @@ for directory, name in names.items():
         return 'path = ' + json.dumps(target, ensure_ascii=False)
     manifest = re.sub(r'path = "([^"]*)"', dependency, (directory / 'Cargo.toml').read_text())
     manifest = re.sub(r'(?m)^workspace = "[^"]*"$', '', manifest)
+    if name == 'chat-client-api':
+        manifest += '\npsibase.workspace = true\n'
+    if name == 'chat-client-plugin':
+        manifest += '\npsibase_app_keys = { path = ' + json.dumps(str(sdk / "rust/psibase_app_keys")) + ' }\n'
     (dest / 'Cargo.toml').write_text(manifest)
 psio = json.dumps(str(sdk / 'external/psio/rust/psio'), ensure_ascii=False)
 psibase = json.dumps(str(sdk / 'rust/psibase'), ensure_ascii=False)
@@ -59,4 +63,4 @@ serde_json = {{ version = "1.0.120", features = ["preserve_order"] }}
 PY
 cd "$tmp/rust"
 cargo test --offline -p chat-core --lib
-cargo test --offline -p chat-client-plugin --lib --test calls --test card_notice
+cargo test --offline -p chat-client-plugin --lib --test calls --test card_notice --test private_statements --test public_rooms

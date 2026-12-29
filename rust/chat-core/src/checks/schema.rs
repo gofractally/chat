@@ -20,6 +20,7 @@ const ID: [u8; 16] = [7; 16];
 fn sealed(body: Body) -> Sealed {
     let alice = who(1);
     let message = Message {
+        statement: None,
         id: ID,
         conv: ID,
         sent_ms: 5,
@@ -175,6 +176,7 @@ fn inside(name: &str) -> Option<Message> {
         _ => return None,
     };
     Some(Message {
+        statement: None,
         id: ID,
         conv: ID,
         sent_ms: 5,

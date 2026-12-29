@@ -46,7 +46,8 @@ fn dm(a: &str, b: &str) -> String {
 
 /// A text of `from` for `to`, sealed and in its envelope, made outside any device.
 fn sealed(from: &str, to: &str, words: &str, id: u8) -> Vec<u8> {
-    let message = Message {
+    let mut message = Message {
+        statement: None,
         id: [id; 16],
         conv: conv::dm(account(from), account(to)),
         sent_ms: T0 + u64::from(id),
@@ -55,6 +56,7 @@ fn sealed(from: &str, to: &str, words: &str, id: u8) -> Vec<u8> {
             ..Text::default()
         }),
     };
+    common::vault::sign_private(account(from), &mut message);
     let sealed = seal::seal(
         &identity_of(from),
         account(from),

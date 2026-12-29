@@ -13,6 +13,7 @@ const SALT: [u8; 16] = [0x5A; 16];
 
 fn msg(conv: [u8; 16], id: u8, body: Body) -> Message {
     Message {
+        statement: None,
         id: [id; 16],
         conv,
         sent_ms: 5,

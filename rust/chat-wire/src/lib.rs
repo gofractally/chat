@@ -50,6 +50,32 @@ pub mod limits {
     /// a larger one is announced with an empty `body` and fetched by query.
     pub const EVENT_INLINE_BODY: usize = 1536;
 
+    // Public timelines under a service's account. Reads never create a room.
+    pub const APP_HISTORY: u64 = 64;
+    pub const MAX_APP_TEXT: usize = 240;
+    pub const APP_POST_INTERVAL: u32 = 3;
+    pub const APP_REPEAT_INTERVAL: u32 = 30;
+
+    /// Only a single, nonblank line of plain text. Exclude direction overrides
+    /// and isolates that can make a message look like another author's label.
+    pub fn app_text(text: &str) -> bool {
+        text.len() <= MAX_APP_TEXT
+            && !text.trim().is_empty()
+            && !text.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+    }
+
+    /// Seconds until the same account may post in this room again.
+    pub fn app_wait(now: u32, sent: u32, previous: &str, text: &str) -> u32 {
+        let delay = if previous.eq_ignore_ascii_case(text.trim()) {
+            APP_REPEAT_INTERVAL
+        } else {
+            APP_POST_INTERVAL
+        };
+        delay.saturating_sub(now.saturating_sub(sent))
+    }
+
     // The registry of rooms.
 
     /// A room's name is text of this many bytes (`a_room_name`).
@@ -128,6 +154,7 @@ pub mod events {
         pub const ROOM_MEMBER: u8 = 5;
         pub const ROOM_BAN: u8 = 6;
         pub const ROOM_MEMBERSHIP: u8 = 7;
+        pub const APP_ROOM_CHANGED: u8 = 8;
     }
 
     /// An account set its chat keys: the whole new row of the key
@@ -228,6 +255,13 @@ pub mod events {
         pub joined: bool,
     }
 
+    /// Re-read this app's public timeline. No text travels to other rooms.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+    pub struct AppRoomChanged {
+        pub owner: Account,
+        pub room: String,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Event {
         KeysChanged(KeysChanged),
@@ -238,6 +272,7 @@ pub mod events {
         RoomMember(RoomMember),
         RoomBan(RoomBan),
         RoomMembership(RoomMembership),
+        AppRoomChanged(AppRoomChanged),
     }
 
     impl Event {
@@ -251,6 +286,7 @@ pub mod events {
                 Event::RoomMember(_) => index::ROOM_MEMBER,
                 Event::RoomBan(_) => index::ROOM_BAN,
                 Event::RoomMembership(_) => index::ROOM_MEMBERSHIP,
+                Event::AppRoomChanged(_) => index::APP_ROOM_CHANGED,
             }
         }
 
@@ -265,6 +301,7 @@ pub mod events {
                 Event::RoomMember(e) => psio::to_pssz(e),
                 Event::RoomBan(e) => psio::to_pssz(e),
                 Event::RoomMembership(e) => psio::to_pssz(e),
+                Event::AppRoomChanged(e) => psio::to_pssz(e),
             }
         }
 
@@ -280,6 +317,7 @@ pub mod events {
                 index::ROOM_MEMBER => Event::RoomMember(psio::from_pssz(data).ok()?),
                 index::ROOM_BAN => Event::RoomBan(psio::from_pssz(data).ok()?),
                 index::ROOM_MEMBERSHIP => Event::RoomMembership(psio::from_pssz(data).ok()?),
+                index::APP_ROOM_CHANGED => Event::AppRoomChanged(psio::from_pssz(data).ok()?),
                 _ => return None,
             })
         }
@@ -297,7 +335,8 @@ pub mod events {
                 Event::KeysChanged(_)
                 | Event::RoomChanged(_)
                 | Event::RoomMember(_)
-                | Event::RoomBan(_) => Audience::Public,
+                | Event::RoomBan(_)
+                | Event::AppRoomChanged(_) => Audience::Public,
                 Event::Acked(e) => Audience::of(&[e.account]),
                 Event::RoomMembership(e) => Audience::of(&[e.account]),
                 Event::Mail(_) | Event::Signal(_) => Audience::of(to),
@@ -324,6 +363,30 @@ mod tests {
         assert!(data.len() <= MAX_EVENT_DATA, "{} bytes", data.len());
         assert_eq!(Event::unpack(index, data), Some(event));
         audience
+    }
+
+    #[test]
+    fn app_room_invalidation_is_public_and_identifies_only_one_timeline() {
+        let e = Event::AppRoomChanged(AppRoomChanged {
+            owner: u64::MAX,
+            room: "a".repeat(ROOM_NAME_MAX),
+        });
+        assert_eq!(e.index(), 8);
+        assert_eq!(round(e, &[2]), Audience::Public);
+        assert!(Event::unpack(8, &[0]).is_none());
+    }
+
+    #[test]
+    fn app_posts_are_bounded_by_encoded_bytes_and_elapsed_block_time() {
+        assert!(app_text(&"🙂".repeat(MAX_APP_TEXT / 4)));
+        assert!(!app_text(&"🙂".repeat(MAX_APP_TEXT / 4 + 1)));
+        for bad in ["", "   ", "x\ny", "a\u{2028}b", "a\u{202e}b", "\u{2066}a"] {
+            assert!(!app_text(bad));
+        }
+        assert_eq!(app_wait(12, 10, "First", "Next"), 1);
+        assert_eq!(app_wait(13, 10, "First", "Next"), 0);
+        assert_eq!(app_wait(39, 10, "First", " first "), 1);
+        assert_eq!(app_wait(40, 10, "First", "FIRST"), 0);
     }
 
     #[test]

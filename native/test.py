@@ -41,6 +41,7 @@ def sources(temp, platform, psio):
     # complete core, plugin, wire and service cases, including deletions.
     shutil.rmtree(app / "core/tests", ignore_errors=True)
     replace(ROOT / "native/plugin-tests", app / "client-plugin/tests")
+    shutil.copyfile(ROOT / "rust/chat-client-plugin/tests/common/vault.rs", app / "client-plugin/tests/common/vault.rs")
     for crate, target in [
         ("chat", "service"),
         ("r-chat", "query-service"),
@@ -60,7 +61,19 @@ def sources(temp, platform, psio):
             if (source / schema).exists():
                 shutil.copyfile(source / schema, app / target / schema)
 
+    with (app / "client-plugin/api/Cargo.toml").open("a") as file:
+        file.write("\npsibase.workspace = true\n")
+    with (app / "client-plugin/Cargo.toml").open("a") as file:
+        file.write('\npsibase_app_keys = { path = "../../../../rust/psibase_app_keys" }\n')
+    lock = workspace / "Cargo.lock"
+    text = lock.read_text()
+    for name, dep in [("chat-client-api", "psibase"), ("chat-client-plugin", "psibase_app_keys")]:
+        idx = text.index('dependencies = [', text.index(f'name = "{name}"'))
+        text = text[:idx] + text[idx:].replace(' "psibase_client_plugin",', f' "{dep}",\n "psibase_client_plugin",', 1)
+    lock.write_text(text)
     replace(ROOT / "site", app / "site-settings")
+    (workspace / "site").mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / "site/message-schema", workspace / "site/message-schema")
     replace(ROOT / "appstore", app / "listing/appstore")
     shutil.copyfile(ROOT / "profile.json", app / "listing/profile.json")
     for path in ("ui/dist", "client-plugin/dist"):

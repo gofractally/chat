@@ -14,6 +14,7 @@
 //! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
 
 pub use chat_client_api as api;
+use chat_client_api::statement;
 
 pub mod answers;
 pub mod badge;
@@ -209,8 +210,9 @@ pub(crate) fn message_line(
             .into_iter()
             .map(|r| api::Reaction {
                 emoji: r.emoji,
-                by: r.by.into_iter().map(say).collect(),
+                by: r.by.into_iter().filter(|id| !per_contact::blocked(*id)).map(say).collect(),
             })
+            .filter(|reaction| !reaction.by.is_empty())
             .collect(),
         // Nothing of a request's attachments is shown before it is accepted.
         attachments: if request {
@@ -254,10 +256,10 @@ pub(crate) fn conv_line(core: &engine::Core, row: &ConvRow, say: Words) -> api::
         group: row.group,
         peer: (!row.group).then(|| say(row.peer)),
         title: title_of(core.me, row, say),
-        last_text: row.last_text.clone(),
+        last_text: if per_contact::blocked(row.last_from) { String::new() } else { row.last_text.clone() },
         last_at_ms: row.last_at_ms,
         last_from: (row.last_from != 0).then(|| say(row.last_from)),
-        unread: row.unread,
+        unread: if !row.group && per_contact::blocked(row.peer) { 0 } else { row.unread },
         request: row.request,
         safety_changed: row.safety,
         online: !row.group && row.peer != core.me && direct::online(row.peer),
@@ -352,6 +354,9 @@ fn conv_row(conv: &str) -> Result<(Id, ConvRow)> {
 /// only member is the user: what is written there is kept on this device
 /// (`engine::send_body`).
 fn recipients(id: &Id, row: &ConvRow) -> Result<Vec<Account>> {
+    if !row.group && per_contact::blocked(row.peer) {
+        return Err(Error::new("Unblock this person in Chat first."));
+    }
     if row.request {
         return Err(Error::new("accept the request first"));
     }
@@ -681,6 +686,10 @@ impl ApiHandler for Chat {
         if host::sender() != envelope::HOST {
             return Err(Error::new("only the broker signs a plugin in"));
         }
+        rooms::clear_pending();
+        if with(|core| core.user != user) {
+            per_contact::reset();
+        }
         with(|core| {
             if core.user != user {
                 LOOKUP.set(Lookup::Unknown);
@@ -720,10 +729,10 @@ impl ApiHandler for Chat {
                 core.identity.is_some(),
                 core.convs
                     .values()
-                    .filter(|row| !row.request)
+                    .filter(|row| !row.request && (row.group || !per_contact::blocked(row.peer)))
                     .map(|row| row.unread)
                     .sum::<u32>(),
-                core.convs.values().filter(|row| row.request).count(),
+                core.convs.values().filter(|row| row.request && !per_contact::blocked(row.peer)).count(),
             )
         });
         if !unlocked {
@@ -768,6 +777,22 @@ impl ApiHandler for Chat {
 
     async fn ack_card_change(&self, request: Vec<u8>) -> Result<Vec<u8>> {
         profile_notice::acknowledge(request).await
+    }
+
+    async fn suggest_contact(&self, account: String) -> Result<bool> {
+        let user = per_contact::viewer()?;
+        per_contact::other(&user, &account)?;
+        let result = contacts_client_api::api::Proxy(
+            Remote::new(contacts_client_api::SERVICE).timeout(0),
+        ).suggest(account, String::new(), String::new()).await?;
+        if per_contact::viewer()? != user {
+            return Err(Error::new("Account changed."));
+        }
+        Ok(result)
+    }
+
+    async fn set_chat_block(&self, account: String, blocked: bool) -> Result<bool> {
+        per_contact::set_block(account, blocked).await
     }
 
     async fn opened(&self, conv: String) -> Result<()> {
@@ -938,7 +963,7 @@ impl ApiHandler for Chat {
                 .1
                 .messages
                 .get((seq % CHUNK) as usize)
-                .filter(|msg| !msg.deleted)
+                .filter(|msg| per_contact::visible(msg))
             {
                 edges.push(Edge {
                     node: message_line(
@@ -951,6 +976,9 @@ impl ApiHandler for Chat {
                     cursor: seq.to_string(),
                 });
             }
+        }
+        if (row.group && per_contact::has_blocks()) || per_contact::blocked(row.peer) {
+            per_contact::filter_quotes(edges.iter_mut().map(|edge| &mut edge.node));
         }
         let page_info = PageInfo {
             has_next_page: end < total,
@@ -982,6 +1010,9 @@ impl ApiHandler for Chat {
             return Err(Error::new("accept the request to open what it carries"));
         }
         let id = id_of(&id)?;
+        if per_contact::has_blocks() && !engine::find(&identity, &conv, &id).await?.as_ref().is_some_and(per_contact::visible) {
+            return Err(Error::new("no such attachment"));
+        }
         store::get::<store::Attach>(&identity, &store::key_attach(&conv, &id, index))
             .await?
             .ok_or_else(|| Error::new("no such attachment"))
@@ -1041,7 +1072,7 @@ impl ApiHandler for Chat {
             let reply_preview = match &reply_to {
                 Some(target) => engine::find(&identity, &conv, target)
                     .await?
-                    .filter(|msg| !msg.deleted)
+                    .filter(|msg| per_contact::visible(msg))
                     .map(|msg| engine::preview(&msg.text)),
                 None => None,
             };
@@ -1199,7 +1230,7 @@ impl ApiHandler for Chat {
                         continue;
                     }
                     seen.push(msg.id);
-                    if msg.kind == code::TEXT {
+                    if msg.kind == code::TEXT && !per_contact::blocked(msg.from) {
                         read.entry(msg.from).or_default().push(msg.id);
                     }
                 }
@@ -1773,14 +1804,31 @@ async fn group_op(conv: String, what: What) -> Result<()> {
 mod civility;
 pub mod contact_settings;
 mod per_contact;
+mod rooms;
 mod profile_notice;
 mod calls;
 
 psibase_client_plugin::export! {
     contract: 2,
-    interfaces: [api::api::Tag, api::events::api::Tag, civility::api::Tag, civility::events::api::Tag, contact_settings::api::Tag],
+    interfaces: [api::api::Tag, api::rooms::api::Tag, api::events::api::Tag, civility::api::Tag, civility::events::api::Tag, contact_settings::api::Tag],
     tables: [contact_settings::Stored, store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
+        if matches!(
+            m.method.as_str(),
+            "prepare_room_post" | "post_to_room" | "reply_to_room" | "react_in_room" | "report_room_post" | "report_live_message" | "request_room_post" | "room_request" | "decide_room_post"
+        ) {
+            return api::rooms::api_dispatch(&rooms::Rooms, &m.method, &m.body).await;
+        }
+        if m.method == "live" {
+            let (query,): (Vec<u8>,) = psio::from_pssz(&m.body)?;
+            let enhanced = query.starts_with(api::rooms::LIVE_ENHANCED);
+            if enhanced || query.starts_with(api::rooms::LIVE) {
+                return rooms::serve(&query[4..], enhanced).await.map(|item| psio::to_pssz(&item));
+            }
+            if query.as_slice() == api::CHAT_BLOCKS {
+                return per_contact::serve_blocks().await.map(|item| psio::to_pssz(&item));
+            }
+        }
         if contact_settings::handles(&m.method, &m.body) {
             return contact_settings::dispatch(
                 &m.method,
@@ -1792,6 +1840,10 @@ psibase_client_plugin::export! {
         }
         if civility::handles(&m.method) {
             return civility::api_dispatch(&civility::Local, &m.method, &m.body).await;
+        }
+
+        if matches!(m.method.as_str(), "set_chat_block" | "suggest_contact") {
+            return api::api_dispatch(&Chat, &m.method, &m.body).await;
         }
 
         // Only normal Chat use starts the background connection. A provider

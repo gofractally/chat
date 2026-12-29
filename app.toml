@@ -27,6 +27,7 @@ media-src = "'self' blob: mediastream:"
 
 [dependencies]
 "profiles" = "Show account names and profile pictures with permission."
-"contacts" = "Choose contacts and display their nicknames with permission."
+"contacts" = "Choose contacts, display permitted nicknames and verify signed posts."
 "civility" = "Apply personal text filters when sending and reading messages."
 "veil" = "Check images before they are sent or displayed."
+"transact" = "Bind public posts to the authorizing transaction."

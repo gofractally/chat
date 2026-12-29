@@ -30,6 +30,7 @@ export const startPeer = (plugin: Pick<ChatPlugin, "call" | "on">, port: PeerPor
     /** The accounts a knock is on its way to. */
     const knocking = new Set<string>();
     const knock = async () => {
+        if (over) return;
         let out: { to: string; instance: string; bytes: Hex }[];
         try {
             out = await plugin.call("knocks_out", {});

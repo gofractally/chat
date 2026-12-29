@@ -448,6 +448,7 @@ fn an_over_long_field_deep_inside_a_message_refuses_the_whole_message() {
 #[test]
 fn pack_refuses_a_field_over_its_bound_too() {
     let long = Message {
+        statement: None,
         id: [1; 16],
         conv: [2; 16],
         sent_ms: 3,
@@ -627,6 +628,7 @@ fn every_frame_and_body_round_trips() {
     ];
     for body in bodies {
         let m = Message {
+            statement: None,
             id,
             conv: id,
             sent_ms: 1,
@@ -822,6 +824,7 @@ fn sizes_of_what_travels_fit_their_carriers() {
     )))
     .unwrap();
     let intro = Message {
+        statement: None,
         id: [1; 16],
         conv: conv::dm(alice.account, bob.account),
         sent_ms: 1,

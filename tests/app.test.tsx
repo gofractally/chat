@@ -1,4 +1,7 @@
 import { publicPhoto } from "../ui/src/lib/portrait";
+import * as publicRoom from "./public-room";
+// @ts-ignore Pinned PSIO runtime.
+import { PsszSchema } from "../ui/psio/pssz.js";
 import { opened } from "./test/common-lib";
 import { fixture } from "./portrait";
 import { fields, sources } from "./sources";
@@ -52,7 +55,7 @@ class FakeVault implements Vault {
 }
 
 /** The carriers' module: the plugin is told what the buttons mean, and everything pressed is written down. */
-const fakeRtc = (plugin: FakePlugin) => {
+const fakeRtc = (plugin: FakePlugin, lifecycle: string[] = []) => {
     const pressed: string[] = [];
     const media = new Map<Hex, CallMedia>();
     const listeners = new Set<() => void>();
@@ -64,7 +67,10 @@ const fakeRtc = (plugin: FakePlugin) => {
         listeners.forEach((l) => l());
     };
     const rtc: Rtc = {
-        start: () => () => undefined,
+        start: (_, user) => {
+            lifecycle.push("start " + user);
+            return () => { lifecycle.push("stop " + user); };
+        },
         startCall: async (start, video) => {
             const conv = typeof start === "function" ? await start() : start;
             pressed.push(`start ${video ? "video" : "audio"}`);
@@ -96,16 +102,16 @@ const wait = (ms: number) => act(async () => { await new Promise((done) => setTi
 
 type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void};
 /** `setup: false`: the first screen of an account that has no chat key is left as it is (its one button is not pressed). */
-const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; setup?: boolean } = {}): Promise<Shown> => {
+const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; setup?: boolean; introduce?: () => () => void; lifecycle?: string[] } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
     const vault = more.vault ?? new FakeVault();
-    const { rtc, pressed, set, routed } = fakeRtc(plugin);
+    const { rtc, pressed, set, routed } = fakeRtc(plugin, more.lifecycle);
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, observe(vaultSeedStore(plugin, vault, user))).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} introduce={more.introduce} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
     await settle();
     if (more.setup !== false && find("gate-setup")) await press(button("Set up Chat"));
     return { vault, pressed, setMedia: set, routed };
@@ -218,7 +224,11 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"], now: NOON });
     window.matchMedia = ((query: string) => ({ matches: narrow, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
     URL.createObjectURL = (blob: Blob) => (made.push(blobFixture(`blob:test/${made.length}.${blob.type}.${blob.size}`)), made.at(-1)!);
-    URL.revokeObjectURL = (url: string) => void revoked.push(url);
+    // A previous download may expire after 30 seconds during a later test.
+    // Track the object URLs made by this test, including duplicate revocations.
+    URL.revokeObjectURL = (url: string) => {
+        if (made.includes(url)) revoked.push(url);
+    };
 });
 afterEach(async () => {
     await act(async () => root?.unmount());
@@ -226,6 +236,263 @@ afterEach(async () => {
     URL.createObjectURL = platform.create;
     URL.revokeObjectURL = platform.revoke;
     window.matchMedia = platform.media;
+});
+
+describe("app-scoped public rooms", () => {
+    it("opens a public link without a seed, private peer presence, membership or a write", async () => {
+        const plugin = new FakePlugin();
+        let privateStarts = 0;
+        const { vault } = await show(plugin, "/rooms/oply/lobby", {
+            introduce: () => { privateStarts++; return () => {}; },
+        });
+        const receive = plugin.watching.get(publicRoom.room)!;
+        expect(receive).toBeTruthy();
+        await say(() => receive({ answer: publicRoom.waiting }));
+        expect(text(find("room-empty"))).toContain("first public post");
+        expect(find("room-input")).toBeNull();
+        expect(plugin.calls).toHaveLength(0);
+        expect(vault.opened).toBe(0);
+        expect(privateStarts).toBe(0);
+        await say(() => receive({ answer: publicRoom.latest }));
+        expect(text(document.querySelector(".room-app"))).toContain("Coinopoly");
+        expect(find("room-post")?.querySelector(".room-credit span[title]")).toBeNull();
+        expect(find("room-post")?.querySelector(".room-credit time")).toBeNull();
+        expect(text(find("room-post"))).toContain("Who wants to play?");
+        expect(find("room-post")?.id).toBe("post-9007199254740993");
+        expect(accountsIn(find("room-post"))).toEqual(["bob"]);
+        expect(quietFields()).toEqual(["message:room-input"]);
+        await type(find("room-input"), "🙂".repeat(61));
+        expect(find<HTMLButtonElement>("room-send")?.disabled).toBe(true);
+        await type(find("room-input"), "Count me in");
+        await press(find("room-send"));
+        expect(plugin.made("post_to_room")).toEqual([{owner:"oply",room:"lobby",text:"Count me in"}]);
+        expect(find<HTMLTextAreaElement>("room-input")?.value).toBe("");
+        expect(plugin.calls).toHaveLength(1);
+        await press(find("room-back"));
+        expect(plugin.watching.has(publicRoom.room)).toBe(false);
+        expect(privateStarts).toBe(1);
+        expect(find("gate-setup")).toBeTruthy();
+    });
+
+    it("links the exact public post and follows its fragment without stealing focus on updates", async () => {
+        const plugin = new FakePlugin();
+        const path = "/rooms/oply/lobby#post-9007199254740993";
+        await show(plugin, path);
+        const receive = plugin.watching.get(publicRoom.room)!;
+        expect(find("room-unavailable")).toBeNull();
+        // Sandboxed WebKit may deny focus without a user gesture. Verify which
+        // element the app actually asks the browser to focus in either case.
+        const focus = HTMLElement.prototype.focus;
+        const focused: HTMLElement[] = [];
+        HTMLElement.prototype.focus = function (options) {
+            focused.push(this);
+            focus.call(this, options);
+        };
+        try {
+            await say(() => receive({ answer: publicRoom.latest }));
+            const post = find("room-post")!;
+            expect(post.querySelector("[data-civ-link]")?.getAttribute("data-civ-link")).toBe(path);
+            expect(post.getAttribute("aria-current")).toBe("location");
+            expect(focused.at(-1)).toBe(post);
+            if (document.hasFocus()) expect(document.activeElement).toBe(post);
+            const input = find("room-input")!;
+            input.focus();
+            await say(() => receive({ answer: publicRoom.latest }));
+            expect(focused.at(-1)).toBe(input);
+            // Number rounding would make these two IDs indistinguishable.
+            await go("/rooms/oply/lobby#post-9007199254740992");
+            expect(find("room-unavailable")).toBeTruthy();
+            expect(post.hasAttribute("aria-current")).toBe(false);
+            await go(path);
+            expect(find("room-unavailable")).toBeNull();
+            expect(focused.at(-1)).toBe(post);
+        } finally { HTMLElement.prototype.focus = focus; }
+        await say(() => receive({ answer: publicRoom.closed }));
+        expect(find("room-unavailable")).toBeTruthy();
+        await go("/rooms/oply/lobby");
+        expect(find("room-unavailable")).toBeNull();
+        expect(plugin.calls).toHaveLength(0);
+    });
+
+    it("omits the public report link on the sender’s own post", async () => {
+        const plugin = new FakePlugin("bob");
+        await show(plugin, "/rooms/oply/lobby");
+        await say(() => plugin.watching.get(publicRoom.room)!({ answer: publicRoom.latest }));
+        expect(find("room-post")!.querySelector("[data-civ-link]")).toBeNull();
+        expect(find("room-post")!.querySelector(".bubble")?.getAttribute("data-civ-menu")).toBe("none");
+        await press(find("room-avatar"));
+        expect(find("room-copy-link")).toBeTruthy();
+        expect(find("person-profile")).toBeTruthy();
+        expect(find("person-block")).toBeNull();
+        expect(find("person-add")).toBeNull();
+        expect(find("room-report")).toBeNull();
+    });
+
+    it("opens the public card and suggests only the exact account to Contacts", async () => {
+        const plugin = new FakePlugin();
+        await show(plugin, "/rooms/oply/lobby");
+        await say(() => plugin.watching.get(publicRoom.room)!({ answer: publicRoom.latest }));
+        expect(find("person-profile")).toBeNull();
+        await press(find("room-avatar"));
+        await press(find("person-profile"));
+        expect(opened).toEqual([["profiles", "/?account=bob"]]);
+        await press(find("room-avatar"));
+        await press(find("person-add"));
+        expect(plugin.made("suggest_contact")).toEqual([{ account: "bob" }]);
+        expect(plugin.made("people_in_contacts")).toEqual([]);
+        expect(find("room-report")).toBeNull();
+    });
+
+    it("blocks only on confirmation, handles live updates, and restores the room after unblocking", async () => {
+        const plugin = new FakePlugin();
+        await show(plugin, "/rooms/oply/lobby");
+        const receive = plugin.watching.get(publicRoom.room)!;
+        await say(() => receive({ answer: publicRoom.latest }));
+        await press(find("room-avatar"));
+        await press(find("person-block"));
+        expect(plugin.made("set_chat_block")).toHaveLength(0);
+        await press(find("confirm-block"));
+        expect(plugin.made("set_chat_block")).toEqual([{ account: "bob", blocked: true }]);
+        expect(find("room-post")).toBeNull();
+        await say(() => receive({ answer: publicRoom.latest }));
+        expect(find("room-post")).toBeNull();
+        await press(find("blocked-accounts"));
+        await press(find("person-unblock"));
+        expect(find("room-post")).toBeTruthy();
+        expect(find("blocked-accounts")).toBeNull();
+        expect(plugin.made("set_chat_block").at(-1)).toEqual({ account: "bob", blocked: false });
+    });
+
+    it("opens a quiet bubble and signs a reply or reaction against its exact u64 ID", async () => {
+        const plugin = new FakePlugin();
+        await show(plugin, "/rooms/oply/lobby");
+        const receive = plugin.watching.get(publicRoom.room)!;
+        await say(() => receive({ answer: publicRoom.latest }));
+        const bubble = find("room-post")!.querySelector(".bubble");
+        expect(find("room-post")!.querySelector("time")).toBeNull();
+        await press(bubble);
+        expect(find("room-reply")).toBeTruthy();
+        expect(find("person-block")).toBeNull();
+        expect(all("room-emoji").length).toBe(6);
+        await press(all("room-emoji")[1]);
+        const ref = { owner: "oply", room: "lobby", target: "9007199254740993" };
+        expect(plugin.made("react_in_room")).toEqual([{ ...ref, emoji: 2 }]);
+        await press(bubble);
+        await press(find("room-reply"));
+        expect(text(find("replying-to"))).toContain("Who wants to play?");
+        await type(find("room-input"), "I can play");
+        await press(find("room-send"));
+        expect(plugin.made("reply_to_room")).toEqual([{ ...ref, text: "I can play" }]);
+        expect(find("replying-to")).toBeNull();
+        expect(plugin.made("post_to_room")).toHaveLength(0);
+    });
+
+    it("keeps a reply draft when the quoted message leaves the window", async () => {
+        const plugin = new FakePlugin();
+        await show(plugin, "/rooms/oply/lobby");
+        const receive = plugin.watching.get(publicRoom.room)!;
+        await say(() => receive({ answer: publicRoom.latest }));
+        await press(find("room-post")!.querySelector(".bubble"));
+        await press(find("room-reply"));
+        await type(find("room-input"), "A private thought");
+        await say(() => { plugin.blocked.add("bob"); plugin.publishBlocks(); });
+        expect(find<HTMLButtonElement>("room-send")?.disabled).toBe(true);
+        expect(text()).not.toContain("Who wants to play?");
+        await press(find("cancel-room-reply"));
+        expect(find<HTMLTextAreaElement>("room-input")?.value).toBe("A private thought");
+        expect(plugin.made("post_to_room")).toHaveLength(0);
+    });
+
+    it("groups by author and day, preserves origin changes and targets one exact post from the timestamp or avatar", async () => {
+        const plugin = new FakePlugin();
+        await show(plugin, "/rooms/oply/lobby");
+        const snapshot = new PsszSchema({
+            u8: { Int: { bits: 8, isSigned: false } },
+            u32: { Int: { bits: 32, isSigned: false } },
+            u64: { Int: { bits: 64, isSigned: false } },
+            text: { Custom: { id: "utf8", type: { List: "u8" } } },
+            post: { Tuple: ["u64", "text", "text", "u32", "text", "u64", { List: { Tuple: ["text", "u8"] } }] },
+        }).type({ Tuple: ["u8", "u8", { List: "post" }] });
+        const now = Math.floor(new Date(2026, 0, 12, 12).getTime() / 1000);
+        const id = 9007199254740993n;
+        const rows = [
+            [id, "bob", "oply", now, "First message"],
+            [id + 1n, "bob", "oply", now + 10, "Second message"],
+            [id + 2n, "bob", "courier", now + 20, "Another source"],
+            [id + 3n, "bob", "oply", now + 86400, "Tomorrow"],
+            [id + 4n, "alice", "chat", now + 86410, "Reply"],
+        ].map(row => [...row, 0n, []]);
+        const receive = plugin.watching.get(publicRoom.room)!;
+        await say(() => receive({ answer: snapshot.encode([1, 0, rows]) }));
+        const posts = all("room-post");
+        expect(document.querySelectorAll(".room li time").length).toBe(1);
+        expect(posts.map(el => !!find("room-avatar", el))).toEqual([false, false, true, true, true]);
+        expect(posts.map(el => !!el.querySelector(".room-sender:not(.continued)"))).toEqual([true, false, true, true, true]);
+        expect(text(posts[2].querySelector(".room-credit [title='@courier']"))).toBe("via courier");
+        expect(posts[1].querySelector(".bubble")?.getAttribute("data-civ-menu")).toBe("true");
+        const saved = window.Civility;
+        const drafts: unknown[] = [];
+        window.Civility = { report: async draft => { drafts.push(draft); return true; } };
+        try {
+            await press(find("room-time", posts[1]));
+            expect(posts[1].hasAttribute("data-actions")).toBe(true);
+            expect(text(document.querySelector("[role=menu]"))).not.toContain("Second message");
+            await key(find("room-report"), { key: "Escape" });
+            expect(find("room-report")).toBeNull();
+            await press(posts[1].querySelector(".bubble"));
+            await press(find("room-report"));
+            await press(find("room-avatar", posts[2]));
+            expect(posts[2].hasAttribute("data-actions")).toBe(true);
+            await press(find("room-report"));
+            expect(drafts).toEqual([id + 1n, id + 2n].map(seq => {
+                const item = "rooms/oply/lobby#post-" + seq;
+                return { author: "bob", scope: "message", item, path: "/" + item };
+            }));
+            await press(find("room-time", posts[0]));
+            await say(() => receive({ answer: snapshot.encode([1, 0, rows.slice(1)]) }));
+            expect(find("room-report")).toBeNull();
+            expect(drafts).toHaveLength(2);
+        } finally { window.Civility = saved; }
+    });
+
+    it("cancels a room on dock navigation and isolates drafts and stale updates", async () => {
+        const plugin = new FakePlugin();
+        await show(plugin, "/rooms/oply/lobby");
+        const old = plugin.watching.get(publicRoom.room)!;
+        await say(() => old({ answer: publicRoom.latest }));
+        await type(find("room-input"), "Draft for the lobby");
+        await go("/rooms/market/offers");
+        expect(plugin.watching.has(publicRoom.room)).toBe(false);
+        const next = [...plugin.watching.values()][0];
+        // The same oply post needs attribution in another service's room.
+        await say(() => next({ answer: publicRoom.latest }));
+        expect(text(find("room-post")!.querySelector('.room-credit [title="@oply"]'))).toBe("via oply");
+        await say(() => next({ answer: publicRoom.closed }));
+        await say(() => old({ answer: publicRoom.latest }));
+        expect(text()).toContain("room is closed");
+        expect(find("room-input")).toBeNull();
+        await go("/rooms/oply/lobby");
+        await say(() => plugin.watching.get(publicRoom.room)!({ answer: publicRoom.latest }));
+        expect(find<HTMLTextAreaElement>("room-input")?.value).toBe("");
+        expect(find("room-post")?.querySelector(".room-credit span[title]")).toBeNull();
+        expect(plugin.calls).toHaveLength(0);
+    });
+
+    it("shows guests the public feed and rejects malformed room addresses before subscribing", async () => {
+        const plugin = new FakePlugin("");
+        await show(plugin, "/rooms/oply/bad--room");
+        expect(text()).toContain("Check the room link");
+        expect(plugin.watching.size).toBe(0);
+        await go("/rooms/oply/lobby");
+        await say(() => plugin.watching.get(publicRoom.room)!({ answer: publicRoom.latest }));
+        expect(find("room-post")).toBeTruthy();
+        expect(find("room-input")).toBeNull();
+        expect(text()).toContain("Sign in to Home to post");
+        await go("/rooms/%23abcdefghijklm/lobby");
+        await say(() => [...plugin.watching.values()][0]({ answer: publicRoom.latest }));
+        expect(find("room-post")!.querySelector("[data-civ-link]")).toBeNull();
+        expect(plugin.calls).toHaveLength(0);
+    });
 });
 
 // ------------------------------------------------------------------ the list
@@ -375,6 +642,46 @@ describe("a conversation", () => {
         expect(find("state", bubbles()[0])).toBeNull();
         expect(text(find("conv-title"))).toBe("Bobby");
         expect(accountsIn(document.querySelector(".conv-head"))).toEqual(["bob"]);
+    });
+
+    it("keeps blocked content out of direct conversations, previews and calls", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await press(find("message-avatar", bubbles().at(-1)!));
+        expect(find("person-add")).toBeTruthy();
+        expect(find("person-profile")).toBeTruthy();
+        await press(find("person-block"));
+        await press(find("confirm-block"));
+        expect(find("conversation-blocked")).toBeTruthy();
+        expect(row(1)).toBeNull();
+        expect(find("call-audio")).toBeNull();
+        expect(text()).not.toContain("lunch?");
+        await say(() => { plugin.blocked.clear(); plugin.publishBlocks(); });
+        expect(bubbles().length).toBe(4);
+    });
+
+    it("groups consecutive private messages and reports only the chosen ID", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const [, mine, first, last] = bubbles();
+        expect(find("message-avatar", first)).toBeNull();
+        expect(find("message-avatar", mine)).toBeNull();
+        expect(first.querySelector(".text")?.getAttribute("data-civ-menu")).toBe("true");
+        expect(find("message-report")).toBeNull();
+        const saved = window.Civility;
+        const calls: unknown[] = [];
+        window.Civility = { report: async args => { calls.push(args); return true; } };
+        try {
+            await press(find("message-avatar", last));
+            await press(find("message-report", last));
+            expect(first.querySelector("time")).toBeNull();
+            await press(first.querySelector(".text"));
+            expect(first.querySelector("time")).toBeTruthy();
+            await press(find("message-report", first));
+            expect(calls).toEqual([last, first].map(row => ({
+                author: "bob", item: row.dataset.mid, scope: "message",
+            })));
+        } finally { window.Civility = saved; }
     });
 
     it("sends what was written, and the bubble goes from sending to sent when the plugin says it changed", async () => {
@@ -1650,6 +1957,38 @@ describe("the account's chat key", () => {
         expect(find("gate-starting")).toBeTruthy();
         expect(plugin.calls).toEqual([]);
     });
+
+    for (const [transition, next] of [
+        ["plugin restart", { session: 2, user: "alice", status: "starting" }],
+        ["account switch", { session: 1, user: "bob", status: "starting" }],
+        ["sign-out", { session: 1, user: "", status: "stale" }],
+    ] as const) {
+        it("keeps the direct channel through node reconnects and closes it on " + transition, async () => {
+            const plugin = new FakePlugin("alice");
+            type State = ReturnType<FakePlugin["state"]>;
+            let tell!: (state: State) => void;
+            plugin.onState = (handler) => {
+                tell = handler;
+                handler(plugin.state());
+                return () => {};
+            };
+            const lifecycle: string[] = [];
+            await show(plugin, "/", { lifecycle });
+            const shell = find("shell");
+            expect(shell).toBeTruthy();
+            for (const status of ["stale", "starting", "stale", "starting", "live"] as const) {
+                // Separate renders reproduce the host's retry timer.
+                await act(async () => tell({ ...plugin.state(), status }));
+                await settle();
+                expect(find("shell") === shell).toBe(true);
+                expect(lifecycle).toEqual(["start alice"]);
+            }
+            await act(async () => tell({ ...plugin.state(), ...next }));
+            await settle();
+            expect(find("shell")).toBeNull();
+            expect(lifecycle).toEqual(["start alice", "stop alice"]);
+        });
+    }
 
     it("an account that has not opened its chat key on this device is told who knocked, and nothing else", async () => {
         const plugin = new FakePlugin("alice");

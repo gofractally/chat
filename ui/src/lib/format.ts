@@ -1,5 +1,8 @@
 // The page's own words for a time, a day and a size.
 
+/** Only an actual lull needs a timestamp in the flow of messages. */
+export const timeGap = (before: number, after: number) => after - before >= 15 * 60_000;
+
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
 /** Which day a moment is in, as a key: two messages of one local day have the same. */

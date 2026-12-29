@@ -127,7 +127,7 @@ async fn line_of(identity: &Identity, conv: &Id) -> Result<Option<Line>> {
             .1
             .messages
             .get((seq % CHUNK) as usize)
-            .filter(|msg| msg.from != me && !msg.deleted)
+            .filter(|msg| msg.from != me && !msg.deleted && !crate::per_contact::blocked(msg.from))
         else {
             continue;
         };
@@ -205,6 +205,7 @@ pub async fn now() -> Result<(String, Badge)> {
     });
     kept::learn_of(others).await?;
     let mut notices: Vec<Notice> = Vec::new();
+    let mut count = waiting.len() as u32;
     for conv in &waiting {
         let line = match with(|core| core.noticed.get(conv).cloned()) {
             Some(line) => line,
@@ -214,6 +215,9 @@ pub async fn now() -> Result<(String, Badge)> {
                 line
             }
         };
+        if line.is_none() && crate::per_contact::has_blocks() {
+            count -= 1;
+        }
         let notice = with(|core| {
             let (row, line) = (core.convs.get(conv)?, line?);
             Some(Notice {
@@ -231,7 +235,7 @@ pub async fn now() -> Result<(String, Badge)> {
     // every device.
     notices.sort_by(|a, b| b.id.cmp(&a.id).then_with(|| a.path.cmp(&b.path)));
     notices.dedup_by_key(|notice| notice.id);
-    Ok((user, Badge::of(waiting.len() as u32, notices)?))
+    Ok((user, Badge::of(count, notices)?))
 }
 
 thread_local! {

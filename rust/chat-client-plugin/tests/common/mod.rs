@@ -36,7 +36,8 @@ use std::thread::JoinHandle;
 
 pub const VIEW: &str = "chat/view";
 /// The network's id, in hex, as a host gives it at login.
-pub const CHAIN_ID: &str = "c0ffee";
+pub mod vault;
+pub use vault::CHAIN_ID;
 
 pub fn account(name: &str) -> u64 {
     psibase::AccountNumber::from_exact(name).unwrap().value
@@ -607,6 +608,10 @@ impl Host {
                 let id = envelope.request;
                 // Another app's plugin, through the broker.
                 match envelope.to.as_str() {
+                    "contacts" if matches!(envelope.method.as_str(), "verify_app" | "signing_key") => {
+                        broker::reply(plugin, id, OK, vault::directory(&envelope));
+                        continue;
+                    }
                     "civility" => {
                         assert_eq!(envelope.method, "moderate");
                         let _: (String, String, String, String, bool) =
@@ -690,6 +695,7 @@ impl Host {
                     envelope.to
                 );
                 let body = match envelope.method.as_str() {
+                    "app_sign" => vault::app_sign(&self.user, &envelope),
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         self.reads.push((a.table.clone(), a.key.clone()));

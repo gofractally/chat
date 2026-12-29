@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "interfaces": {
+    "contacts": {
+      "sha256": "16f877dcfa87c534fa90accc82ccb2f422f39d5b10843022c835cb58bdaf029b",
+      "methods": [
+        "verifyApp"
+      ]
+    }
+  },
+  "libraries": {}
+}

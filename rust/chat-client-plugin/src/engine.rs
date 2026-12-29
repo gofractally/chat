@@ -11,7 +11,8 @@
 //! that changes the store runs under [`lock`]: a view's command and the
 //! handling of one incoming envelope never mix. The lock is not held while
 //! a transaction is signed, during a pause, or while another app's plugin
-//! is asked.
+//! is asked. Vault's app statements are part of accepting or sealing a private
+//! message, so they are serialized with that message's state change.
 
 use crate::answers::{self, KeyRow, Known};
 use crate::carrier::{self, Carried, Route};
@@ -333,7 +334,7 @@ pub fn knocks_of_me(say: crate::Words) -> Vec<String> {
     with(|core| {
         core.knocks
             .iter()
-            .filter(|(at, _)| *at == core.me)
+            .filter(|(at, from)| *at == core.me && !crate::per_contact::blocked(*from))
             .map(|(_, from)| say(*from))
             .collect()
     })
@@ -1682,12 +1683,35 @@ async fn place_inner(
     if matches!(message.body, Body::Call(_)) {
         return Ok(Placed::Dropped("a call signal is not mail"));
     }
+    // A valid transport signature alone is insufficient for new content.
+    // Do this before accepting, deduplicating, rendering or replicating it.
+    if message.requires_statement() {
+        let Some(proof) = message.statement.as_ref() else {
+            return Ok(Placed::Dropped("missing Vault signature"));
+        };
+        let Ok(payload) = message.statement_bytes() else {
+            return Ok(Placed::Dropped("malformed signed message"));
+        };
+        if !crate::statement::verify(&name(from), "chat", PRIVATE_CONTEXT, &payload, proof).await? {
+            return Ok(Placed::Dropped("invalid Vault signature"));
+        }
+    }
     *accepted = Some(message.id);
     let env = store::key_env(from, &message.id);
     if store::get::<store::Env>(identity, &env).await?.is_some() {
         return Ok(Placed::Dropped(COPY));
     }
     let conv = message.conv;
+    // A local block is a content policy, independent of accepting or
+    // declining a whole conversation. Keep signed group operations intact
+    // so membership, removals and future key recipients stay current.
+    if from != me
+        && crate::per_contact::blocked(from)
+        && matches!(message.body, Body::Text(_) | Body::Missed(_) | Body::React(_))
+    {
+        store::put::<store::Env>(identity, &env, &[]).await?;
+        return Ok(Placed::Dropped("blocked in Chat"));
+    }
     if with(|core| core.flag(&state_key("block", &conv))) {
         store::put::<store::Env>(identity, &env, &[]).await?;
         return Ok(Placed::Dropped("its conversation was declined"));
@@ -1955,7 +1979,7 @@ async fn incoming_text(
     let reply_preview = match &text.reply_to {
         Some(target) => find(identity, &conv, target)
             .await?
-            .filter(|msg| !msg.deleted)
+            .filter(|msg| crate::per_contact::visible(msg))
             .map(|msg| preview(&msg.text)),
         None => None,
     };
@@ -2540,6 +2564,21 @@ fn retry_held<'a>(identity: &'a Identity) -> Pin<Box<dyn Future<Output = Result<
 
 // ----------------------------------------------------------------- sending
 
+const PRIVATE_CONTEXT: &[u8] = b"chat.private-message.v1";
+
+/// Called only on locally composed content, never on a forwarded envelope.
+/// Held messages preserve the proof made when the user composed the message.
+pub(crate) async fn sign_content(message: &mut Message) -> Result<()> {
+    if message.requires_statement() && message.statement.is_none() {
+        let payload = message.statement_bytes()
+            .map_err(|_| Error::new("that message exceeds Chat's size limits"))?;
+        let proof = crate::statement::sign(PRIVATE_CONTEXT, &payload).await?;
+        message.statement = Some(proof.try_into()
+            .map_err(|_| Error::new("invalid Vault signature size"))?);
+    }
+    Ok(())
+}
+
 /// `message`, sealed to the pinned keys of `to` and to the user's own
 /// (the slot of its other devices), packed.
 pub(crate) fn seal_packed(
@@ -2547,6 +2586,9 @@ pub(crate) fn seal_packed(
     to: &[Account],
     message: &Message,
 ) -> Result<Vec<u8>> {
+    if message.requires_statement() && message.statement.is_none() {
+        return Err(Error::new("cannot seal a message without a Vault signature"));
+    }
     let (me, version) = with(|core| (core.me, core.my_version()));
     let too_large = || {
         Error::new("that is too large to send: a message and its attachments are at most 256 KiB")
@@ -2694,6 +2736,9 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
     };
     match message {
         ChatWire::Knock(knock) => {
+            if crate::per_contact::blocked(from) {
+                return Ok(());
+            }
             let Some(sender) = chain_pin(from, knock.knock.from_version).await? else {
                 return Ok(());
             };
@@ -2797,12 +2842,14 @@ pub async fn send_body(
     if version == 0 {
         return Err(Error::new("publish your chat keys first"));
     }
-    let message = Message {
+    let mut message = Message {
         id: rand::bytes::<16>()?,
         conv: *conv,
         sent_ms: send_time(identity, conv).await?,
         body,
+        statement: None,
     };
+    sign_content(&mut message).await?;
     // (What a receipt or a reaction says reaches the user's other devices as state, not as this envelope.)
     let for_own = !matches!(message.body, Body::Receipt(_) | Body::React(_));
     if to.is_empty() {
@@ -2958,9 +3005,15 @@ pub async fn release_held(identity: &Identity) -> Result<bool> {
             }
             continue;
         }
-        let sealed = wire::unpack::<Message>(&out.bytes)
-            .map_err(|_| Error::new("the message kept on this device is not what was written"))
-            .and_then(|message| seal_packed(identity, &out.to, &message));
+        let sealed = match wire::unpack::<Message>(&out.bytes) {
+            Ok(mut message) => {
+                // A draft queued before the upgrade has no Vault proof yet.
+                // Leave it queued if the signer is temporarily unavailable.
+                sign_content(&mut message).await?;
+                seal_packed(identity, &out.to, &message)
+            }
+            Err(_) => Err(Error::new("the message kept on this device is not what was written")),
+        };
         let bytes = match sealed {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -3296,6 +3349,7 @@ async fn take_work(identity: &Identity) -> Result<Vec<Item>> {
                 read: row.read.clone(),
             });
             let message = Message {
+                statement: None,
                 id: rand::bytes::<16>()?,
                 conv: row.conv,
                 sent_ms: pcp::now_ms(),
@@ -3610,6 +3664,7 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
     let identity = Rc::new(Identity::from_seed(&seed, &chain_id()));
     let _guard = lock().await;
 
+    crate::per_contact::load_blocks().await?;
     let devices = pcp::Table::<store::Device>::new();
     let device: Id = match devices
         .get(&user)

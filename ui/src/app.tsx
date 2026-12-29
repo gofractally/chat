@@ -6,7 +6,7 @@
 // module of their own.
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 import { type RouteObject, RouterProvider } from "../vendor/router.mjs";
 
 import { ChatProvider } from "./hooks/use-chat";
@@ -15,15 +15,25 @@ import { ConversationPage } from "./pages/conversation";
 import { Gate, Starting } from "./pages/gate";
 import { InfoPage } from "./pages/info";
 import { NewGroup, NewMessage, Recipient } from "./pages/new";
+import { PublicRoom } from "./pages/public-room";
 import { Nothing, Shell } from "./pages/shell";
 import type { ChatPlugin } from "./plugin";
 import type { Rtc } from "./rtc/types";
 
-/** The addresses: `/` the list (and, wide, the list beside what is open), a conversation, its sheet, the two "new". */
+// Public routes go straight to Chat's rooms provider. They never mount the
+// private inbox, ask for a seed or start the direct-message introducer.
+const Runtime = createContext<AppProps | null>(null);
+function RoomRoute() {
+    const { plugin } = useContext(Runtime)!;
+    return <PublicRoom plugin={plugin} />;
+}
+
 export const routes: RouteObject[] = [
+    { path: "/rooms/:owner/:room", element: <RoomRoute /> },
+    { path: "/rooms/*", element: <RoomRoute /> },
     {
         path: "/",
-        element: <Shell />,
+        element: <PrivateChat />,
         children: [
             { path: "", element: <Nothing /> },
             { path: "new", element: <NewMessage /> },
@@ -42,6 +52,7 @@ export type AppProps = {
     plugin: ChatPlugin;
     rtc: Rtc;
     router: Router;
+    introduce?: () => () => void;
     /** Where the account's chat seed is kept (./identity.ts `vaultSeedStore`). */
     seeds: (account: string) => SeedStore;
     /** The person pressed the one button of a request another app must decide (common-lib `proceed`). */
@@ -78,15 +89,27 @@ const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
     );
 };
 
-export const App = ({ plugin, rtc, router, seeds, onProceed }: AppProps) => {
+export const App = (props: AppProps) => (
+    <Runtime.Provider value={props}>
+        <RouterProvider router={props.router} />
+    </Runtime.Provider>
+);
+
+function PrivateChat() {
+    const { plugin, rtc, seeds, onProceed, introduce } = useContext(Runtime)!;
+    useEffect(() => introduce?.(), [introduce]);
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
-    /** Signed in: the account; nobody: ""; not known yet: undefined. */
-    const user = state.status === "starting" ? undefined : state.user;
+    const [identity, setIdentity] = useState<{ user: string; session: number; is: Identity } | null>(null);
+    // Home also sends "starting" while its node socket reconnects. Keep the
+    // existing RTC provider mounted only for this same unlocked session.
+    // A sign-out, switched account or restarted plugin still clears the page.
+    const continuing = state.session !== 0 && !!state.user && identity?.is.kind === "ready" &&
+        identity.user === state.user && identity.session === state.session;
+    const user = state.status === "starting" && !continuing ? undefined : state.user;
 
     // THE CHAT KEY: asked for when the account is known, again when the plugin says its status changed, and again
     // when the session the page talked to is over (another account; the plugin started again).
-    const [identity, setIdentity] = useState<{ user: string; session: number; is: Identity } | null>(null);
     const [busy, setBusy] = useState(false);
     const [asked, setAsked] = useState(0);
     const running = useRef(false);
@@ -171,7 +194,7 @@ export const App = ({ plugin, rtc, router, seeds, onProceed }: AppProps) => {
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
         <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} behind={behindOf(state)} proceed={onProceed}>
-            <RouterProvider router={router} />
+            <Shell />
         </ChatProvider>
     );
 };

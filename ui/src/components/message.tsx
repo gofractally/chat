@@ -5,10 +5,12 @@
 //
 // The text is drawn as the characters it is: nothing in it is a link, a
 // picture or an account's name, whatever it looks like.
-import { CornerUpLeft, Download, MoreHorizontal, Phone, Video, PhoneMissed, RotateCw, ShieldAlert, SmilePlus, Trash2 } from "../../vendor/icons.mjs";
-import { Fragment, memo, useState } from "react";
+import { CornerUpLeft, Download, Phone, Video, PhoneMissed, RotateCw, ShieldAlert, SmilePlus, Trash2 } from "../../vendor/icons.mjs";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 
+import { PersonActions } from "./people-actions";
 import { Account } from "./account";
+import { Face } from "./face";
 import { blobUrl, useBlobUrl } from "../hooks/use-blob";
 import { useChat } from "../hooks/use-chat";
 import { isPicture } from "../lib/attachments";
@@ -124,28 +126,73 @@ export type MessageProps = {
     line: MessageLine;
     /** A group: who wrote each message of somebody else's is said. */
     group: boolean;
-    /** A request that was not accepted: the text only; nothing attached is drawn or asked for, and nothing can be done to it. */
+    showTime: boolean;
+    first: boolean;
+    last: boolean;
+    avatar?: string;
+    /** A request offers person and report actions only. No attachment is fetched or drawn. */
     request: boolean;
     onReply: (line: MessageLine) => void;
     onJump: (id: Hex) => void;
     onError: (text: string) => void;
 };
 
-export const Message = memo(({ conv, line, group, request, onReply, onJump, onError }: MessageProps) => {
+export const Message = memo(({ conv, line, group, showTime, first, last, avatar, request, onReply, onJump, onError }: MessageProps) => {
     const { plugin, user } = useChat();
     const [open, setOpen] = useState(false);
     const [who, setWho] = useState(false);
     const [sure, setSure] = useState(false);
+    const row = useRef<HTMLLIElement>(null);
+    const trigger = useRef<HTMLButtonElement | null>(null);
+    const toggle = (event: React.MouseEvent<HTMLButtonElement>) => {
+        trigger.current = event.currentTarget;
+        setOpen(!open);
+        setSure(false);
+    };
+    useEffect(() => {
+        if (!open) return;
+        const dismiss = (e: Event) => {
+            if (!row.current?.contains(e.target as Node)) setOpen(false);
+        };
+        const escape = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setOpen(false);
+                trigger.current?.focus();
+            }
+        };
+        document.addEventListener("pointerdown", dismiss);
+        document.addEventListener("focusin", dismiss);
+        document.addEventListener("keydown", escape);
+        return () => {
+            document.removeEventListener("pointerdown", dismiss);
+            document.removeEventListener("focusin", dismiss);
+            document.removeEventListener("keydown", escape);
+        };
+    }, [open]);
     if (line.kind !== "text") return <SystemLine line={line} />;
+    const report = () => {
+        setOpen(false);
+        // Never disclose private text, attachment bytes, or private links.
+        if (!window.Civility) return onError("Civility is unavailable.");
+        void window.Civility.report({ author: line.from, scope: "message", item: line.id })
+            .catch(e => onError(why(e)));
+    };
     const act = (run: Promise<unknown>) => void run.catch((e) => onError(why(e)));
     const react = (emoji: string, on: boolean) => {
         setOpen(false);
         act(plugin.call("react", { conv, target: line.id, emoji, on }));
     };
     return (
-        <li className={line.mine ? "msg mine" : "msg"} data-testid="message" data-mid={line.id} data-state={line.mine ? line.state : undefined}>
-            <div className="bubble">
-                {group && !line.mine && (
+        <li ref={row} className={line.mine ? "msg mine" : "msg"} data-first={first} data-last={last} data-testid="message" data-mid={line.id} data-state={line.mine ? line.state : undefined}>
+            {!line.mine && last && <button type="button" className="msg-avatar" data-testid="message-avatar"
+                aria-label={"Message actions for " + line.from} aria-expanded={open} onClick={toggle}>
+                <Face account={line.from} avatar={avatar} size={32} />
+            </button>}
+            <div className="bubble" onClick={event => {
+                if ((event.target as Element).closest("button, a, .civility-caption") || window.getSelection()?.isCollapsed === false) return;
+                event.currentTarget.querySelector<HTMLButtonElement>(".meta")?.click();
+            }}>
+                {group && first && !line.mine && (
                     <span className="from">
                         <Account name={line.from} />
                     </span>
@@ -155,32 +202,28 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
                         <CornerUpLeft aria-hidden /> <span data-civility="preview">{line.reply_preview ?? "A message"}</span>
                     </button>
                 )}
-                {line.text && <p className="text" data-civility="message" data-civ-author={line.from} data-civ-item={line.mine ? "" : line.id}>{line.text}</p>}
+                {line.text && <p className="text" data-civility="message" data-civ-menu={line.mine ? "none" : "true"} data-civ-author={line.from} data-civ-item={line.mine ? "" : line.id}>{line.text}</p>}
                 {!request && line.attachments.length > 0 && (
                     <div className="attached">
                         {line.attachments.map((at) => (isPicture(at.mime) ? <Picture key={at.index} conv={conv} id={line.id} at={at} /> : <FileChip key={at.index} conv={conv} id={line.id} at={at} />))}
                     </div>
                 )}
-                <span className="meta">
-                    <time>{clock(ms(line.sent_ms))}</time>
+                <button type="button" className="meta" data-testid={request ? "request-time" : "message-more"}
+                    aria-label={"Message actions at " + clock(ms(line.sent_ms))} aria-expanded={open} onClick={toggle}>
+                    {(open || showTime) && <time>{clock(ms(line.sent_ms))}</time>}
                     {line.mine && (
                         <span className="state" data-testid="state" title={line.note || undefined}>
                             {STATE_WORDS[line.state] ?? line.state}
                             {(line.state === "failed" || line.state === "waiting") && line.note ? `: ${line.note}` : ""}
                         </span>
                     )}
-                </span>
+                </button>
                 {line.mine && line.state === "failed" && (
                     <button type="button" className="btn retry" data-testid="retry" onClick={() => act(plugin.call("retry", { conv, id: line.id }))}>
                         <RotateCw aria-hidden /> Try again
                     </button>
                 )}
             </div>
-            {!request && (
-                <button type="button" className="icon-btn more" aria-label="Message actions" aria-expanded={open} data-testid="message-more" onClick={() => (setOpen(!open), setSure(false))}>
-                    <MoreHorizontal aria-hidden />
-                </button>
-            )}
             {line.reactions.length > 0 && (
                 <div className="reactions" data-testid="reactions">
                     {line.reactions.map((r) => {
@@ -207,6 +250,8 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
             )}
             {open && (
                 <div className="actions" data-testid="message-actions" role="group" aria-label="Message actions">
+
+                    {!request && <>
                     <span className="pick">
                         <SmilePlus aria-hidden />
                         {REACTIONS.map((emoji) => {
@@ -230,6 +275,10 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
                             <Trash2 aria-hidden /> Delete for me
                         </button>
                     )}
+                    </>}
+                    {!line.mine && trigger.current?.classList.contains("msg-avatar") &&
+                        <PersonActions account={line.from} close={() => setOpen(false)} />}
+                    {!line.mine && <button type="button" className="btn" data-testid="message-report" onClick={report}>Report</button>}
                 </div>
             )}
         </li>

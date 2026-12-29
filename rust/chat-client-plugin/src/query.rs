@@ -371,14 +371,14 @@ impl Root {
             }));
         }
         let me = with(|core| core.me);
-        let edges: Vec<Edge<MessageLine, u32>> = (start..end)
+        let mut edges: Vec<Edge<MessageLine, u32>> = (start..end)
             .filter_map(|seq| {
                 // (What was deleted for the user keeps its number and is not a line.)
                 let msg = reader
                     .chunk(&id, seq / CHUNK)?
                     .messages
                     .get((seq % CHUNK) as usize)
-                    .filter(|msg| !msg.deleted)?;
+                    .filter(|msg| crate::per_contact::visible(msg))?;
                 let node = crate::message_line(
                     msg.clone(),
                     engine::time_of(&id, msg),
@@ -389,6 +389,9 @@ impl Root {
                 Some(Edge { node, cursor: seq })
             })
             .collect();
+        if (row.group && crate::per_contact::has_blocks()) || crate::per_contact::blocked(row.peer) {
+            crate::per_contact::filter_quotes(edges.iter_mut().map(|edge| &mut edge.node));
+        }
         if edges
             .iter()
             .any(|edge| edge.node.state == api::state::SENDING)

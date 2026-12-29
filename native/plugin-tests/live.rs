@@ -215,6 +215,8 @@ fn contacts_can_watch_and_edit_while_chat_stays_offline_and_locked() {
         };
         let before = read(host);
         assert_eq!(before.text(3), "Chat is locked");
+        assert_eq!(before.values.len(), 5);
+        assert_eq!(before.number(5), 0);
         let edit = Edit {
             account: LONG.into(),
             revision: before.revision,
@@ -240,6 +242,126 @@ fn contacts_can_watch_and_edit_while_chat_stays_offline_and_locked() {
         host.withdraw(request);
     });
     open(&me, STATUS).cold_start(&me);
+}
+
+#[test]
+fn chat_blocks_are_live_local_and_only_accessible_from_its_own_view() {
+    use chat_client_plugin::contact_settings::{Edit, Snapshot, Value};
+    both(|user| {
+        let world = World::new();
+        world.account(user);
+        world.account(LONG);
+        let me = Peer::start(&world.chain, user, Store::default());
+        me.on(|host| {
+            let query = chat_client_api::CHAT_BLOCKS;
+            assert_eq!(query, b"CB01");
+            for (origin, sender) in [
+                ("contacts", "contacts"),
+                ("shop", "shop/view"),
+                ("chat", "shop/view"),
+                ("shop", VIEW),
+            ] {
+                let denied = host.open(origin, sender, query.to_vec());
+                assert!(host.items(denied).is_empty());
+                assert!(host.ended.contains_key(&denied));
+                assert!(host
+                    .raw_from(
+                        origin,
+                        sender,
+                        "set_chat_block",
+                        psio::to_pssz(&(LONG.to_string(), true))
+                    )
+                    .is_err());
+                assert!(host
+                    .raw_from(
+                        origin,
+                        sender,
+                        "suggest_contact",
+                        psio::to_pssz(&(LONG.to_string(),))
+                    )
+                    .is_err());
+            }
+            assert_eq!(host.contacts_asked, 0);
+        });
+
+        for myself in [user.to_string(), worded(user)] {
+            assert!(me
+                .try_call::<_, bool>("set_chat_block", (myself.clone(), true))
+                .is_err());
+            assert!(me
+                .try_call::<_, bool>("suggest_contact", (myself,))
+                .is_err());
+        }
+        let request = me.on(|host| host.open("chat", VIEW, b"CB01".to_vec()));
+        let read = || {
+            me.on(move |host| {
+                let items = host.items(request);
+                assert_eq!(items.len(), 1, "{items:?}");
+                psio::from_pssz::<Vec<String>>(&items[0].answer).unwrap()
+            })
+        };
+        assert!(read().is_empty());
+        assert!(me.call::<_, bool>("set_chat_block", (worded(LONG), true)));
+        assert_eq!(read(), [LONG]);
+        let settings: Snapshot = me.call("contact_settings", (LONG.to_string(),));
+        assert_eq!(settings.number(5), 1);
+        let edit = Edit {
+            account: LONG.to_string(),
+            revision: settings.revision,
+            value: Value {
+                id: 5,
+                number: 0,
+                ..Default::default()
+            },
+        };
+        me.on(move |host| {
+            let body = psio::to_pssz(&(edit,));
+            host.raw_from("contacts", "contacts", "set_contact_setting", body.clone())
+                .unwrap();
+            assert!(host
+                .raw_from("contacts", "contacts", "set_contact_setting", body)
+                .is_err());
+        });
+        assert!(read().is_empty());
+        assert!(me.call::<_, bool>("set_chat_block", (LONG.to_string(), true)));
+        assert_eq!(read(), [LONG]);
+        assert!(me.call::<_, bool>("set_chat_block", (LONG.to_string(), false)));
+        assert!(read().is_empty());
+        me.on(move |host| host.withdraw(request));
+        assert!(!me.status().unlocked);
+        assert_eq!(me.transactions(), 0);
+    });
+}
+
+#[test]
+fn chat_blocks_hide_history_and_drop_incoming_direct_mail_until_unblocked() {
+    both(|user| {
+        let world = World::new();
+        let me = world.member(user);
+        let peer = world.member(LONG);
+        let conv = me.open_dm(LONG);
+        assert_eq!(peer.open_dm(user), conv);
+        peer.send(&conv, "before");
+        world.settle(&[&peer, &me]);
+        assert_eq!(me.texts(&conv), ["before"]);
+        assert!(me.call::<_, bool>("set_chat_block", (LONG.to_string(), true)));
+        let me = world.restart(me);
+        assert!(me.texts(&conv).is_empty());
+        assert!(me.conv(&conv).unwrap().last_text.is_empty());
+        let badge = || me.call::<_, psibase_client_plugin::badge::Badge>("badge", ());
+        assert_eq!(badge().count, 0);
+        peer.send(&conv, "while blocked");
+        world.settle(&[&peer, &me]);
+        assert!(me.texts(&conv).is_empty());
+        assert!(me.try_send(&conv, "while blocked").is_err());
+        assert_eq!(badge().count, 0);
+        assert!(me.call::<_, bool>("set_chat_block", (worded(LONG), false)));
+        assert_eq!(me.texts(&conv), ["before"]);
+        peer.wait(10);
+        peer.send(&conv, "after");
+        world.settle(&[&peer, &me]);
+        assert_eq!(me.texts(&conv), ["before", "after"]);
+    });
 }
 
 // ------------------------------------------------------------------ status
@@ -1724,7 +1846,7 @@ fn row_title(
     use psibase_client_plugin::Row;
     let identity = chat_core::Identity::from_seed(
         &<[u8; 32]>::try_from(seed(user)).unwrap(),
-        &[0xc0, 0xff, 0xee],
+        &common::vault::CHAIN,
     );
     let key = identity.store_key();
     let mut kept = peer.stop();

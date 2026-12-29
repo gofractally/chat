@@ -6,6 +6,7 @@ import { Clock, ShieldAlert } from "../../vendor/icons.mjs";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "../../vendor/router.mjs";
 
+import { usePeople } from "../components/people-actions";
 import { Account } from "../components/account";
 import { Face, GroupFace } from "../components/face";
 import { type Conversations, useChat } from "../hooks/use-chat";
@@ -22,6 +23,7 @@ export const Title = ({ line }: { line: Pick<ConvLine, "group" | "peer" | "title
 
 const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
     const { user, person } = useChat();
+    const { blocked } = usePeople();
     return (
         <li>
             <Link to={`/c/${line.conv}`} className="row" data-testid="conv-row" data-conv={line.conv} aria-current={open ? "page" : undefined}>
@@ -35,6 +37,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
                     </span>
                     <span className="row-bottom">
                         <span className="row-last">
+                            {line.last_from && blocked.has(line.last_from) ? "Blocked message" : <>
                             {line.last_from === user ? "You: " : line.group && line.last_from ? (
                                 <>
                                     <Account name={line.last_from} />
@@ -42,6 +45,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
                                 </>
                             ) : null}
                             <span data-civility="preview" data-civ-author={line.last_from ?? ""}>{line.last_text}</span>
+                            </>}
                         </span>
                         {line.safety_changed && <ShieldAlert className="warn-mark" role="img" aria-label="Safety info changed" />}
                         {line.waiting && (

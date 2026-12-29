@@ -41,7 +41,7 @@ const start = () => {
     // plugin, and sends what the plugin asks: a knock at an account that has no chat key and its welcome, and the
     // sealed introductions of a direct connection (a hello, an offer, an answer).
     // At this page's own address there is no introducer, and nothing is sent.
-    startPeer(plugin, dock.peer);
+    const introduce = () => startPeer(plugin, dock.peer);
 
     const router = createBrowserRouter(routes);
     // The dock names a place in this app (its Back, a link from another app): the page goes there itself.
@@ -59,6 +59,7 @@ const start = () => {
         <StrictMode>
             <App
                 plugin={plugin}
+                introduce={introduce}
                 rtc={rtc}
                 router={router}
                 seeds={seeds}

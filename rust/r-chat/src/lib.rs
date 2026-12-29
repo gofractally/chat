@@ -46,10 +46,10 @@
 #[allow(non_snake_case)]
 mod service {
     use chat::tables::{
-        BanTable, BodyTable, FeaturedTable, InboxTable, KeysTable, MailHead, MailTable,
-        MemberTable, RoomTable,
+        AppActivityTable, AppBanTable, AppPostTable, AppRoomTable, BanTable, BodyTable,
+        FeaturedTable, InboxTable, KeysTable, MailHead, MailTable, MemberTable, RoomTable,
     };
-    use chat_wire::limits::{a_room_name, name_byte, MAX_RECIPIENTS, ROOM_NAME_MAX};
+    use chat_wire::limits::{a_room_name, name_byte, APP_HISTORY, MAX_RECIPIENTS, ROOM_NAME_MAX};
     use psibase::services::{accounts, http_server};
     use psibase::*;
     use psio::graphql::{Connection, Edge, PageInfo};
@@ -133,6 +133,32 @@ mod service {
     pub struct RoomAccount {
         pub room: String,
         pub account: AccountNumber,
+    }
+
+    /// A service-owned public timeline with at most 64 messages, oldest first.
+    #[derive(psio::GraphqlObject, Default)]
+    pub struct AppRoom {
+        pub exists: bool,
+        pub closed: bool,
+        pub messages: Vec<AppPost>,
+    }
+
+    /// A public post in the room, identified by its never-reused sequence.
+    #[derive(psio::GraphqlObject)]
+    pub struct AppPost {
+        pub id: u64,
+        pub author: AccountNumber,
+        pub via: AccountNumber,
+        pub sent: u32,
+        pub text: String,
+        pub reply_to: u64,
+        pub reactions: Vec<AppReaction>,
+    }
+
+    #[derive(psio::GraphqlObject)]
+    pub struct AppReaction {
+        pub actor: AccountNumber,
+        pub emoji: u8,
     }
 
     fn room_of(row: chat::tables::Room) -> Room {
@@ -580,6 +606,67 @@ mod service {
             after: Option<String>,
         ) -> Answer<Connection<Room>> {
             self.rooms_of(user, first, after)
+        }
+
+        /// The public timeline of a service and a room name. An absent room has an empty timeline.
+        fn appRoom(&self, owner: AccountNumber, room: String) -> AppRoom {
+            if !a_room_name(&room) {
+                return AppRoom::default();
+            }
+            let Some(state) = AppRoomTable::with_service(CHAT)
+                .get_index_pk()
+                .get(&(owner, room.clone()))
+            else {
+                return AppRoom::default();
+            };
+            let first = state.last.saturating_sub(APP_HISTORY - 1);
+            let activity = AppActivityTable::with_service(CHAT);
+            let activity_index = activity.get_index_pk();
+            let messages = AppPostTable::with_service(CHAT)
+                .get_index_pk()
+                .range((owner, room.clone(), first)..=(owner, room, state.last))
+                .take(APP_HISTORY as usize)
+                .map(|post| {
+                    let (reply_to, reactions) = activity_index
+                        .get(&(owner, post.room, post.id))
+                        .map(|row| (row.reply_to, row.reactions))
+                        .unwrap_or_default();
+                    AppPost {
+                        id: post.id,
+                        author: post.author,
+                        via: post.via,
+                        sent: post.sent,
+                        text: post.text,
+                        reply_to,
+                        reactions: reactions
+                            .into_iter()
+                            .map(|r| AppReaction {
+                                actor: r.actor,
+                                emoji: r.emoji,
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
+            AppRoom {
+                exists: true,
+                closed: state.closed,
+                messages,
+            }
+        }
+
+        /// Whether the service has banned an account from posting here.
+        fn appRoomBanned(
+            &self,
+            owner: AccountNumber,
+            room: String,
+            account: AccountNumber,
+        ) -> bool {
+            a_room_name(&room)
+                && AppBanTable::with_service(CHAT)
+                    .get_index_pk()
+                    .get(&(owner, room, account))
+                    .is_some()
         }
     }
 

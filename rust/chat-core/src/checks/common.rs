@@ -40,6 +40,7 @@ pub fn rnd(n: u8) -> [u8; 64] {
 
 pub fn text(conv: Id, id: u8, s: &str) -> Message {
     Message {
+        statement: None,
         id: [id; 16],
         conv,
         sent_ms: 1_700_000_000_000 + id as u64,

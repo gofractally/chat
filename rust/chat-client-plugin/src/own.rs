@@ -231,12 +231,14 @@ pub async fn group_mails(identity: &Identity, id: &Id) -> Result<Option<Vec<Vec<
     }
     let mut mails = Vec::new();
     for body in bodies {
-        let message = Message {
+        let mut message = Message {
+            statement: None,
             id: crate::rand::bytes::<16>()?,
             conv,
             sent_ms: pcp::now_ms(),
             body,
         };
+        engine::sign_content(&mut message).await?;
         mails.push(engine::seal_packed(identity, &[], &message)?);
     }
     Ok(Some(mails))

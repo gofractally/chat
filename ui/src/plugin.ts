@@ -207,6 +207,10 @@ type In<A extends object, R> = { args: A; result: R };
 type OnConv = { conv: Hex };
 
 export type Methods = {
+    /** Public room post. The active account and origin are supplied by Home. */
+    reply_to_room: In<{ owner: string; room: string; target: string; text: string }, string>;
+    react_in_room: In<{ owner: string; room: string; target: string; emoji: number }, string>;
+    post_to_room: In<{ owner: string; room: string; text: string }, string>;
     status: In<Record<string, never>, Status>;
     /** Whether the account has NO chat keys on the chain: a view that finds no seed file then makes a seed. (A key row and no seed file: the seed is on another device, or lost.) */
     make_seed_needed: In<Record<string, never>, boolean>;
@@ -266,6 +270,8 @@ export type Methods = {
     accept_request: In<OnConv, null>;
     decline_request: In<OnConv, null>;
     acknowledge_safety: In<OnConv, null>;
+    suggest_contact: In<{ account: string }, boolean>;
+    set_chat_block: In<{ account: string; blocked: boolean }, boolean>;
     ack_card_change: In<{ request: Uint8Array }, Uint8Array>;
 
     /** As the person types: my own account first, the people I talk to, and the account of exactly the name typed with what the chain says of it (`state`). It never raises a question of Contacts (a nickname is found only once Chat is allowed there). */
@@ -320,7 +326,7 @@ export interface ChatPlugin {
     call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]>;
     on<K extends EventName>(event: K, handler: (args: Events[K]) => void): () => void;
     callAs<K extends keyof Methods>(owner: string, method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]>;
-    live(query: Uint8Array, onItem: (item: {answer: Uint8Array}) => void, onEnd?: (error?: string) => void): () => void;
+    live(query: Uint8Array, onItem: (item: {answer: Uint8Array; followed?: boolean}) => void, onEnd?: (error?: string) => void): () => void;
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
@@ -345,3 +351,12 @@ export const fromHex = (hex: Hex): Uint8Array => {
 
 /** A conversation's id as an address may carry it: 32 hex digits. */
 export const isConv = (text: string | undefined): text is Hex => !!text && /^[0-9a-f]{32}$/.test(text);
+
+// Optional common bridge. Opening the review sheet never submits a report.
+declare global {
+    interface Window {
+        Civility?: {
+            report(draft: { author: string; scope: string; item: string; path?: string }): Promise<boolean>;
+        };
+    }
+}

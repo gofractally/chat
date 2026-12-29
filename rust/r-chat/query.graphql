@@ -98,6 +98,10 @@ type Query {
   still have a next page. Follow `hasNextPage`.
   """
   myRooms(user: AccountNumber!, first: Int, after: String): RoomConnection
+  "The public timeline of a service and a room name. An absent room has an empty timeline."
+  appRoom(owner: AccountNumber!, room: String!): AppRoom!
+  "Whether the service has banned an account from posting here."
+  appRoomBanned(owner: AccountNumber!, room: String!, account: AccountNumber!): Boolean!
 }
 
 "An account's public chat keys. A key is 33 bytes, as hex."
@@ -196,4 +200,27 @@ type RoomAccountEdge {
 type RoomAccount {
   room: String!
   account: AccountNumber!
+}
+
+"A service-owned public timeline with at most 64 messages, oldest first."
+type AppRoom {
+  exists: Boolean!
+  closed: Boolean!
+  messages: [AppPost!]!
+}
+
+"A public post in the room, identified by its never-reused sequence."
+type AppPost {
+  id: UInt64!
+  author: AccountNumber!
+  via: AccountNumber!
+  sent: Int!
+  text: String!
+  replyTo: UInt64!
+  reactions: [AppReaction!]!
+}
+
+type AppReaction {
+  actor: AccountNumber!
+  emoji: Int!
 }

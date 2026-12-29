@@ -35,6 +35,8 @@ use psibase_client_plugin::{interface, Connection, Page};
 use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub mod live;
+pub mod rooms;
+pub mod statement;
 
 pub const SERVICE: &str = "chat";
 
@@ -591,6 +593,10 @@ interface! {
         /// keep_mine:bool) -> bool. Only true on the current pending revision
         /// dismisses the local notice. Reviewing a card never acknowledges it.
         fn ack_card_change(request: Vec<u8>) -> Vec<u8>;
+        /// Offer an account to Contacts. Only Contacts may confirm and save it.
+        fn suggest_contact(account: String) -> bool;
+        /// Set this device's Chat-only block for another account.
+        fn set_chat_block(account: String, blocked: bool) -> bool;
         /// THE VIEW OPENED A CONVERSATION. A query starts nothing, so the
         /// view says it: what is held in it for the other account's first
         /// chat key is looked at again, a direct channel to the people in
@@ -872,3 +878,5 @@ pub mod events {
 /// picture:String, picture_block:u32, revision:u64). Zero revision means no
 /// authorized snapshot. The first valid snapshot quietly sets the baseline.
 pub const CARD_NOTICE: &[u8; 4] = b"CN01";
+/// Chat view only. Live PSSZ Vec<String> of blocked account names.
+pub const CHAT_BLOCKS: &[u8; 4] = b"CB01";
