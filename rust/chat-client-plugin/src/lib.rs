@@ -681,29 +681,37 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
 
 // ----------------------------------------------------------- the interface
 
-// Project just the local Accounts call. This keeps the renderer and its assets
+// Project only the two local Accounts calls. This keeps the renderer and its assets
 // in Accounts, with typed PSSZ arguments and results on both plugin boundaries.
 mod accounts {
+    use super::api::Ring;
     psibase_client_plugin::interface! {
         pub trait Api = "accounts" {
             fn pictures(accounts: Vec<String>, size: u32) -> Vec<String>;
+            fn rings(accounts: Vec<String>, size: u32) -> Vec<Ring>;
         }
     }
 }
 
+fn account_art(count: usize) -> Result<accounts::api::Proxy<Remote>> {
+    // A guest in a public room can see these too. Drawing requires no
+    // identity, keys, conversation state or network connection.
+    if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+        return Err(Error::new("this is for the Chat app's own view"));
+    }
+    if count > 64 {
+        return Err(Error::new("ask for at most 64 account pictures at a time"));
+    }
+    Ok(accounts::api::Proxy(Remote::new("accounts")))
+}
+
 impl ApiHandler for Chat {
     async fn pictures(&self, accounts: Vec<String>, size: u32) -> Result<Vec<String>> {
-        // A guest in a public room can see these too. Drawing requires no
-        // identity, keys, conversation state or network connection.
-        if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
-            return Err(Error::new("this is for the Chat app's own view"));
-        }
-        if accounts.len() > 64 {
-            return Err(Error::new("ask for at most 64 account pictures at a time"));
-        }
-        accounts::api::Proxy(psibase_client_plugin::Remote::new("accounts"))
-            .pictures(accounts, size)
-            .await
+        account_art(accounts.len())?.pictures(accounts, size).await
+    }
+
+    async fn rings(&self, accounts: Vec<String>, size: u32) -> Result<Vec<api::Ring>> {
+        account_art(accounts.len())?.rings(accounts, size).await
     }
 
     async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
@@ -1866,7 +1874,7 @@ psibase_client_plugin::export! {
             return civility::api_dispatch(&civility::Local, &m.method, &m.body).await;
         }
 
-        if matches!(m.method.as_str(), "set_chat_block" | "suggest_contact" | "pictures") {
+        if matches!(m.method.as_str(), "set_chat_block" | "suggest_contact" | "pictures" | "rings") {
             return api::api_dispatch(&Chat, &m.method, &m.body).await;
         }
 

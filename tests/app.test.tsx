@@ -503,7 +503,12 @@ describe("the list", () => {
         const plugin = new FakePlugin("alice");
         const names = Array.from({length: 66}, (_, n) => "account" + n);
         const result = await Promise.all([...names, names[0]].map(name => picture(plugin, name, 32)));
+        const rings = await Promise.all([...names, names[0]].map(name => picture(plugin, name, 32, "rings")));
         expect(plugin.pictureRequests.map(r => r.accounts.length)).toEqual([64, 2]);
+        expect(plugin.ringRequests).toEqual(plugin.pictureRequests);
+        expect(rings[0]).toBe(rings[66]);
+        expect(rings[0]!.diameter).toBe("72.34%");
+        expect(rings[0]!.src).not.toBe(result[0]!.src);
         expect(result[0]).toBe(result[66]);
         expect(decodeURIComponent(result[64]!.src)).toContain('data-test="account64"');
     });
@@ -514,11 +519,12 @@ describe("the list", () => {
         plugin.convs[1].waiting = true;
         await show(plugin);
         expect(rowsOf()).toEqual([hex16(1), hex16(3), hex16(2)]);
-        expect(plugin.pictureRequests).toEqual([{ accounts: ["bob", "carol"], size: 46 }]);
+        expect(plugin.pictureRequests).toEqual([{ accounts: ["carol"], size: 46 }]);
+        expect(plugin.ringRequests).toEqual([{ accounts: ["bob"], size: 46 }]);
         const person = find("portrait", row(1)!)!;
         expect(decodeURIComponent(person.querySelector<HTMLImageElement>("img.account-art")!.src)).toContain('data-test="bob"');
         expect(person.querySelector("svg")).toBeNull();
-        expect(find("picture", person)!.style.width).toBe("72%");
+        expect(find("picture", person)!.style.width).toBe("72.34%");
         expect(plugin.made("conversations")[0]).toEqual({ page: { first: 50, after: null, last: null, before: null } });
         expect(text(find("unread", row(1)!))).toBe("3");
         expect(text(find("unread", row(3)!))).toBe("1");
@@ -619,7 +625,8 @@ describe("account cards", () => {
         await show(plugin, `/c/${hex16(1)}`);
         const photo = find("picture",find("conversation")!)!;
         await say(() => photo.dispatchEvent(new Event("error")));
-        expect(find("robot",find("conversation")!)!.querySelector<HTMLImageElement>("img.account-art")!.src).toContain("data:image/svg+xml");
+        const fallback = find("robot",find("conversation")!)!.querySelector<HTMLImageElement>("img.account-art")!;
+        expect(decodeURIComponent(fallback.src)).toContain('data-kind="pictures"');
     });
     it("requires a deliberate press to open a recipient and sends nothing", async () => {
         const plugin = talking();

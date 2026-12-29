@@ -7,7 +7,7 @@
 // plugin holds and checked against the group's signed log), and until one
 // is set the generated one: the first letter of its name on a colour of
 // its own.
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useChat } from "../hooks/use-chat";
 import { blobUrl } from "../hooks/use-blob";
@@ -15,37 +15,45 @@ import { hueOf } from "../lib/identicon";
 import { publicPhoto } from "../lib/portrait";
 import { type ChatPlugin, type Hex, fromHex } from "../plugin";
 
-import { picture, type Picture } from "../lib/pictures";
+import { picture, type Art, type Picture } from "../lib/pictures";
 
 // Public rooms also have a Chat plugin, but never mount the private inbox.
 export const Pictures = createContext<ChatPlugin | null>(null);
 
-function usePicture(account: string, size: number) {
+function usePicture(account: string, size: number, kind: Art) {
     const plugin = useContext(Pictures);
-    const [shown, show] = useState<{ account: string; size: number; plugin: ChatPlugin; art?: Picture }>();
+    const [shown, show] = useState<{ account: string; size: number; kind: Art; plugin: ChatPlugin; art?: Picture }>();
     useEffect(() => {
         if (!plugin || !account) return;
         let current = true;
-        void picture(plugin, account, size).then((art) => {
-            if (current) show({ account, size, plugin, art });
+        void picture(plugin, account, size, kind).then((art) => {
+            if (current) show({ account, size, kind, plugin, art });
         });
         return () => { current = false; };
-    }, [plugin, account, size]);
-    return shown?.account === account && shown.size === size && shown.plugin === plugin ? shown.art : undefined;
+    }, [plugin, account, size, kind]);
+    return shown?.account === account && shown.size === size && shown.kind === kind && shown.plugin === plugin ? shown.art : undefined;
 }
 
-// Keep the robot beneath the photo so a load failure reveals it.
+// A failed or blocked photo gets the normal account image.
 export const Face = ({ account, avatar = "", size, online, block }: {
     account: string; avatar?: string; size: number; online?: boolean; block?: number;
 }) => {
     const [broken, setBroken] = useState("");
     const src = publicPhoto(account, avatar, block);
     const photo = !!src && broken !== src;
-    const { src: art, diameter = "100%" } = usePicture(account, size) ?? {};
+    const portrait = useRef<HTMLImageElement>(null);
+    useLayoutEffect(() => {
+        const img = portrait.current;
+        if (!img) return;
+        const failed = () => setBroken(src);
+        img.addEventListener("veil-blocked", failed);
+        return () => img.removeEventListener("veil-blocked", failed);
+    }, [src, photo]);
+    const { src: art, diameter = "100%" } = usePicture(account, size, photo ? "rings" : "pictures") ?? {};
     return (
         <span className="face-box account-face" style={{ width: size, height: size }} data-testid={photo ? "portrait" : "robot"}>
             {art && <img className="account-art" src={art} alt="" />}
-            {photo && <img key={src} src={src} alt="" data-testid="picture" style={{ width: diameter, height: diameter }} onError={() => setBroken(src)} />}
+            {photo && <img ref={portrait} key={src} src={src} alt="" data-testid="picture" style={{ width: diameter, height: diameter }} onError={() => setBroken(src)} />}
             {online && <i className="online-dot" data-testid="online" role="img" aria-label="online" />}
         </span>
     );

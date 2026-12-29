@@ -549,6 +549,13 @@ pub struct CallInfo {
     pub peers: Vec<CallPeer>,
 }
 
+/// A photo frame from Accounts. The inner diameter is in hundredths of one percent.
+#[derive(Debug, Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Ring {
+    pub svg: String,
+    pub inside: u32,
+}
+
 // WHOSE. A seed is the account's that opened it (`unlock`). No host
 // signs a second account into a live instance today (an instance has one
 // user, and `login` is its first message, sent once): the plugin does
@@ -570,6 +577,8 @@ interface! {
         fn login(user: String, service: String, chain: String);
         /// Our view only. The Accounts plugin draws up to 64 account pictures, in order.
         fn pictures(accounts: Vec<String>, size: u32) -> Vec<String>;
+        /// Public account frames for profile photos, in the same order.
+        fn rings(accounts: Vec<String>, size: u32) -> Vec<Ring>;
         /// What the app says of itself on the user's landing page.
         fn card() -> psibase_client_plugin::card::Card;
         /// What waits for the person in Chat, for the app's icon
