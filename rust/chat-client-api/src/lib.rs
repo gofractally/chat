@@ -568,6 +568,8 @@ pub struct CallInfo {
 interface! {
     pub trait Api = "chat" {
         fn login(user: String, service: String, chain: String);
+        /// Our view only. The Accounts plugin draws up to 64 account pictures, in order.
+        fn pictures(accounts: Vec<String>, size: u32) -> Vec<String>;
         /// What the app says of itself on the user's landing page.
         fn card() -> psibase_client_plugin::card::Card;
         /// What waits for the person in Chat, for the app's icon

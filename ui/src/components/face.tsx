@@ -2,12 +2,12 @@
 // app's site, as the plugin had it from Profiles; asked for through this
 // page's own host, `/proxy/profiles/...`, because a page may not ask
 // another app's host), and where there is none, or it does not load, the
-// same offline, account-bound robot and rim as Contacts. A GROUP has the
+// picture returned by Accounts. A GROUP has the
 // picture its members gave it (`ConvLine.picture`: the hash of bytes the
 // plugin holds and checked against the group's signed log), and until one
 // is set the generated one: the first letter of its name on a colour of
 // its own.
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 import { useChat } from "../hooks/use-chat";
 import { blobUrl } from "../hooks/use-blob";
@@ -15,32 +15,37 @@ import { hueOf } from "../lib/identicon";
 import { publicPhoto } from "../lib/portrait";
 import { type ChatPlugin, type Hex, fromHex } from "../plugin";
 
-declare global {
-    function contactsPersonCoin(account: string, size: number, portrait: boolean): string;
+import { picture, type Picture } from "../lib/pictures";
+
+// Public rooms also have a Chat plugin, but never mount the private inbox.
+export const Pictures = createContext<ChatPlugin | null>(null);
+
+function usePicture(account: string, size: number) {
+    const plugin = useContext(Pictures);
+    const [shown, show] = useState<{ account: string; size: number; plugin: ChatPlugin; art?: Picture }>();
+    useEffect(() => {
+        if (!plugin || !account) return;
+        let current = true;
+        void picture(plugin, account, size).then((art) => {
+            if (current) show({ account, size, plugin, art });
+        });
+        return () => { current = false; };
+    }, [plugin, account, size]);
+    return shown?.account === account && shown.size === size && shown.plugin === plugin ? shown.art : undefined;
 }
 
-function artwork(account: string, size: number, photo: boolean) {
-    const svg = contactsPersonCoin(account, size, photo);
-    const slot = photo && svg.match(/<image href="portrait" [^>]*?width="([\d.]+)"[^>]*\/>/);
-    const art = slot ? svg.replace(slot[0], "") : svg;
-    return {
-        backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(art)}")`,
-        diameter: slot ? slot[1] + "%" : undefined,
-    };
-}
-
-// Only our local graphic becomes CSS. The picture remains an ordinary
-// image, with a circular crop, Veil's display filter, and a failure fallback.
+// Keep the robot beneath the photo so a load failure reveals it.
 export const Face = ({ account, avatar = "", size, online, block }: {
     account: string; avatar?: string; size: number; online?: boolean; block?: number;
 }) => {
     const [broken, setBroken] = useState("");
     const src = publicPhoto(account, avatar, block);
     const photo = !!src && broken !== src;
-    const { backgroundImage, diameter } = useMemo(() => artwork(account, size, photo), [account, size, photo]);
+    const { src: art, diameter = "100%" } = usePicture(account, size) ?? {};
     return (
-        <span className="face-box account-face" style={{ width: size, height: size, backgroundImage }} data-testid={photo ? "portrait" : "robot"}>
-            {photo && diameter && <img key={src} src={src} alt="" data-testid="picture" style={{ width: diameter, height: diameter }} onError={() => setBroken(src)} />}
+        <span className="face-box account-face" style={{ width: size, height: size }} data-testid={photo ? "portrait" : "robot"}>
+            {art && <img className="account-art" src={art} alt="" />}
+            {photo && <img key={src} src={src} alt="" data-testid="picture" style={{ width: diameter, height: diameter }} onError={() => setBroken(src)} />}
             {online && <i className="online-dot" data-testid="online" role="img" aria-label="online" />}
         </span>
     );

@@ -1,3 +1,4 @@
+import { picture } from "../ui/src/lib/pictures";
 import { publicPhoto } from "../ui/src/lib/portrait";
 import * as publicRoom from "./public-room";
 // @ts-ignore Pinned PSIO runtime.
@@ -498,12 +499,26 @@ describe("app-scoped public rooms", () => {
 // ------------------------------------------------------------------ the list
 
 describe("the list", () => {
+    it("splits long picture lists at 64, preserving positions and deduplicating names", async () => {
+        const plugin = new FakePlugin("alice");
+        const names = Array.from({length: 66}, (_, n) => "account" + n);
+        const result = await Promise.all([...names, names[0]].map(name => picture(plugin, name, 32)));
+        expect(plugin.pictureRequests.map(r => r.accounts.length)).toEqual([64, 2]);
+        expect(result[0]).toBe(result[66]);
+        expect(decodeURIComponent(result[64]!.src)).toContain('data-test="account64"');
+    });
+
     it("draws the plugin's lines, the newest first, with what is unread", async () => {
         const plugin = talking();
         plugin.online.add("bob");
         plugin.convs[1].waiting = true;
         await show(plugin);
         expect(rowsOf()).toEqual([hex16(1), hex16(3), hex16(2)]);
+        expect(plugin.pictureRequests).toEqual([{ accounts: ["bob", "carol"], size: 46 }]);
+        const person = find("portrait", row(1)!)!;
+        expect(decodeURIComponent(person.querySelector<HTMLImageElement>("img.account-art")!.src)).toContain('data-test="bob"');
+        expect(person.querySelector("svg")).toBeNull();
+        expect(find("picture", person)!.style.width).toBe("72%");
         expect(plugin.made("conversations")[0]).toEqual({ page: { first: 50, after: null, last: null, before: null } });
         expect(text(find("unread", row(1)!))).toBe("3");
         expect(text(find("unread", row(3)!))).toBe("1");
@@ -559,7 +574,7 @@ describe("account cards", () => {
         const notice = find("profile-notice")!;
         expect(accountsIn(notice)).toEqual(["bob"]);
         expect(text(notice)).toContain("Rob · Writer");
-        expect(find("portrait", notice)!.style.backgroundImage).toContain("data:image/svg+xml");
+        expect(find("portrait", notice)!.querySelector<HTMLImageElement>("img.account-art")!.src).toContain("data:image/svg+xml");
         expect(find<HTMLImageElement>("picture",notice)!.getAttribute("src")).toBe(blobFixture("/proxy/profiles/avatar/bob?v=99"));
         expect(opened).toEqual([]);
         await press(find("review-card"));
@@ -604,7 +619,7 @@ describe("account cards", () => {
         await show(plugin, `/c/${hex16(1)}`);
         const photo = find("picture",find("conversation")!)!;
         await say(() => photo.dispatchEvent(new Event("error")));
-        expect(find("robot",find("conversation")!)!.style.backgroundImage).toContain("data:image/svg+xml");
+        expect(find("robot",find("conversation")!)!.querySelector<HTMLImageElement>("img.account-art")!.src).toContain("data:image/svg+xml");
     });
     it("requires a deliberate press to open a recipient and sends nothing", async () => {
         const plugin = talking();

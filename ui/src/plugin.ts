@@ -207,6 +207,7 @@ type In<A extends object, R> = { args: A; result: R };
 type OnConv = { conv: Hex };
 
 export type Methods = {
+    pictures: { args: { accounts: string[]; size: number }; result: string[] };
     /** Public room post. The active account and origin are supplied by Home. */
     reply_to_room: In<{ owner: string; room: string; target: string; text: string }, string>;
     react_in_room: In<{ owner: string; room: string; target: string; emoji: number }, string>;

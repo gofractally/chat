@@ -27,6 +27,7 @@ frame-src = "supervisor.{{root}}"
 media-src = "'self' blob: mediastream:"
 
 [dependencies]
+"accounts" = "Draw account pictures locally, including when offline."
 "profiles" = "Show account names and profile pictures with permission."
 "contacts" = "Choose contacts, display permitted nicknames and verify signed posts."
 "civility" = "Apply personal text filters when sending and reading messages."

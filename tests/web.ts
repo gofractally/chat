@@ -1,4 +1,3 @@
-import "../site/account-robots.js";
 import "./core.test";
 import "./storage";
 import { run } from "./spec";

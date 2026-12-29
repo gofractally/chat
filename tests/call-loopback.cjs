@@ -105,9 +105,8 @@ async function run(browser, script, kind) {
             const url=new URL(request.request().url());
             if (url.hostname!=="chat.test") return request.abort();
             switch(url.pathname) {
-                case "/": return request.fulfill({contentType:"text/html",body:'<html><head><script src="/robot.js"></script>'+
+                case "/": return request.fulfill({contentType:"text/html",body:'<html><head>'+
                     '<style>'+fs.readFileSync("ui/src/chat.css","utf8")+'</style></head><body><div id="root"></div><script src="/test.js"></script></body></html>'});
-                case "/robot.js": return request.fulfill({contentType:"application/javascript", path:"site/account-robots.js"});
                 case "/test.js": return request.fulfill({contentType:"application/javascript",body:script});
                 default: return request.abort();
             }

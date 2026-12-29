@@ -4,6 +4,7 @@
 // Everything the page is given comes through `App`'s properties, so that
 // the tests draw the same page over a plugin, a seed store and an rtc
 // module of their own.
+import { Pictures } from "./components/face";
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
@@ -91,7 +92,9 @@ const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
 
 export const App = (props: AppProps) => (
     <Runtime.Provider value={props}>
-        <RouterProvider router={props.router} />
+        <Pictures.Provider value={props.plugin}>
+            <RouterProvider router={props.router} />
+        </Pictures.Provider>
     </Runtime.Provider>
 );
 
