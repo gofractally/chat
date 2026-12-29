@@ -501,6 +501,33 @@ pub fn the_default_room(name: &str) -> bool {
     name == chat_wire::DEFAULT_ROOM
 }
 
+// The network's Claim names the verifier by its full stored code hash.
+// The SDK still ships the earlier account-based Claim. Match the Transact
+// contract pinned in providers/ and project only the signed actions.
+mod posting {
+    use psibase::{Action, Checksum256, Tapos};
+
+    #[derive(psio::PsszPack)]
+    struct Claim {
+        verifier: Checksum256,
+        raw_data: Vec<u8>,
+    }
+
+    #[derive(psio::PsszPack, psio::PsszView)]
+    struct Transaction {
+        tapos: Tapos,
+        actions: Vec<Action>,
+        claims: Vec<Claim>,
+    }
+
+    pub fn contains(transaction: &[u8], expected: &Action) -> bool {
+        // Only Transact.getTransaction supplies this trusted byte slice.
+        let tx = psio::PsszView::<Transaction>::trusted(transaction);
+        let encoded = psio::to_pssz(expected);
+        tx.actions().iter().any(|a| a.bytes() == encoded.as_slice())
+    }
+}
+
 #[psibase::service(name = "chat", tables = "tables")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -771,11 +798,13 @@ pub mod service {
 
     // Use the transaction bytes supplied by Transact for both authorization
     // and the receipt. Avoid a second fetch or hashing a view-supplied ID.
-    fn posting_transaction() -> (Transaction, Checksum256) {
+    fn posting_transaction(expected: &Action, missing: &str) -> Checksum256 {
         let act = Transact::pack_from(get_service()).getTransaction();
         let bytes = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
-        let tx = psio::from_pssz(&bytes).unwrap_or_else(|_| abort_message("bad transaction"));
-        (tx, sha256(&bytes))
+        if !crate::posting::contains(&bytes, expected) {
+            abort_message(missing);
+        }
+        sha256(&bytes)
     }
 
     fn check_participant(state: &AppRoom, author: AccountNumber) {
@@ -929,12 +958,10 @@ pub mod service {
         }
         let data = psio::to_pssz(&(room.clone(), text.clone(), proof.clone()));
         let method = MethodNumber::from("postRoom");
-        let (tx, transaction) = posting_transaction();
-        if !tx.actions.iter().any(|a| {
-            a.sender == author && a.service == owner && a.method == method && a.rawData == data
-        }) {
-            abort_message("missing the author's matching postRoom action");
-        }
+        let transaction = posting_transaction(
+            &Action { sender: author, service: owner, method, rawData: data },
+            "missing the author's matching postRoom action",
+        );
         store_post(owner, room, author, owner, text, transaction, None, proof);
     }
 
@@ -949,10 +976,7 @@ pub mod service {
             abort_message("the owning service must relay its own posts");
         }
         let action = get_current_action();
-        let (tx, transaction) = posting_transaction();
-        if !tx.actions.contains(&action) {
-            abort_message("a direct signed postRoomAs action is required");
-        }
+        let transaction = posting_transaction(&action, "a direct signed postRoomAs action is required");
         store_post(owner, room, author, via, text, transaction, None, proof);
     }
 
@@ -967,10 +991,7 @@ pub mod service {
             abort_message("the owning service must relay its own posts");
         }
         let action = get_current_action();
-        let (tx, transaction) = posting_transaction();
-        if !tx.actions.contains(&action) {
-            abort_message("a direct signed replyRoom action is required");
-        }
+        let transaction = posting_transaction(&action, "a direct signed replyRoom action is required");
         store_post(owner, room, author, via, text, transaction, Some(target), proof);
     }
 
@@ -984,10 +1005,7 @@ pub mod service {
             abort_message("invalid public room reaction");
         }
         let action = get_current_action();
-        let (tx, _) = posting_transaction();
-        if !tx.actions.contains(&action) {
-            abort_message("a direct signed reactRoom action is required");
-        }
+        let _ = posting_transaction(&action, "a direct signed reactRoom action is required");
         let state = AppRoomTable::new()
             .get_index_pk()
             .get(&(owner, room.clone()))

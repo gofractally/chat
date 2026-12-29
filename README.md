@@ -24,16 +24,16 @@ These are personal client settings. They do not enforce a network posting policy
 
 ## Provider checks
 
-Build [Contacts](https://github.com/gofractally/contacts) at the revision pinned by the same psinet checkout. Run both checks from the Chat repository before deploying.
+Use the provider schemas built for the same [psinet](https://github.com/gofractally/psinet) revision as Chat. Run both checks before deploying. Each uses a directory containing the selected network's service schemas.
 
 ```sh
-psidk deps check .
-psidk deps check providers --source ../out-contacts
+psidk deps check . --source "$NETWORK_SCHEMAS"
+psidk deps check providers --source "$NETWORK_SCHEMAS"
 ```
 
-The first check covers the base SDK interfaces. The preview SDK predates Contacts' key directory, so the [provider lock](providers/dependencies.lock) also verifies `contacts.verifyApp` against the actual compiled Contacts folder. Both checks must pass. The [provider documentation](providers/docs/index.html) is a separate dependency check target. Deploy only the main Chat build.
+The first check covers the interfaces available in the base SDK. The [provider lock](providers/dependencies.lock) adds three methods for which the SDK snapshot is older than the network. Chat checks public statements with [Contacts.verifyApp](https://github.com/gofractally/contacts/blob/main/rust/contacts/src/lib.rs) and binds public posts to the matching action in Transact's transaction. Transact also supplies the current block time. Both checks must pass. Deploy only the main Chat build. The [provider documentation](providers/docs/index.html) is a separate dependency check target.
 
-The Home setup needs the matching Contacts client plugin and Vault publishing account signing keys to Contacts. A signature that cannot be verified cannot authorize a new post.
+Home needs the matching Contacts plugin and Vault key directory. Publish the account's signing key in Contacts before sending. A signature that cannot be verified cannot authorize a new post.
 
 ## Run in PsiDE
 

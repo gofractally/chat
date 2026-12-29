@@ -4,7 +4,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chat provider requirements</title>
 <h1>Chat provider requirements</h1>
-<p>Before deploying Chat, run <code>psidk deps check providers --source /path/to/built/contacts</code> from the Chat checkout. This checks the actual provider service compiled for your network. The SDK preview supplies the base Contacts interface and lacks the signing directory.</p>
+<p>Before deploying Chat, run <code>psidk deps check providers --source /path/to/network/schemas</code> from the Chat checkout. This checks the provider services compiled for your network. The SDK preview predates the Contacts signing directory and changes to transaction claims.</p>
 <p>Public room posts require <a href="https://github.com/gofractally/contacts/blob/main/rust/contacts/src/lib.rs">Contacts.verifyApp</a>. Chat supplies the author, originating app, key version, context, digest and signature. Only a current key may authorize a new post.</p>
 <p>Chat also uses the Contacts client plugin's <code>signing_key</code> and <code>verify_app</code> methods. Install the matching Contacts plugin and publish the account's Vault signing key before sending a message.</p>
+<p>The pinned <a href="https://github.com/gofractally/psibase/blob/667421352818a4148d87aa33d0eacd1963769065/rust/psibase/src/block.rs">transaction format</a> identifies each verifier by a 32-byte code hash. Chat uses typed PSSZ views to read the block time and check the signed action, leaving unrelated claims and consensus fields untouched.</p>
 </html>

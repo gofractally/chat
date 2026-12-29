@@ -314,11 +314,19 @@ mod service {
         ))
     }
 
-    fn status() -> Option<StatusRow> {
+    // The native status row belongs to the chain. Read only the stable
+    // fields needed by public and private queries. In particular, do not
+    // decode the consensus record using a different SDK's verifier format.
+    fn block_clock() -> (u32, u32) {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        kv_get::<StatusRow, _>(&native, &status_key())
-            .ok()
-            .flatten()
+        let Some(bytes) = kv_get_bytes(&native, &psio::to_key(&status_key())) else {
+            return (0, 0);
+        };
+        let row = psio::PsszView::<StatusRow>::trusted(&bytes);
+        let time = row.current().time();
+        let now = u32::from_le_bytes(time.bytes()[..4].try_into().unwrap());
+        let head = row.head().get().map_or(0, |b| b.header().blockNum().get());
+        (now, head)
     }
 
     struct Query {
@@ -813,13 +821,7 @@ mod service {
         // Who is asking and at which block are decided once, above.
         // `POST /pql` and `GET /pql-schema` are the queries; anything else
         // is a file of the site, which is kept in Files (the folder `site`).
-        let status = status();
-        let now = status
-            .as_ref()
-            .map_or(0, |status| status.current.time.ticks());
-        let head_block = status
-            .and_then(|status| status.head)
-            .map_or(0, |head| head.header.blockNum);
+        let (now, head_block) = block_clock();
         let root = Query {
             user,
             now,

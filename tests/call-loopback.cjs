@@ -11,10 +11,9 @@ const fs = require("node:fs");
 const assert = require("node:assert/strict");
 
 const shell = `import {createRoot} from "react-dom/client";
-import {ChatProvider} from "./ui/src/hooks/use-chat";
-import {RouterProvider, createMemoryRouter} from "./ui/vendor/router.mjs";
+import {createMemoryRouter} from "./ui/vendor/router.mjs";
 import {FakePlugin, hex16} from "./tests/test/fake-plugin";
-import {routes} from "./ui/src/app";
+import {App, routes} from "./ui/src/app";
 import {liveRtc} from "./ui/src/rtc/live";
 const { user, peer, kind } = window.args;
 const plugin = new FakePlugin(user).ready().contact(peer).dm(1,peer);
@@ -41,9 +40,9 @@ const rtc = liveRtc({
 });
 const path=user==="alice" ? "/new/bob?call="+kind+"&as=alice" : "/c/"+hex16(1);
 const router=createMemoryRouter(routes,{initialEntries:[path]});
-createRoot(document.getElementById("root")).render(<ChatProvider user={user} plugin={plugin} rtc={rtc} behind="" proceed={()=>{}}>
-    <RouterProvider router={router} />
-</ChatProvider>);
+createRoot(document.getElementById("root")).render(
+    <App plugin={plugin} rtc={rtc} router={router} seeds={()=>({read:async()=>({kind:"seed",seed:plugin.seed}),save:async()=>{throw Error("Unexpected seed write")}})} onProceed={()=>{}} />
+);
 `;
 
 async function bundle() {

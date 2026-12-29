@@ -1,6 +1,7 @@
 account = "chat"
 
 [dependencies]
+"transact" = "Read the block time and the authenticated transaction containing a post."
 "contacts" = "Verify signed room posts against the published Contacts key directory."
 
 [pages]
