@@ -2,19 +2,19 @@
   "format": 1,
   "interfaces": {
     "accounts": {
-      "sha256": "fb6792a9f45e35316fc6e475f5d70a78b3ecbc6d8305abb24d1e0a62a51f0f97",
+      "sha256": "e15e29bf370f7481f26d4d4de3352febd978ddda6e6f881264689e8ab7f4bbcc",
       "methods": [
         "exists"
       ]
     },
     "contacts": {
-      "sha256": "8b340c666bc947077a71b59bae978844da072a29f321f4b16161e56ac5ec652a",
+      "sha256": "16f877dcfa87c534fa90accc82ccb2f422f39d5b10843022c835cb58bdaf029b",
       "methods": [
         "serveSys"
       ]
     },
     "http": {
-      "sha256": "cd1ecacc39fcc05c427144814de9494187b669e814014734a751d95f8cdd4b7e",
+      "sha256": "723d68f8dd72d9331cc75446bc291b287dba4cdcc8c61985cf28db2d9aae7a06",
       "methods": [
         "rootHost"
       ]
@@ -33,5 +33,47 @@
       ]
     }
   },
-  "libraries": {}
+  "libraries": {},
+  "packages": {
+    "deps/accounts": {
+      "publisher": "accounts",
+      "handle": "bafybeidripnnmkgpfuoexfr7fhojufs5ffiztgpnivhdqbn64v2iyddise",
+      "revision": "88928fd7378b36b326af0baea4b7dd5c949ed385",
+      "locations": [
+        "https://github.com/gofractally/accounts/tree/88928fd7378b36b326af0baea4b7dd5c949ed385/deps/accounts"
+      ]
+    },
+    "deps/contacts": {
+      "publisher": "contacts",
+      "handle": "bafybeihswav6kyoonqzbe2u327xdipkd3lkbsphwwtp3ic642oftf2mfme",
+      "revision": "5d1b153ebad7b0e3c68b81b202c65b3e23f52f1c",
+      "locations": [
+        "https://github.com/gofractally/contacts/tree/5d1b153ebad7b0e3c68b81b202c65b3e23f52f1c/deps/contacts"
+      ]
+    },
+    "deps/http": {
+      "publisher": "http",
+      "handle": "bafybeihgagwbnpuhu7hwm2u76q7jlhekfbsvuqbd2wreuflxn4vjton5jm",
+      "revision": "cd70bc1b53f18698d7d786fffcf5058c7f6a9f29",
+      "locations": [
+        "https://github.com/gofractally/psinet/tree/cd70bc1b53f18698d7d786fffcf5058c7f6a9f29/deps/http"
+      ]
+    },
+    "deps/ipfs": {
+      "publisher": "ipfs",
+      "handle": "bafybeicvj53e4a4amgft3jbsyrouwxycdia3c43de5vup2sv6aa33ial4m",
+      "revision": "438949b575db9472e9f579616d5fb5f7041c41ef",
+      "locations": [
+        "https://github.com/gofractally/ipfs/tree/438949b575db9472e9f579616d5fb5f7041c41ef/deps/ipfs"
+      ]
+    },
+    "deps/profiles": {
+      "publisher": "profiles",
+      "handle": "bafybeia6ldvkyxwcrmthrb4d6cbcbivlm2hbclhxg5rfpr54vnxt2aledq",
+      "revision": "da476007018656f2cd9b23a6a9cd482fe90e4310",
+      "locations": [
+        "https://github.com/gofractally/profiles/tree/da476007018656f2cd9b23a6a9cd482fe90e4310/deps/profiles"
+      ]
+    }
+  }
 }
