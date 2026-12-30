@@ -1,6 +1,7 @@
 //! Identity: the seed, the chain's key row, and who the plugin answers.
 
 mod common;
+use psibase_client_plugin::card::LANDING;
 use chat_core::Identity;
 use common::*;
 use psibase_client_plugin::store::Store;
@@ -147,7 +148,7 @@ fn only_the_apps_own_view_is_answered_and_calls_reject_empty_ids() {
     assert!(said.contains("own view"), "{said}");
     // The landing page gets the card, and nothing else.
     let card = alice
-        .on(|host| host.raw_from("www", "www", "card", psio::to_pssz(&())))
+        .on(|host| host.raw_from(LANDING, LANDING, "card", psio::to_pssz(&())))
         .unwrap();
     assert_eq!(
         psio::from_pssz::<psibase_client_plugin::card::Card>(&card)

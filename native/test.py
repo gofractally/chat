@@ -1,6 +1,7 @@
 """Run standalone Chat Cargo and psitest suites with pinned Psibase dependencies."""
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,7 +9,9 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-PSIBASE = "dcea9c728f779e3fd1c2b515b4c639d3470f5dba"
+PSIBASE = "7bcb9f233ad3e6ac648e6627c89936587731245c"
+# Only --chain needs the historical cargo-psibase Chat package scaffold.
+SERVICE_FIXTURE = "dcea9c728f779e3fd1c2b515b4c639d3470f5dba"
 PSIO = "c9504032f069cdb49c6d6b7f6cf6a7add4a0413d"
 RUST = "1.100.0"
 
@@ -24,9 +27,67 @@ def export(repo, revision, dest, *paths):
     archive.unlink()
 
 
-def sources(temp, platform, psio):
+def plugin_sources(temp, platform, psio, full):
+    """Link the app's crates against the pinned host, which no longer ships Chat."""
     root = temp / "platform"
-    export(platform, PSIBASE, root, "packages", "rust", "external/psizam-artifact-codec",
+    export(platform, PSIBASE, root, "packages", "rust", "external/psizam-artifact-codec", "APPS.toml")
+    export(psio, PSIO, root / "external/psio", "rust")
+    workspace = temp / "rust"
+    workspace.mkdir()
+    (temp / "site").mkdir()
+    shutil.copyfile(ROOT / "site/message-schema", temp / "site/message-schema")
+    shutil.copyfile(root / "packages/user/Cargo.lock", workspace / "Cargo.lock")
+    # App manifests use PsiDE's SDK names. Resolve those names for Cargo
+    # without modifying the app, depending on a second Chat, or installing it.
+    crates = ["chat-core", "chat-wire", "chat-client-api", "chat-client-plugin",
+              "contacts-client-api", "profiles-client-api", "ipfs-client-api", "xfiles-client-api"]
+    if full:
+        crates.append("chat-cli-view")
+    (workspace / "Cargo.toml").write_text(f"""
+[workspace]
+resolver = "2"
+members = {crates!r}
+
+[workspace.dependencies]
+psio = {{ path = "../platform/external/psio/rust/psio" }}
+psibase = {{ path = "../platform/rust/psibase" }}
+psibase_client_plugin = {{ path = "../platform/rust/psibase_client_plugin" }}
+event_wire = {{ package = "event-wire", path = "../platform/packages/user/EventWire" }}
+p256 = {{ version = "0.13", default-features = false, features = ["ecdh", "ecdsa"] }}
+aes_gcm = {{ package = "aes-gcm", version = "0.10", default-features = false, features = ["aes", "alloc"] }}
+hkdf = "0.12"
+sha2 = "0.10"
+zeroize = {{ version = "1", features = ["alloc"] }}
+serde_json = {{ version = "1", features = ["preserve_order"] }}
+""")
+    for crate in crates:
+        destination = workspace / crate
+        shutil.copytree(ROOT / "rust" / crate, destination)
+        manifest = destination / "Cargo.toml"
+        text = re.sub(r'(?m)^(\w+) = "\*"$', r'\1.workspace = true', manifest.read_text())
+        if crate == "chat-cli-view":
+            text = text.replace("ratatui.workspace = true", 'ratatui = { version = "0.29", default-features = false }')
+            text = text.replace("psibase_client_plugin.workspace = true",
+                                'psibase_client_plugin = { workspace = true, features = ["view"] }')
+        if crate == "chat-client-plugin":
+            text += '\n[dev-dependencies]\npsibase_app_keys = { path = "../../platform/rust/psibase_app_keys" }\n'
+            if full:
+                # Keep each suite's common/mod.rs alongside its own tests.
+                extra = destination / "native"
+                shutil.copytree(ROOT / "native/plugin-tests", extra)
+                shutil.copyfile(destination / "tests/common/vault.rs", extra / "common/vault.rs")
+                for test in sorted(extra.glob("*.rs")):
+                    text += f'\n[[test]]\nname = "{test.stem}"\npath = "native/{test.name}"\n'
+                (destination / "api").mkdir()
+                for schema in ("schema.bin", "schema.graphql"):
+                    shutil.copyfile(ROOT / "rust/chat-client-api" / schema, destination / "api" / schema)
+        manifest.write_text(text)
+    return workspace
+
+
+def service_sources(temp, platform, psio):
+    root = temp / "platform"
+    export(platform, SERVICE_FIXTURE, root, "packages", "rust", "external/psizam-artifact-codec",
            "apps", "APPS.toml")
     export(psio, PSIO, root / "external/psio", "rust")
     workspace = root / "packages/user"
@@ -85,7 +146,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--psibase", required=True, type=Path, help="Git checkout containing the pinned Psibase revision")
     parser.add_argument("--psio", type=Path, help="PSIO Git checkout, defaults to PSIBASE/external/psio")
-    parser.add_argument("--chain", action="store_true", help="Run psitest service tests instead of host Rust tests")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--chain", action="store_true", help="Run psitest service tests instead of host Rust tests")
+    mode.add_argument("--plugin", action="store_true", help="Run the core and current plugin tests offline")
     parser.add_argument("--cargo-psibase", default="cargo-psibase", help="Path to the Cargo extension for --chain")
     parser.add_argument("--psitest", default="psitest", help="Path to psitest or psitest-rs for --chain")
     args = parser.parse_args()
@@ -95,8 +158,9 @@ def main():
         target = Path(env.get("CARGO_TARGET_DIR", scratch / "target")).resolve()
         if target.is_relative_to(ROOT):
             parser.error("choose CARGO_TARGET_DIR outside the Chat checkout")
-        workspace = sources(scratch, args.psibase, args.psio or args.psibase / "external/psio")
+        psio = args.psio or args.psibase / "external/psio"
         if args.chain:
+            workspace = service_sources(scratch, args.psibase, psio)
             cargo = shutil.which(args.cargo_psibase)
             tester = shutil.which(args.psitest)
             if not cargo or not tester:
@@ -104,11 +168,13 @@ def main():
             command = [Path(cargo).absolute(), "test", "--manifest-path", "Chat/service/Cargo.toml",
                        "--target-dir", target, "--psitest", Path(tester).absolute()]
         else:
-            rustc = subprocess.check_output(["rustc", "-vV"], env=env, text=True)
-            host = next(line.split()[1] for line in rustc.splitlines() if line.startswith("host: "))
-            command = ["cargo", "test", "--release", "--locked", "--target", host, "--target-dir", target,
-                       "-p", "chat-core", "-p", "chat-wire", "-p", "chat-client-plugin",
-                       "-p", "chat-cli-view"]
+            workspace = plugin_sources(scratch, args.psibase, psio, not args.plugin)
+            command = ["cargo", "test", "--target-dir", target, "-p", "chat-core",
+                       "-p", "chat-wire", "-p", "chat-client-plugin"]
+            if args.plugin:
+                command.append("--offline")
+            else:
+                command += ["--release", "-p", "chat-cli-view"]
         subprocess.run(command, cwd=workspace, env=env, check=True)
 
 

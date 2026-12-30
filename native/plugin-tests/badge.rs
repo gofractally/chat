@@ -6,6 +6,7 @@
 //! test gives it, so what a notice is made of is known to the last bit.
 
 mod common;
+use psibase_client_plugin::card::LANDING;
 use chat_core::schema::{self, ChatWire};
 use chat_core::wire::{Attachment, Body, Message, Missed, Text};
 use chat_core::{conv as ids, seal, Identity};
@@ -713,7 +714,7 @@ fn the_badge_is_answered_to_chats_own_view_and_declared_as_a_page_is_handed_it()
         .1;
 
     // NOT THE LANDING PAGE (which is answered the card), not another app's plugin or view.
-    for (origin, from) in [("www", "www"), ("shop", "shop"), ("shop", "shop/view")] {
+    for (origin, from) in [(LANDING, LANDING), ("shop", "shop"), ("shop", "shop/view")] {
         let refused =
             alice.on(move |host| host.raw_from(origin, from, "badge", psio::to_pssz(&())));
         assert_eq!(

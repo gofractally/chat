@@ -22,7 +22,7 @@ pub struct Rooms;
 struct Pending {
     id: String,
     chain: String,
-    tx: u64,
+    caller_transaction: u64,
     post: RoomRequest,
     proof: Vec<u8>,
     expires: u64,
@@ -198,7 +198,6 @@ impl rooms::ApiHandler for Rooms {
 
     async fn request_room_post(
         &self,
-        tx: u64,
         owner: String,
         room: String,
         text: String,
@@ -220,12 +219,17 @@ impl rooms::ApiHandler for Rooms {
             text: text.trim().to_owned(),
         };
 
-        // The broker retries the original call on dismiss. Consume the
-        // answer before any await, only for this app, transaction and payload.
+        // The broker redelivers this call on dismiss. Look up its transaction
+        // on every delivery. This broker-private ID binds the decision to one
+        // open transaction even when the app has several requests in flight.
+        let tx = host::proxy().tx_callers().await?.ok_or_else(|| {
+            Error::new("Open a transaction before requesting a public post")
+        })?;
+        // Consume a matching decision before yielding again.
         let decision = pending(|rows| {
             let Some(index) = rows
                 .iter()
-                .position(|p| p.tx == tx && p.post.app == post.app)
+                .position(|p| p.caller_transaction == tx && p.post.app == post.app)
             else {
                 return Ok(None);
             };
@@ -242,8 +246,12 @@ impl rooms::ApiHandler for Rooms {
             Some(false) => return Err(Error::of(kind::DECLINED, "Post cancelled")),
             Some(true) => {
                 let bytes = psio::to_pssz(&(owner_id, post.room, via, post.text, proof));
-                return host::join_transaction(tx)
-                    .add_allowed("postRoomAs", bytes, host::Allowed::Once)
+                let action = host::Action {
+                    method: "postRoomAs".into(),
+                    data: bytes,
+                };
+                return host::proxy()
+                    .tx_add_allowed(tx, vec![action], host::Allowed::Once as u8)
                     .await;
             }
             None => {}
@@ -257,14 +265,14 @@ impl rooms::ApiHandler for Rooms {
             if rows.len() >= 32
                 || rows
                     .iter()
-                    .any(|p| p.id == id || (p.tx == tx && p.post.app == post.app))
+                    .any(|p| p.id == id || (p.caller_transaction == tx && p.post.app == post.app))
             {
                 return Err(Error::new("Another post is awaiting approval"));
             }
             rows.push(Pending {
                 id: id.clone(),
                 chain: host::chain(),
-                tx,
+                caller_transaction: tx,
                 post,
                 proof,
                 expires: pcp::now_ms().saturating_add(120_000),

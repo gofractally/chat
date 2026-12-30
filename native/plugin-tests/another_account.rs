@@ -14,6 +14,7 @@
 //! gives the name back, and one that is hashed. The accounts are told apart by their numbers.
 
 mod common;
+use psibase_client_plugin::card::LANDING;
 
 use chat_client_api::{ConvLine, OutAttachment, OutPicture, PeerOut, Presence, Status};
 use common::{account, name, seed, Peer, Prepared, World, VIEW};
@@ -184,7 +185,7 @@ fn the_card_is_the_card_of_a_device_whose_seed_is_not_open() {
         let scene = Scene::new(user);
         let card = scene
             .me
-            .on(|host| host.raw_from("www", "www", "card", psio::to_pssz(&())))
+            .on(|host| host.raw_from(LANDING, LANDING, "card", psio::to_pssz(&())))
             .unwrap();
         let card: Card = psio::from_pssz(&card).unwrap();
         assert_eq!(

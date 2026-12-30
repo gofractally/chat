@@ -72,7 +72,7 @@ pcp::interface! {
         /// Empty proof means testimony. Only Civility's approval can submit it.
         fn report_live_message(author: String, text: String, proof: Vec<u8>) -> bool;
         /// Chat adds one post to the caller's transaction after an explicit decision.
-        fn request_room_post(tx: u64, owner: String, room: String, text: String, proof: Vec<u8>);
+        fn request_room_post(owner: String, room: String, text: String, proof: Vec<u8>);
         /// Only Chat's own view can inspect or decide a pending post.
         fn room_request(id: String) -> RoomRequest;
         fn decide_room_post(id: String, approve: bool);
@@ -140,7 +140,7 @@ pub async fn post_to_room(owner: String, room: String, text: String) -> Result<S
     }
     let tx = host::open_transaction().await?;
     let result = api::Proxy(Remote::new(SERVICE).timeout(0))
-        .request_room_post(tx.handle(), owner, room, text, proof)
+        .request_room_post(owner, room, text, proof)
         .await;
     if let Err(error) = result {
         let _ = tx.drop().await;

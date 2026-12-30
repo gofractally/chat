@@ -216,6 +216,7 @@ fn only_the_public_feed_and_cancellation() {
         sub.request,
         NEXT,
         to_pssz(&Update {
+            time: None,
             block: 1,
             answer: Some(bytes),
             events: vec![],
@@ -240,6 +241,7 @@ fn only_the_public_feed_and_cancellation() {
             sub.request,
             NEXT,
             to_pssz(&Update {
+                time: None,
                 block: 2,
                 answer: None,
                 events: vec![e],
@@ -284,22 +286,30 @@ fn cannot_open_a_private_feed_or_write_through_an_intermediary() {
 
 // Drive the same callback and redelivery order as the Home broker.
 fn forwarded(id: u64, text: &str) {
+    under_transaction(id, text, Some(46));
+}
+fn under_transaction(id: u64, text: &str, transaction: Option<u64>) {
     broker::request(
         plugin,
         "courier",
         id,
         "request_room_post",
         to_pssz(&(
-            46u64,
             "oply".to_string(),
             "lobby".to_string(),
             text.to_string(),
             courier_proof(text),
         )),
     );
+    let lookup = only("tx_callers");
+    from_pssz::<psibase_client_plugin::host::api::args::tx_callers>(&lookup.body).unwrap();
+    broker::reply(plugin, lookup.request, OK, to_pssz(&transaction));
 }
 fn present_post() -> String {
     forwarded(30, "Hello");
+    finish_review()
+}
+fn finish_review() -> String {
     let check = only("moderate");
     let pass = to_pssz(&(0u8, 0u32, vec![0u8], 1u32, 1u32));
     broker::reply(plugin, check.request, OK, to_pssz(&pass));
@@ -323,6 +333,35 @@ fn answer(id: &str, allow: bool) {
     assert_eq!(from_pssz::<(String,)>(&closed.body).unwrap().0, id);
     broker::reply(plugin, closed.request, OK, vec![]);
     only(OK);
+}
+
+#[test]
+fn requesting_a_post_requires_an_open_transaction() {
+    init();
+    under_transaction(30, "Hello", None);
+    only(ERROR);
+    assert_eq!(broker::waits(), 0);
+}
+
+#[test]
+fn the_same_app_cannot_apply_a_decision_to_another_transaction() {
+    init();
+    let id = present_post();
+    answer(&id, true);
+    under_transaction(31, "Hello", Some(47));
+    // A different transaction starts a new review, even with the same proof.
+    let other = finish_review();
+    assert_ne!(id, other);
+    answer(&other, false);
+    under_transaction(31, "Hello", Some(47));
+    only(ERROR);
+    forwarded(30, "Hello");
+    let add = only("tx_add_allowed");
+    let (tx, _, _): (u64, Vec<Action>, u8) = from_pssz(&add.body).unwrap();
+    assert_eq!(tx, 46);
+    broker::reply(plugin, add.request, OK, vec![]);
+    only(OK);
+    assert_eq!(broker::waits(), 0);
 }
 
 #[test]

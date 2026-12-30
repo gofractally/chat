@@ -4,7 +4,13 @@ PsiDE and `psidk test .` read [tests/suite.json](../tests/suite.json) from the p
 
 ## Rust and service tests
 
-Use Python 3.12 or newer, Rust 1.100.0 and local Git checkouts of [Psibase](https://github.com/gofractally/psibase) and its PSIO submodule. [test.py](test.py) pins Psibase at `dcea9c728f779e3fd1c2b515b4c639d3470f5dba` and PSIO at `c9504032f069cdb49c6d6b7f6cf6a7add4a0413d`. Each checkout needs to contain the named commit. The runner exports the pinned Cargo workspace to a temporary directory, replaces the Chat sources and tests with the ones from this project, then runs Cargo there.
+The plugin tests use Python 3.12 or newer, Rust 1.100.0 and local Git checkouts containing [Psibase `7bcb9f233a`](https://github.com/gofractally/psibase/commit/7bcb9f233ad3e6ac648e6627c89936587731245c) and PSIO `c9504032f069cdb49c6d6b7f6cf6a7add4a0413d`. The runner links this checkout’s Chat crates to that runtime in a temporary directory. Pass `--psio /path/to/psio` when PSIO is outside `psibase/external/psio`.
+
+Run the core and current plugin tests offline, including public room transaction approval and redelivery.
+
+```sh
+sh rust/test-native.sh /path/to/psibase
+```
 
 From the project root, run the core tests, wire tests and [plugin tests](plugin-tests) with their simulated host.
 
@@ -12,7 +18,7 @@ From the project root, run the core tests, wire tests and [plugin tests](plugin-
 python3 native/test.py --psibase /path/to/psibase
 ```
 
-For [service tests](../rust/chat/src/tests.rs), use the matching cargo-psibase and psitest tools with the platform's test packages available.
+The separate [service tests](../rust/chat/src/tests.rs) use the historical cargo-psibase package fixture at `dcea9c728f779e3fd1c2b515b4c639d3470f5dba`. They need matching cargo-psibase and psitest tools and the platform’s test packages.
 
 ```sh
 python3 native/test.py --psibase /path/to/psibase --chain \

@@ -963,7 +963,7 @@ fn only_chats_own_view_opens_a_live_query() {
         let world = World::new();
         let me = world.member(user);
         for (origin, from) in [
-            ("www", "www/view"),
+            ("home", "home/view"),
             ("shop", "shop"),
             ("shop", "shop/view"),
             ("chat", "shop"),

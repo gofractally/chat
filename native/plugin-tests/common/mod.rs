@@ -546,6 +546,7 @@ impl Host {
                 request,
                 OK,
                 psio::to_pssz(&Applied {
+                    answers: None,
                     id: "00".to_string(),
                     block: None,
                 }),
@@ -724,6 +725,7 @@ impl Host {
                             id,
                             NEXT,
                             psio::to_pssz(&Update {
+                                time: None,
                                 block: 1,
                                 answer: Some(Vec::new()),
                                 events: Vec::new(),
@@ -965,6 +967,7 @@ impl Host {
             subscription,
             NEXT,
             psio::to_pssz(&Update {
+                time: None,
                 block: 1,
                 answer: Some(Vec::new()),
                 events: Vec::new(),
@@ -1006,6 +1009,7 @@ impl Host {
             subscription,
             NEXT,
             psio::to_pssz(&Update {
+                time: None,
                 block: 2,
                 answer: None,
                 events,

@@ -739,6 +739,7 @@ impl Host {
                             id,
                             NEXT,
                             psio::to_pssz(&Update {
+                                time: None,
                                 block: 1,
                                 answer: Some(Vec::new()),
                                 events: Vec::new(),
@@ -980,6 +981,7 @@ impl Host {
             subscription,
             NEXT,
             psio::to_pssz(&Update {
+                time: None,
                 block: 1,
                 answer: Some(Vec::new()),
                 events: Vec::new(),
@@ -1021,6 +1023,7 @@ impl Host {
             subscription,
             NEXT,
             psio::to_pssz(&Update {
+                time: None,
                 block: 2,
                 answer: None,
                 events,
