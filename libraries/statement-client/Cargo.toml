@@ -1,0 +1,14 @@
+[package]
+name = "statement-client"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+psio = "*"
+psibase_client_plugin = "*"
+psibase = "*"
