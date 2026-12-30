@@ -1833,8 +1833,8 @@ async fn group_op(conv: String, what: What) -> Result<()> {
     engine::flush().await.map(|_| ())
 }
 
-mod civility;
-pub mod contact_settings;
+use civility_client as civility;
+pub use contacts_client_api::contact_settings;
 mod per_contact;
 mod rooms;
 mod profile_notice;

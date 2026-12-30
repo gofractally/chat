@@ -6,6 +6,8 @@ PsiDE and `psidk test .` read [tests/suite.json](../tests/suite.json) from the p
 
 The plugin tests use Python 3.12 or newer, Rust 1.100.0 and local Git checkouts containing [Psibase `7bcb9f233a`](https://github.com/gofractally/psibase/commit/7bcb9f233ad3e6ac648e6627c89936587731245c) and PSIO `c9504032f069cdb49c6d6b7f6cf6a7add4a0413d`. The runner links this checkout’s Chat crates to that runtime in a temporary directory. Pass `--psio /path/to/psio` when PSIO is outside `psibase/external/psio`.
 
+**Native prerequisite** — Even with `--source`, the runner needs Psinet’s `tools/native-workspace.py` and `tools/app-deps.py`. For a standalone clone, pass `--psinet /path/to/psinet` unless Psibase is checked out at `psinet/psibase`. By default it reads the exact provider commits from the local Psinet mirrors. To supply the libraries yourself, use `--source DIR` with a directory of CID folders or a project containing `libraries/`. Pin verification runs in a temporary cache using `psidk` on PATH or `--psidk /path/to/psidk`.
+
 Run the core and current plugin tests offline, including public room transaction approval and redelivery.
 
 ```sh

@@ -9,6 +9,7 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+civility-client = { path = "../../libraries/civility-client" }
 psio = "*"
 psibase = "*"
 psibase_client_plugin = "*"
@@ -16,7 +17,7 @@ chat-client-api = { path = "../chat-client-api" }
 chat-core = { path = "../chat-core" }
 chat-wire = { path = "../chat-wire" }
 event_wire = "*"
-profiles-client-api = { path = "../profiles-client-api" }
-contacts-client-api = { path = "../contacts-client-api" }
-ipfs-client-api = { path = "../ipfs-client-api" }
+profiles-client-api = { path = "../../libraries/profiles-client-api" }
+contacts-client-api = { path = "../../libraries/contacts-client-api" }
+ipfs-client-api = { path = "../../libraries/ipfs-client-api" }
 serde_json = "*"
