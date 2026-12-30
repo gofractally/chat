@@ -1,0 +1,14 @@
+{
+  "source": "956caaf6e27e2ea6f55fb4a1a420249e3342fe82",
+  "packages": {
+    "deps/chat": "bafybeifb27a3oy4b7qirmktj3oa3ztdjfxkddy4prodkaej2pj4wkky4le"
+  },
+  "contracts": {
+    "chat": {
+      "origin": "https://github.com/gofractally/chat.git",
+      "commit": "956caaf6e27e2ea6f55fb4a1a420249e3342fe82",
+      "tree": "2045977c7378cc60fc45a112fb8db50320f4a485",
+      "lockSha256": "d04006eed65a1206c6e42f9ea2b83fb1b0185e1460a9de1ca8d9d52eb93ed276"
+    }
+  }
+}

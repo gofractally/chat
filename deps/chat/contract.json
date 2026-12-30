@@ -1,5 +1,5 @@
 {
-  "service": "contacts",
+  "service": "chat",
   "types": {
     "package": {
       "name": "",
@@ -17,87 +17,33 @@
             "Object": {
               "members": [
                 {
-                  "name": "display_name",
+                  "name": "owner",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "AccountNumber"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "bio",
+                  "name": "room",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
-                }
-              ],
-              "attributes": [
+                },
                 {
-                  "name": "tuple",
-                  "value": "named"
-                }
-              ]
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@1",
-        "type": {
-          "value": {
-            "Custom": {
-              "type": {
-                "value": {
-                  "List": {
-                    "type": {
-                      "value": {
-                        "Type": {
-                          "type": "@2"
-                        }
-                      }
-                    }
-                  }
-                }
-              },
-              "id": "utf8"
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@2",
-        "type": {
-          "value": {
-            "Int": {
-              "bits": 8,
-              "isSigned": false
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@3",
-        "type": {
-          "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "account",
+                  "name": "id",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "AccountNumber"
+                        "type": "@2"
                       }
                     }
                   },
@@ -129,7 +75,7 @@
                         "type": {
                           "value": {
                             "Type": {
-                              "type": "@5"
+                              "type": "@2"
                             }
                           }
                         },
@@ -152,7 +98,7 @@
         "attributes": []
       },
       {
-        "name": "@5",
+        "name": "@2",
         "type": {
           "value": {
             "Int": {
@@ -164,14 +110,50 @@
         "attributes": []
       },
       {
-        "name": "@6",
+        "name": "@3",
+        "type": {
+          "value": {
+            "Custom": {
+              "type": {
+                "value": {
+                  "List": {
+                    "type": {
+                      "value": {
+                        "Type": {
+                          "type": "@4"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "id": "utf8"
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@4",
+        "type": {
+          "value": {
+            "Int": {
+              "bits": 8,
+              "isSigned": false
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@5",
         "type": {
           "value": {
             "Option": {
               "type": {
                 "value": {
                   "Type": {
-                    "type": "Profile"
+                    "type": "AppPost"
                   }
                 }
               }
@@ -181,13 +163,13 @@
         "attributes": []
       },
       {
-        "name": "Profile",
+        "name": "AppPost",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "account",
+                  "name": "owner",
                   "type": {
                     "value": {
                       "Type": {
@@ -198,22 +180,88 @@
                   "attributes": []
                 },
                 {
-                  "name": "display_name",
+                  "name": "room",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "bio",
+                  "name": "id",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@2"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "author",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "via",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "sent",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "text",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "transaction",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@8"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "proof",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@10"
                       }
                     }
                   },
@@ -227,29 +275,29 @@
         "attributes": []
       },
       {
+        "name": "@7",
+        "type": {
+          "value": {
+            "Int": {
+              "bits": 32,
+              "isSigned": false
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
         "name": "@8",
         "type": {
           "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "origin",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@1"
-                      }
-                    }
-                  },
-                  "attributes": []
+            "Option": {
+              "type": {
+                "value": {
+                  "Type": {
+                    "type": "@9"
+                  }
                 }
-              ],
-              "attributes": [
-                {
-                  "name": "tuple",
-                  "value": "named"
-                }
-              ]
+              }
             }
           }
         },
@@ -259,26 +307,22 @@
         "name": "@9",
         "type": {
           "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "account",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "AccountNumber"
+            "Custom": {
+              "type": {
+                "value": {
+                  "Array": {
+                    "type": {
+                      "value": {
+                        "Type": {
+                          "type": "@4"
+                        }
                       }
-                    }
-                  },
-                  "attributes": []
+                    },
+                    "len": 32
+                  }
                 }
-              ],
-              "attributes": [
-                {
-                  "name": "tuple",
-                  "value": "named"
-                }
-              ]
+              },
+              "id": "hex"
             }
           }
         },
@@ -288,37 +332,14 @@
         "name": "@10",
         "type": {
           "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "image",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "contentType",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@2"
-                      }
-                    }
-                  },
-                  "attributes": []
+            "Option": {
+              "type": {
+                "value": {
+                  "Type": {
+                    "type": "@11"
+                  }
                 }
-              ],
-              "attributes": [
-                {
-                  "name": "tuple",
-                  "value": "named"
-                }
-              ]
+              }
             }
           }
         },
@@ -335,7 +356,7 @@
                     "type": {
                       "value": {
                         "Type": {
-                          "type": "@2"
+                          "type": "@4"
                         }
                       }
                     }
@@ -353,7 +374,52 @@
         "type": {
           "value": {
             "Object": {
-              "members": [],
+              "members": [
+                {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "author",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "text",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "proof",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
               "attributes": [
                 {
                   "name": "tuple",
@@ -372,11 +438,55 @@
             "Object": {
               "members": [
                 {
-                  "name": "account",
+                  "name": "owner",
                   "type": {
                     "value": {
                       "Type": {
                         "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "via",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "text",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "proof",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@11"
                       }
                     }
                   },
@@ -398,16 +508,70 @@
         "name": "@14",
         "type": {
           "value": {
-            "Custom": {
-              "type": {
-                "value": {
-                  "Int": {
-                    "bits": 1,
-                    "isSigned": false
-                  }
+            "Object": {
+              "members": [
+                {
+                  "name": "owner",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "target",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@2"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "text",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "proof",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
                 }
-              },
-              "id": "bool"
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
             }
           }
         },
@@ -420,11 +584,44 @@
             "Object": {
               "members": [
                 {
-                  "name": "account",
+                  "name": "owner",
                   "type": {
                     "value": {
                       "Type": {
                         "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "target",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@2"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "emoji",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@4"
                       }
                     }
                   },
@@ -446,49 +643,56 @@
         "name": "@16",
         "type": {
           "value": {
-            "Option": {
-              "type": {
-                "value": {
-                  "Type": {
-                    "type": "PublicPhoto"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "PublicPhoto",
-        "type": {
-          "value": {
             "Object": {
               "members": [
                 {
-                  "name": "mime",
+                  "name": "room",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "bytes",
+                  "name": "closed",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
+                        "type": "@17"
                       }
                     }
                   },
                   "attributes": []
                 }
               ],
-              "attributes": []
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@17",
+        "type": {
+          "value": {
+            "Custom": {
+              "type": {
+                "value": {
+                  "Int": {
+                    "bits": 1,
+                    "isSigned": false
+                  }
+                }
+              },
+              "id": "bool"
             }
           }
         },
@@ -501,11 +705,33 @@
             "Object": {
               "members": [
                 {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
                   "name": "account",
                   "type": {
                     "value": {
                       "Type": {
                         "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "banned",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@17"
                       }
                     }
                   },
@@ -527,59 +753,25 @@
         "name": "@19",
         "type": {
           "value": {
-            "Int": {
-              "bits": 32,
-              "isSigned": false
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@20",
-        "type": {
-          "value": {
             "Object": {
               "members": [
                 {
-                  "name": "expectVersion",
+                  "name": "room",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@19"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "suite",
+                  "name": "id",
                   "type": {
                     "value": {
                       "Type": {
                         "type": "@2"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "encRoot",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "sigRoot",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
                       }
                     }
                   },
@@ -598,28 +790,89 @@
         "attributes": []
       },
       {
+        "name": "@20",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
         "name": "@21",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "suite",
+                  "name": "name",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@2"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "firstContact",
+                  "name": "title",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "description",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "picture",
                   "type": {
                     "value": {
                       "Type": {
                         "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "accent",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@22"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "keeper",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@23"
                       }
                     }
                   },
@@ -641,26 +894,9 @@
         "name": "@22",
         "type": {
           "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "statement",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                }
-              ],
-              "attributes": [
-                {
-                  "name": "tuple",
-                  "value": "named"
-                }
-              ]
+            "Int": {
+              "bits": 16,
+              "isSigned": false
             }
           }
         },
@@ -670,97 +906,11 @@
         "name": "@23",
         "type": {
           "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "account",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "AccountNumber"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "init",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "InitKeys"
-                      }
-                    }
-                  },
-                  "attributes": []
-                }
-              ],
-              "attributes": [
-                {
-                  "name": "tuple",
-                  "value": "named"
-                }
-              ]
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "InitKeys",
-        "type": {
-          "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "suite",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@2"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "first_contact",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "statement",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@25"
-                      }
-                    }
-                  },
-                  "attributes": []
-                }
-              ],
-              "attributes": []
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@25",
-        "type": {
-          "value": {
             "Option": {
               "type": {
                 "value": {
                   "Type": {
-                    "type": "@11"
+                    "type": "AccountNumber"
                   }
                 }
               }
@@ -770,39 +920,72 @@
         "attributes": []
       },
       {
-        "name": "@26",
+        "name": "@24",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "app",
+                  "name": "name",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "AccountNumber"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "kind",
+                  "name": "title",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@2"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "key",
+                  "name": "description",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "picture",
                   "type": {
                     "value": {
                       "Type": {
                         "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "accent",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@22"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "keeper",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@23"
                       }
                     }
                   },
@@ -815,6 +998,63 @@
                   "value": "named"
                 }
               ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@25",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "name",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "admins",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@26"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@26",
+        "type": {
+          "value": {
+            "List": {
+              "type": {
+                "value": {
+                  "Type": {
+                    "type": "AccountNumber"
+                  }
+                }
+              }
             }
           }
         },
@@ -827,7 +1067,18 @@
             "Object": {
               "members": [
                 {
-                  "name": "app",
+                  "name": "name",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "to",
                   "type": {
                     "value": {
                       "Type": {
@@ -854,7 +1105,30 @@
         "type": {
           "value": {
             "Object": {
-              "members": [],
+              "members": [
+                {
+                  "name": "name",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "account",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
               "attributes": [
                 {
                   "name": "tuple",
@@ -873,66 +1147,22 @@
             "Object": {
               "members": [
                 {
+                  "name": "name",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
                   "name": "account",
                   "type": {
                     "value": {
                       "Type": {
                         "type": "AccountNumber"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "app",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "AccountNumber"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "version",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@19"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "context",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "digest",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@30"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "signature",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
                       }
                     }
                   },
@@ -954,61 +1184,14 @@
         "name": "@30",
         "type": {
           "value": {
-            "Custom": {
-              "type": {
-                "value": {
-                  "Array": {
-                    "type": {
-                      "value": {
-                        "Type": {
-                          "type": "@2"
-                        }
-                      }
-                    },
-                    "len": 32
-                  }
-                }
-              },
-              "id": "hex"
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@31",
-        "type": {
-          "value": {
             "Object": {
               "members": [
                 {
-                  "name": "request",
+                  "name": "name",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "HttpRequest"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "socket",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@36"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "user",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@38"
+                        "type": "@3"
                       }
                     }
                   },
@@ -1027,61 +1210,177 @@
         "attributes": []
       },
       {
-        "name": "HttpRequest",
+        "name": "@31",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "host",
+                  "name": "name",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@32",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "name",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@33",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "name",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "method",
+                  "name": "n",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@4"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@34",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "expectVersion",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "target",
+                  "name": "encKey",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@33"
+                        "type": "@11"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "contentType",
+                  "name": "signKey",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@35",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "to",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@26"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "headers",
+                  "name": "ttl",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@34"
+                        "type": "@7"
                       }
                     }
                   },
@@ -1099,86 +1398,10 @@
                   "attributes": []
                 }
               ],
-              "attributes": []
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@33",
-        "type": {
-          "value": {
-            "Custom": {
-              "type": {
-                "value": {
-                  "List": {
-                    "type": {
-                      "value": {
-                        "Type": {
-                          "type": "@2"
-                        }
-                      }
-                    }
-                  }
-                }
-              },
-              "id": "string"
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "@34",
-        "type": {
-          "value": {
-            "List": {
-              "type": {
-                "value": {
-                  "Type": {
-                    "type": "HttpHeader"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "HttpHeader",
-        "type": {
-          "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "name",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@1"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "value",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@33"
-                      }
-                    }
-                  },
-                  "attributes": []
-                }
-              ],
               "attributes": [
                 {
-                  "name": "definitionWillNotChange",
-                  "value": ""
+                  "name": "tuple",
+                  "value": "named"
                 }
               ]
             }
@@ -1190,14 +1413,26 @@
         "name": "@36",
         "type": {
           "value": {
-            "Option": {
-              "type": {
-                "value": {
-                  "Type": {
-                    "type": "@37"
-                  }
+            "Object": {
+              "members": [
+                {
+                  "name": "ids",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@37"
+                      }
+                    }
+                  },
+                  "attributes": []
                 }
-              }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
             }
           }
         },
@@ -1207,9 +1442,14 @@
         "name": "@37",
         "type": {
           "value": {
-            "Int": {
-              "bits": 32,
-              "isSigned": true
+            "List": {
+              "type": {
+                "value": {
+                  "Type": {
+                    "type": "@2"
+                  }
+                }
+              }
             }
           }
         },
@@ -1219,14 +1459,26 @@
         "name": "@38",
         "type": {
           "value": {
-            "Option": {
-              "type": {
-                "value": {
-                  "Type": {
-                    "type": "AccountNumber"
-                  }
+            "Object": {
+              "members": [
+                {
+                  "name": "n",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@4"
+                      }
+                    }
+                  },
+                  "attributes": []
                 }
-              }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
             }
           }
         },
@@ -1236,47 +1488,225 @@
         "name": "@39",
         "type": {
           "value": {
-            "Option": {
-              "type": {
-                "value": {
-                  "Type": {
-                    "type": "HttpReply"
-                  }
+            "Object": {
+              "members": [
+                {
+                  "name": "to",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@26"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "data",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
                 }
-              }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
             }
           }
         },
         "attributes": []
       },
       {
-        "name": "HttpReply",
+        "name": "Keys",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "status",
+                  "name": "account",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@41"
+                        "type": "AccountNumber"
                       }
                     }
                   },
-                  "attributes": [
-                    {
-                      "name": "default",
-                      "value": "200"
-                    }
-                  ]
+                  "attributes": []
                 },
                 {
-                  "name": "contentType",
+                  "name": "version",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "enc_key",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "sign_key",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@11"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "set_at",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "Counter",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "last",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@2"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "MailHead",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "id",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@2"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "from",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "sent",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "expires",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "size",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "to",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@26"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "MailBody",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "id",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@2"
                       }
                     }
                   },
@@ -1292,13 +1722,37 @@
                     }
                   },
                   "attributes": []
-                },
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "Inbox",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
                 {
-                  "name": "headers",
+                  "name": "to",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@34"
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "id",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@2"
                       }
                     }
                   },
@@ -1312,36 +1766,46 @@
         "attributes": []
       },
       {
-        "name": "@41",
-        "type": {
-          "value": {
-            "Int": {
-              "bits": 16,
-              "isSigned": false
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "Photo",
+        "name": "Room",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "account",
+                  "name": "name",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "AccountNumber"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "image",
+                  "name": "title",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "description",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "picture",
                   "type": {
                     "value": {
                       "Type": {
@@ -1350,22 +1814,20 @@
                     }
                   },
                   "attributes": []
-                }
-              ],
-              "attributes": []
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "PhotoKind",
-        "type": {
-          "value": {
-            "Object": {
-              "members": [
+                },
                 {
-                  "name": "account",
+                  "name": "accent",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@22"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "creator",
                   "type": {
                     "value": {
                       "Type": {
@@ -1376,7 +1838,224 @@
                   "attributes": []
                 },
                 {
-                  "name": "kind",
+                  "name": "admins",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@26"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "public",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@17"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "created",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "keeper",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@23"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "members",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "bans",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "Member",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "account",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "Ban",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "account",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "Featured",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "fewer",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "older",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "name",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "AppRoom",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "owner",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "room",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "last",
                   "type": {
                     "value": {
                       "Type": {
@@ -1387,11 +2066,22 @@
                   "attributes": []
                 },
                 {
-                  "name": "block",
+                  "name": "bans",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@19"
+                        "type": "@7"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "closed",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@17"
                       }
                     }
                   },
@@ -1405,13 +2095,13 @@
         "attributes": []
       },
       {
-        "name": "Provider",
+        "name": "AppBan",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "account",
+                  "name": "owner",
                   "type": {
                     "value": {
                       "Type": {
@@ -1422,11 +2112,22 @@
                   "attributes": []
                 },
                 {
-                  "name": "origin",
+                  "name": "room",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@1"
+                        "type": "@3"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "account",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
                       }
                     }
                   },
@@ -1440,13 +2141,13 @@
         "attributes": []
       },
       {
-        "name": "Roots",
+        "name": "AppActivity",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "account",
+                  "name": "owner",
                   "type": {
                     "value": {
                       "Type": {
@@ -1457,18 +2158,18 @@
                   "attributes": []
                 },
                 {
-                  "name": "version",
+                  "name": "room",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@19"
+                        "type": "@3"
                       }
                     }
                   },
                   "attributes": []
                 },
                 {
-                  "name": "suite",
+                  "name": "id",
                   "type": {
                     "value": {
                       "Type": {
@@ -1479,75 +2180,7 @@
                   "attributes": []
                 },
                 {
-                  "name": "enc_root",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "sig_root",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "set_at",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@19"
-                      }
-                    }
-                  },
-                  "attributes": []
-                }
-              ],
-              "attributes": []
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "History",
-        "type": {
-          "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "account",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "AccountNumber"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "version",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@19"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "suite",
+                  "name": "reply_to",
                   "type": {
                     "value": {
                       "Type": {
@@ -1558,44 +2191,11 @@
                   "attributes": []
                 },
                 {
-                  "name": "enc_root",
+                  "name": "reactions",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "sig_root",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "set_at",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@19"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "replaced_at",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@19"
+                        "type": "@52"
                       }
                     }
                   },
@@ -1609,81 +2209,30 @@
         "attributes": []
       },
       {
-        "name": "Account",
+        "name": "@52",
         "type": {
           "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "account",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "AccountNumber"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "version",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@19"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "suite",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@2"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "first_contact",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "statement",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@25"
-                      }
-                    }
-                  },
-                  "attributes": []
+            "List": {
+              "type": {
+                "value": {
+                  "Type": {
+                    "type": "AppReaction"
+                  }
                 }
-              ],
-              "attributes": []
+              }
             }
           }
         },
         "attributes": []
       },
       {
-        "name": "Removed",
+        "name": "AppReaction",
         "type": {
           "value": {
             "Object": {
               "members": [
                 {
-                  "name": "account",
+                  "name": "actor",
                   "type": {
                     "value": {
                       "Type": {
@@ -1694,68 +2243,11 @@
                   "attributes": []
                 },
                 {
-                  "name": "statement",
+                  "name": "emoji",
                   "type": {
                     "value": {
                       "Type": {
-                        "type": "@25"
-                      }
-                    }
-                  },
-                  "attributes": []
-                }
-              ],
-              "attributes": []
-            }
-          }
-        },
-        "attributes": []
-      },
-      {
-        "name": "AppKey",
-        "type": {
-          "value": {
-            "Object": {
-              "members": [
-                {
-                  "name": "account",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "AccountNumber"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "app",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "AccountNumber"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "kind",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@2"
-                      }
-                    }
-                  },
-                  "attributes": []
-                },
-                {
-                  "name": "key",
-                  "type": {
-                    "value": {
-                      "Type": {
-                        "type": "@11"
+                        "type": "@4"
                       }
                     }
                   },
@@ -1772,127 +2264,17 @@
     "ir_version": 1
   },
   "actions": {
-    "getAvatar": {
+    "ack": {
       "params": {
         "value": {
           "Type": {
-            "type": "@15"
-          }
-        }
-      },
-      "result": {
-        "value": {
-          "Type": {
-            "type": "@16"
-          }
-        }
-      }
-    },
-    "getPhotoBlock": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@18"
-          }
-        }
-      },
-      "result": {
-        "value": {
-          "Type": {
-            "type": "@19"
-          }
-        }
-      }
-    },
-    "getProfile": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@3"
-          }
-        }
-      },
-      "result": {
-        "value": {
-          "Type": {
-            "type": "@6"
-          }
-        }
-      }
-    },
-    "getProvider": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@9"
-          }
-        }
-      },
-      "result": {
-        "value": {
-          "Type": {
-            "type": "@1"
-          }
-        }
-      }
-    },
-    "hasAvatar": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@13"
-          }
-        }
-      },
-      "result": {
-        "value": {
-          "Type": {
-            "type": "@14"
-          }
-        }
-      }
-    },
-    "initAccount": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@23"
+            "type": "@36"
           }
         }
       },
       "result": null
     },
-    "publishAccount": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@21"
-          }
-        }
-      },
-      "result": null
-    },
-    "publishAppKey": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@26"
-          }
-        }
-      },
-      "result": null
-    },
-    "publishStatement": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@22"
-          }
-        }
-      },
-      "result": null
-    },
-    "removeAccount": {
+    "ban": {
       "params": {
         "value": {
           "Type": {
@@ -1902,7 +2284,83 @@
       },
       "result": null
     },
-    "removeAppKey": {
+    "banAppRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@18"
+          }
+        }
+      },
+      "result": null
+    },
+    "closeAppRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@16"
+          }
+        }
+      },
+      "result": null
+    },
+    "closeRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@32"
+          }
+        }
+      },
+      "result": null
+    },
+    "createRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@21"
+          }
+        }
+      },
+      "result": null
+    },
+    "dropAppPost": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@19"
+          }
+        }
+      },
+      "result": null
+    },
+    "editRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@24"
+          }
+        }
+      },
+      "result": null
+    },
+    "getAppPost": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@0"
+          }
+        }
+      },
+      "result": {
+        "value": {
+          "Type": {
+            "type": "@5"
+          }
+        }
+      }
+    },
+    "handOver": {
       "params": {
         "value": {
           "Type": {
@@ -1912,33 +2370,7 @@
       },
       "result": null
     },
-    "removeAvatar": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@12"
-          }
-        }
-      },
-      "result": null
-    },
-    "serveSys": {
-      "params": {
-        "value": {
-          "Type": {
-            "type": "@31"
-          }
-        }
-      },
-      "result": {
-        "value": {
-          "Type": {
-            "type": "@39"
-          }
-        }
-      }
-    },
-    "set": {
+    "init": {
       "params": {
         "value": {
           "Type": {
@@ -1948,41 +2380,71 @@
       },
       "result": null
     },
-    "setProfile": {
+    "joinRoom": {
       "params": {
         "value": {
           "Type": {
-            "type": "@0"
+            "type": "@30"
           }
         }
       },
       "result": null
     },
-    "setProvider": {
+    "leaveRoom": {
       "params": {
         "value": {
           "Type": {
-            "type": "@8"
+            "type": "@31"
           }
         }
       },
       "result": null
     },
-    "uploadAvatar": {
+    "postAppRoom": {
       "params": {
         "value": {
           "Type": {
-            "type": "@10"
+            "type": "@12"
           }
         }
       },
       "result": null
     },
-    "verifyApp": {
+    "postRoomAs": {
       "params": {
         "value": {
           "Type": {
-            "type": "@29"
+            "type": "@13"
+          }
+        }
+      },
+      "result": null
+    },
+    "reactRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@15"
+          }
+        }
+      },
+      "result": null
+    },
+    "replyRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@14"
+          }
+        }
+      },
+      "result": null
+    },
+    "send": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@35"
           }
         }
       },
@@ -1993,6 +2455,66 @@
           }
         }
       }
+    },
+    "setAdmins": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@25"
+          }
+        }
+      },
+      "result": null
+    },
+    "setKeys": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@34"
+          }
+        }
+      },
+      "result": null
+    },
+    "signal": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@39"
+          }
+        }
+      },
+      "result": null
+    },
+    "sweep": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@38"
+          }
+        }
+      },
+      "result": null
+    },
+    "sweepRoom": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@33"
+          }
+        }
+      },
+      "result": null
+    },
+    "unban": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@29"
+          }
+        }
+      },
+      "result": null
     }
   },
   "history": {},
@@ -2000,56 +2522,12 @@
   "database": {
     "service": [
       {
-        "name": "PhotoTable",
-        "table": 2,
-        "type": {
-          "value": {
-            "Type": {
-              "type": "Photo"
-            }
-          }
-        },
-        "indexes": [
-          [
-            {
-              "path": [
-                0
-              ],
-              "transform": null,
-              "type": null
-            }
-          ]
-        ]
-      },
-      {
-        "name": "PhotoKindTable",
-        "table": 3,
-        "type": {
-          "value": {
-            "Type": {
-              "type": "PhotoKind"
-            }
-          }
-        },
-        "indexes": [
-          [
-            {
-              "path": [
-                0
-              ],
-              "transform": null,
-              "type": null
-            }
-          ]
-        ]
-      },
-      {
-        "name": "ProfileTable",
+        "name": "KeysTable",
         "table": 0,
         "type": {
           "value": {
             "Type": {
-              "type": "Profile"
+              "type": "Keys"
             }
           }
         },
@@ -2066,12 +2544,64 @@
         ]
       },
       {
-        "name": "ProviderTable",
+        "name": "CounterTable",
         "table": 1,
         "type": {
           "value": {
             "Type": {
-              "type": "Provider"
+              "type": "Counter"
+            }
+          }
+        },
+        "indexes": [
+          []
+        ]
+      },
+      {
+        "name": "MailTable",
+        "table": 2,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "MailHead"
+            }
+          }
+        },
+        "indexes": [
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            }
+          ],
+          [
+            {
+              "path": [
+                3
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "BodyTable",
+        "table": 3,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "MailBody"
             }
           }
         },
@@ -2088,12 +2618,12 @@
         ]
       },
       {
-        "name": "RootsTable",
+        "name": "InboxTable",
         "table": 4,
         "type": {
           "value": {
             "Type": {
-              "type": "Roots"
+              "type": "Inbox"
             }
           }
         },
@@ -2105,17 +2635,24 @@
               ],
               "transform": null,
               "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
             }
           ]
         ]
       },
       {
-        "name": "HistoryTable",
+        "name": "RoomTable",
         "table": 5,
         "type": {
           "value": {
             "Type": {
-              "type": "History"
+              "type": "Room"
             }
           }
         },
@@ -2127,68 +2664,17 @@
               ],
               "transform": null,
               "type": null
-            },
-            {
-              "path": [
-                1
-              ],
-              "transform": null,
-              "type": null
             }
           ]
         ]
       },
       {
-        "name": "AccountTable",
+        "name": "MemberTable",
         "table": 6,
         "type": {
           "value": {
             "Type": {
-              "type": "Account"
-            }
-          }
-        },
-        "indexes": [
-          [
-            {
-              "path": [
-                0
-              ],
-              "transform": null,
-              "type": null
-            }
-          ]
-        ]
-      },
-      {
-        "name": "RemovedTable",
-        "table": 8,
-        "type": {
-          "value": {
-            "Type": {
-              "type": "Removed"
-            }
-          }
-        },
-        "indexes": [
-          [
-            {
-              "path": [
-                0
-              ],
-              "transform": null,
-              "type": null
-            }
-          ]
-        ]
-      },
-      {
-        "name": "AppKeyTable",
-        "table": 7,
-        "type": {
-          "value": {
-            "Type": {
-              "type": "AppKey"
+              "type": "Member"
             }
           }
         },
@@ -2204,6 +2690,254 @@
             {
               "path": [
                 1
+              ],
+              "transform": null,
+              "type": null
+            }
+          ],
+          [
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "BanTable",
+        "table": 7,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "Ban"
+            }
+          }
+        },
+        "indexes": [
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "FeaturedTable",
+        "table": 8,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "Featured"
+            }
+          }
+        },
+        "indexes": [
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                2
+              ],
+              "transform": null,
+              "type": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "AppRoomTable",
+        "table": 9,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "AppRoom"
+            }
+          }
+        },
+        "indexes": [
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "AppPostTable",
+        "table": 10,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "AppPost"
+            }
+          }
+        },
+        "indexes": [
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                2
+              ],
+              "transform": null,
+              "type": null
+            }
+          ],
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                3
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                2
+              ],
+              "transform": null,
+              "type": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "AppBanTable",
+        "table": 11,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "AppBan"
+            }
+          }
+        },
+        "indexes": [
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                2
+              ],
+              "transform": null,
+              "type": null
+            }
+          ]
+        ]
+      },
+      {
+        "name": "AppActivityTable",
+        "table": 12,
+        "type": {
+          "value": {
+            "Type": {
+              "type": "AppActivity"
+            }
+          }
+        },
+        "indexes": [
+          [
+            {
+              "path": [
+                0
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                1
+              ],
+              "transform": null,
+              "type": null
+            },
+            {
+              "path": [
+                2
               ],
               "transform": null,
               "type": null
