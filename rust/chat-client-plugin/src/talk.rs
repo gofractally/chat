@@ -109,7 +109,7 @@ use chat_core::keys::{Key, PinnedKey};
 use chat_core::room::{Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
-    RoomNoteSigned, RoomRow, RoomRowWhat, RoomWork, ROOM_LIVE_WINDOW_MS, ROOM_ROWS,
+    RoomNoteSigned, RoomRefused, RoomRow, RoomRowWhat, RoomWork, ROOM_LIVE_WINDOW_MS, ROOM_ROWS,
 };
 use chat_core::work::Work;
 use chat_core::{Id, Identity};
@@ -660,11 +660,30 @@ pub struct ToAsk {
     pub peers: u64,
 }
 
-/// The ask that is due for every peer, if one is.
-fn due(held: &mut HeldRoom, peers: u32, now_ms: u64, most: u32) -> Option<ToAsk> {
-    let ask = held.ask(peers, now_ms, most)?;
-    let peers = held.goes_to(&ask);
-    Some(ToAsk { ask, peers })
+/// The peer numbered `from`, alone.
+fn alone(from: u32) -> u64 {
+    1u64.checked_shl(from).unwrap_or(0)
+}
+
+/// THE ASKS THAT ARE DUE NOW. First, of each peer that was asked nothing
+/// for a window of this device's clock (its count of asks was spent, or
+/// it said that it answers no more: [`refused`]) and whose window has
+/// passed by `now_ms`: what a peer that comes is asked, each ask to that
+/// peer alone (`HeldRoom::again`). Then the ask that is due for every
+/// peer, if one is. THIS IS WHERE THE WINDOW IS LOOKED AT: when the
+/// device asks, which is at an event, never by a timer.
+fn due(held: &mut HeldRoom, peers: u32, now_ms: u64, most: u32) -> Vec<ToAsk> {
+    let again = held.again(peers, now_ms, most);
+    let again = again.into_iter().map(|(from, ask)| ToAsk {
+        ask,
+        peers: alone(from),
+    });
+    let mut asks: Vec<ToAsk> = again.collect();
+    if let Some(ask) = held.ask(peers, now_ms, most) {
+        let peers = held.goes_to(&ask);
+        asks.push(ToAsk { ask, peers });
+    }
+    asks
 }
 
 /// A PEER CAME, numbered `from` by the caller (a number under
@@ -673,9 +692,12 @@ fn due(held: &mut HeldRoom, peers: u32, now_ms: u64, most: u32) -> Option<ToAsk>
 /// written since (at most `most` lines an answer), what the peers that
 /// stay are waited for, and what they were asked in vain. NO PEER THAT
 /// STAYS IS ASKED ANYTHING BECAUSE ANOTHER CAME (`HeldRoom::peer_came`).
-/// Last, and for every one of the `peers` peers there are: the ask that
-/// is due whoever comes, if one is (the first ask of a device that had
-/// nobody to ask until now). Nothing here goes by a clock.
+/// A PEER'S COMING GIVES NO COUNT BACK: one that was asked as often as
+/// a peer is asked in a window, or that said it answers no more, is
+/// asked nothing at its coming until that window has passed. Last: the
+/// asks that are due whoever comes ([`next_ask`]), the first ask of a
+/// device that had nobody to ask until now among them. Nothing here
+/// goes by a timer.
 pub async fn peer_came(
     room: &RoomName,
     from: u32,
@@ -685,8 +707,10 @@ pub async fn peer_came(
 ) -> Result<Vec<ToAsk>> {
     look(room, |held| {
         let its = held.peer_came(from, now_ms, most);
-        let alone = 1u64.checked_shl(from).unwrap_or(0);
-        let its = its.into_iter().map(|ask| ToAsk { ask, peers: alone });
+        let its = its.into_iter().map(|ask| ToAsk {
+            ask,
+            peers: alone(from),
+        });
         let mut asks: Vec<ToAsk> = its.collect();
         asks.extend(due(held, peers, now_ms, most));
         asks
@@ -701,26 +725,43 @@ pub async fn peer_left(room: &RoomName, from: u32, now_ms: u64) -> Result<()> {
     change(room, |held| ((), held.peer_left(from, now_ms))).await
 }
 
-/// What to ask next, and whom, after an answer was taken or a peer
-/// left; none: nothing new now. (An ask that is open is not said
-/// again.)
-pub async fn next_ask(
-    room: &RoomName,
-    peers: u32,
-    now_ms: u64,
-    most: u32,
-) -> Result<Option<ToAsk>> {
+/// PEER `from` SAID THAT IT ANSWERS NO MORE FOR NOW: its word came over
+/// its link in the place of an answer (`chat_core::wire::RoomRefused`).
+/// `room`: THE ROOM OF THAT LINK; a word that names another room is no
+/// word for this one, and nothing is done for it (false). Else no ask
+/// waits for that peer, as of one that left, and THIS DEVICE ASKS IT
+/// NOTHING MORE until one window of its own clock has passed from
+/// `now_ms` (`HeldRoom::refused`): not what is due for every peer, and
+/// nothing at its coming. The other peers are asked as before
+/// ([`next_ask`] says what to ask them then, and asks this peer again
+/// when its window has passed).
+pub async fn refused(room: &RoomName, word: &RoomRefused, from: u32, now_ms: u64) -> Result<bool> {
+    if word.room != *room {
+        return Ok(false);
+    }
+    change(room, |held| (true, held.refused(from, now_ms))).await
+}
+
+/// What to ask next, and whom, after an answer was taken, a peer left
+/// or a peer said that it answers no more; none: nothing new now. (An
+/// ask that is open is not said again.) Among them, each to its peer
+/// alone: what a peer is asked that was asked nothing for a window and
+/// whose window has passed.
+pub async fn next_ask(room: &RoomName, peers: u32, now_ms: u64, most: u32) -> Result<Vec<ToAsk>> {
     look(room, |held| due(held, peers, now_ms, most)).await
 }
 
 /// The answer to an ask of peer number `from` (the caller's number for
 /// it, as in [`peer_came`]), from what a page of this device reads.
-/// COUNTED: between two of its comings a peer is given no more answers
-/// than give it all that the device keeps (`HeldRoom::answer_to`).
-/// Asking on, it is refused in one word, and so is an ask for a room the
-/// device keeps nothing of: the caller hands the peer the word in place
-/// of an answer, and the peer's caller reads it as a peer that will
-/// answer nothing ([`peer_left`]) until it comes again.
+/// COUNTED: in one window of this device's clock (an hour) a peer is
+/// given no more answers than give it twice all that the device keeps
+/// (`HeldRoom::answer_to`), and its coming again gives none back.
+/// Asking on, it is refused in one word, [`Refused::Enough`]: the
+/// caller hands the peer that word in place of an answer
+/// (`Refused::word`), and the peer asks this device nothing more until
+/// a window of its own clock has passed ([`refused`]). An ask for a room
+/// the device keeps nothing of is refused in another word, and the
+/// peer is told nothing.
 pub async fn answer(
     ask: &RoomAsk,
     from: u32,

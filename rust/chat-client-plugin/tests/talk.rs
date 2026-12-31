@@ -362,8 +362,8 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
                     let read = anybody(&ask.room);
                     let took = talk::take_answer(&ask, &answer, 0, LATER, read).await?;
                     let next = talk::next_ask(&name, 1, LATER, 64).await?;
-                    assert!(next.iter().all(|to| to.peers == 1));
-                    Ok((took, next.map(|to| to.ask)))
+                    assert!(next.len() <= 1 && next.iter().all(|to| to.peers == 1));
+                    Ok((took, next.into_iter().next().map(|to| to.ask)))
                 })
             })
             .unwrap();
@@ -406,6 +406,71 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     // Bob's device starts again: it reads from its rows what it took from the answers.
     let bob = world.restart(bob);
     assert_eq!(page(&bob, &lobby, 0).lines, hers.lines);
+}
+
+/// ON A PEER'S WORD THAT IT ANSWERS NO MORE FOR NOW the device asks that
+/// peer nothing for a window of its own clock: not at its coming, and not
+/// what is due. A word that names another room than the link's is no
+/// word for this one. When the window has passed, the peer is asked as
+/// one that came, where the device asks what is due.
+#[test]
+fn on_a_peers_word_that_it_answers_no_more_the_device_asks_it_nothing_for_a_window() {
+    let world = World::new();
+    let bob = world.member("bob");
+    let lobby = room("lobby");
+    assert!(opens(&bob, &lobby, 64, false));
+    let everything = RoomAsk {
+        room: lobby.clone(),
+        wanted: vec![],
+        range: Some(RoomRange::ALL),
+        most: 64,
+    };
+    // Two peers come. Each is asked for the notes made since, and for everything: the first by the ask
+    // that is due, the second by that ask as it stands.
+    let name = lobby.clone();
+    let (first, second, words) = bob
+        .on(move |host| {
+            host.run(async move {
+                let first = talk::peer_came(&name, 0, 1, LATER, 64).await?;
+                let second = talk::peer_came(&name, 1, 2, LATER, 64).await?;
+                // PEER 0 SAYS THE WORD. One that names another room is no word for this room.
+                let word = Refused::Enough.word(&name).unwrap();
+                let other = RoomRefused {
+                    room: room("elsewhere"),
+                    ..word.clone()
+                };
+                let elsewhere = talk::refused(&name, &other, 0, LATER).await?;
+                let taken = talk::refused(&name, &word, 0, LATER).await?;
+                Ok((first, second, (elsewhere, taken)))
+            })
+        })
+        .unwrap();
+    let notes = first[0].ask.clone();
+    assert_eq!((notes.most, notes.range.is_some()), (0, true));
+    let to = |ask: &RoomAsk, peers: u64| talk::ToAsk {
+        ask: ask.clone(),
+        peers,
+    };
+    assert_eq!(first, [to(&notes, 0b01), to(&everything, 0b01)]);
+    assert_eq!(second, [to(&notes, 0b10), to(&everything, 0b10)]);
+    assert_eq!(words, (false, true));
+    // ITS COMING INSIDE THE WINDOW: nothing is asked of it. A millisecond before the window's end, by this
+    // device's clock from the word on: nothing. AT ITS END, where the device asks what is due: what a peer
+    // that comes is asked, to that peer alone.
+    let name = lobby.clone();
+    let (inside, before, after) = bob
+        .on(move |host| {
+            host.run(async move {
+                let inside = talk::peer_came(&name, 0, 2, LATER + 60_000, 64).await?;
+                let end = LATER + ROOM_ANSWER_WINDOW_MS;
+                let before = talk::next_ask(&name, 2, end - 1, 64).await?;
+                let after = talk::next_ask(&name, 2, end, 64).await?;
+                Ok((inside, before, after))
+            })
+        })
+        .unwrap();
+    assert_eq!((inside, before), (vec![], vec![]));
+    assert_eq!(after, [to(&notes, 0b01), to(&everything, 0b01)]);
 }
 
 /// What was written before reaches a device in an answer to an ask the

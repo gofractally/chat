@@ -5771,14 +5771,17 @@ fn a_record_of_a_writer_the_chain_does_not_have_is_refused_and_its_answer_is_cou
 // ------------------------------------------- how often a peer is answered
 
 /// AN ANSWER COSTS ITS GIVER WORK, AND AN ASK COSTS ITS ASKER NONE. So a
-/// peer is answered, between two of its comings, no more often than
-/// gives it all that the device keeps; after that it is refused in one
-/// word until it comes again. The count is each peer's own, by its
-/// number; an ask for another room is refused in another word and counts
-/// for nothing; a peer that has no number is refused at once; and the
+/// peer is answered, in one window of the answering device's own clock,
+/// no more often than gives it twice all that the device keeps; after
+/// that it is refused in one word until the window has passed. THE LIMIT
+/// ITSELF: the answer after the last is refused, and the first ask of
+/// the next window is given. A COMING GIVES NOTHING BACK. The count is
+/// each peer's own, by its number; an ask for another room is refused in
+/// another word and counts for nothing; a peer that has no number is
+/// refused at once; a clock that went back gives nothing back; and the
 /// count is in no row.
 #[test]
-fn a_peer_is_answered_no_more_often_between_two_comings_than_gives_it_all_the_device_keeps() {
+fn a_peer_is_answered_in_one_window_no_more_often_than_gives_it_twice_what_the_device_keeps() {
     let alice = who(1);
     let mut device = Device::new(8, false);
     for n in 1..=3u16 {
@@ -5792,49 +5795,296 @@ fn a_peer_is_answered_no_more_often_between_two_comings_than_gives_it_all_the_de
         room: named("elsewhere").clone(),
         ..all.clone()
     };
-    // A device that keeps 8: two answers give its lines where they are as long as lines can be, and a
-    // round's worth give its notes.
-    let most = room_answers(8);
-    assert_eq!((MIN_ANSWER_LINES, most), (7, 2 + ROOM_NOTE_PAGES));
-    // PEER 5 asks the same again and again: it is given the answer that many times, and then one word.
-    for n in 0..most {
-        assert_eq!(device.room.answer_to(5, &all, 1, NOW, WAIT).as_ref(), Ok(&given), "{n}");
+    // A device that keeps 8: six answers give all it can hold once, and twelve are given in a window of an hour.
+    let most = room_window_answers(8);
+    assert_eq!((room_answers(8), most, ROOM_ANSWER_WINDOW_MS), (6, 12, 3600 * S));
+    // PEER 5 asks the same again and again, a minute apart: twelve answers.
+    let minute = 60 * S;
+    for n in 0..most as u64 {
+        let at = NOW + n * minute;
+        assert_eq!(device.room.answer_to(5, &all, 1, at, WAIT).as_ref(), Ok(&given), "{n}");
         // (An ask for another room is refused in another word, and counts for nothing.)
-        assert_eq!(device.room.answer_to(5, &elsewhere, 1, NOW, WAIT), Err(Refused::OtherRoom));
+        assert_eq!(device.room.answer_to(5, &elsewhere, 1, at, WAIT), Err(Refused::OtherRoom));
     }
-    // Whatever it asks for then: everything, the notes alone, a line by its id.
+    // THE THIRTEENTH IS REFUSED, whatever it asks for: everything, the notes alone, a line by its id.
+    let then = NOW + most as u64 * minute;
     let notes_alone = asks(&[], Some(ALL), 0);
     let by_id = asks(&[id(&given.lines[0])], None, 64);
     for ask in [&all, &notes_alone, &by_id, &all] {
-        assert_eq!(device.room.answer_to(5, ask, 1, NOW, WAIT), Err(Refused::Enough));
+        assert_eq!(device.room.answer_to(5, ask, 1, then, WAIT), Err(Refused::Enough));
     }
     // THE COUNT IS EACH PEER'S OWN: peer 6 is answered. A peer that has no number is not.
-    assert_eq!(device.room.answer_to(6, &all, 1, NOW, WAIT).as_ref(), Ok(&given));
-    assert_eq!(device.room.answer_to(ROOM_ASK_PEERS, &all, 1, NOW, WAIT), Err(Refused::Enough));
-    // ANOTHER PEER'S COMING changes nothing for peer 5. AT ITS OWN COMING it is answered again, as often.
-    device.room.peer_came(6, NOW, 10);
-    assert_eq!(device.room.answer_to(5, &all, 1, NOW, WAIT), Err(Refused::Enough));
-    device.room.peer_came(5, NOW, 10);
-    for n in 0..most {
-        assert!(device.room.answer_to(5, &all, 1, NOW, WAIT).is_ok(), "{n}");
+    assert_eq!(device.room.answer_to(6, &all, 1, then, WAIT).as_ref(), Ok(&given));
+    assert_eq!(device.room.answer_to(ROOM_ASK_PEERS, &all, 1, then, WAIT), Err(Refused::Enough));
+    // A COMING INSIDE THE WINDOW GIVES NOTHING BACK: another peer's, and its own.
+    device.room.peer_came(6, then, 10);
+    assert_eq!(device.room.answer_to(5, &all, 1, then, WAIT), Err(Refused::Enough));
+    device.room.peer_came(5, then, 10);
+    assert_eq!(device.room.answer_to(5, &all, 1, then, WAIT), Err(Refused::Enough));
+    // THE WINDOW BEGAN WITH THE FIRST ANSWER COUNTED IN IT, and is an hour. A millisecond before its end the
+    // peer is refused; AT ITS END A NEW ONE BEGINS, and the first ask of it is given.
+    let end = NOW + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(device.room.answer_to(5, &all, 1, end - 1, WAIT), Err(Refused::Enough));
+    assert_eq!(device.room.answer_to(5, &all, 1, end, WAIT).as_ref(), Ok(&given));
+    // The new window began with that answer: eleven more in it, and then none until an hour after it began.
+    for n in 1..most as u64 {
+        assert!(device.room.answer_to(5, &all, 1, end + n, WAIT).is_ok(), "{n}");
     }
-    assert_eq!(device.room.answer_to(5, &all, 1, NOW, WAIT), Err(Refused::Enough));
+    let next = end + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(device.room.answer_to(5, &all, 1, next - 1, WAIT), Err(Refused::Enough));
+    // A CLOCK THAT WENT BACK GIVES NOTHING BACK. An hour before that window began the peer is refused still;
+    // the window then begins at the time the clock shows, and ends an hour after that.
+    let back = end - ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(device.room.answer_to(5, &all, 1, back, WAIT), Err(Refused::Enough));
+    assert_eq!(device.room.answer_to(5, &all, 1, end - 1, WAIT), Err(Refused::Enough));
+    assert_eq!(device.room.answer_to(5, &all, 1, end, WAIT).as_ref(), Ok(&given));
+    // WHAT THE PEER IS TOLD: of the one word, that word and the room; of an ask for another room, nothing.
+    let word = RoomRefused {
+        room: lobby().clone(),
+        why: RoomRefusal::Enough,
+    };
+    assert_eq!(
+        [Refused::Enough.word(lobby()), Refused::OtherRoom.word(lobby())],
+        [Some(word), None]
+    );
     // The count is in no row: the value made again from its rows has answered nobody.
+    for n in 1..most as u64 {
+        assert!(device.room.answer_to(5, &all, 1, end + n, WAIT).is_ok(), "{n}");
+    }
+    assert_eq!(device.room.answer_to(5, &all, 1, end + minute, WAIT), Err(Refused::Enough));
     let mut again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
-    assert_eq!(again.answer_to(5, &all, 1, NOW, WAIT).as_ref(), Ok(&given));
+    assert_eq!(again.answer_to(5, &all, 1, end + minute, WAIT).as_ref(), Ok(&given));
+}
+
+/// A room with a name as long as a name can be, and what is read of the
+/// people of these tests in it: who(3) administers.
+fn long_named() -> &'static RoomName {
+    named(&"r".repeat(MAX_ROOM_NAME))
+}
+
+fn in_long_named(author: Account, version: u32, at_ms: u64, block: u32) -> Option<Writer> {
+    let by = everyone(author, version, at_ms, block)?;
+    Some(Writer {
+        room: long_named().clone(),
+        ..by
+    })
+}
+
+/// A LINE AS LONG AS A LINE THAT A ROOM TAKES CAN BE, of `who` in the
+/// long-named room: a text of the most bytes, a reply, two lines named
+/// (`names`), and an image of the longest type a room shows.
+fn longest(who: &Who, n: u16, at_ms: u64, names: [Id; 2]) -> RoomLine {
+    let mut nonce = [0xff; 16];
+    nonce[..2].copy_from_slice(&n.to_le_bytes());
+    let mut cid = [7u8; 36];
+    cid[..4].copy_from_slice(&[1, 0x55, 0x12, 0x20]);
+    let mut parents = names.to_vec();
+    parents.sort_unstable();
+    let signed = RoomLineSigned {
+        room: long_named().clone(),
+        nonce,
+        author: who.account,
+        author_version: who.version,
+        at_ms,
+        tick: 0,
+        expire: 0,
+        reaction: 0,
+        parents,
+        work: RoomWork::default(),
+        text: "x".repeat(MAX_ROOM_TEXT),
+        reply_to: Some([9; 16]),
+        image: Some(RoomImage {
+            cid,
+            size: MAX_ROOM_IMAGE,
+            mime: "image/jpeg".into(),
+        }),
+    };
+    sign_room_line(&who.id, signed).unwrap()
+}
+
+/// WHAT AN ANSWER TAKES OF ITS FRAME IS WHAT THE COUNT GOES BY. An answer
+/// with nothing in it is its head; each line of the largest size adds
+/// what a line takes at most, and each note of the largest size what a
+/// note takes. SEVEN OF THE LARGEST LINES GO INTO ONE ANSWER AND EIGHT DO
+/// NOT, by the bytes and by a device that gives them.
+#[test]
+fn an_answer_holds_seven_of_the_largest_lines_and_takes_of_its_frame_what_the_count_goes_by() {
+    let (alice, carol) = (who(1), who(3));
+    let room = long_named();
+    // The largest line that packs (its image's type as many bytes as the record takes, which no room
+    // shows: six more than the longest a room takes), and the largest note.
+    let mut line = longest(&alice, 1, THEN, [[1; 16], [2; 16]]);
+    assert_eq!(pack(&line).unwrap().len(), MAX_ROOM_LINE - 6);
+    line.line.image.as_mut().unwrap().mime = "x".repeat(MAX_ROOM_MIME).into();
+    let delete = RoomNoteWhat::Delete(RoomDelete {
+        id: [9; 16],
+        signed: Some([8; 32]),
+    });
+    let note = make_room_note(&carol.id, room, carol.account, u32::MAX, u64::MAX, delete).unwrap();
+    assert_eq!(
+        (pack(&line).unwrap().len(), pack(&note).unwrap().len()),
+        (MAX_ROOM_LINE, MAX_ROOM_NOTE)
+    );
+    let answer = |lines: usize, notes: usize| RoomAnswer {
+        room: room.clone(),
+        notes: vec![note.clone(); notes],
+        lines: vec![line.clone(); lines],
+        whole: false,
+        start: false,
+    };
+    let packed = |lines: usize, notes: usize| pack(&answer(lines, notes)).map(|bytes| bytes.len());
+    assert_eq!(packed(0, 0), Ok(ROOM_ANSWER_HEAD));
+    assert_eq!(packed(1, 0), Ok(ROOM_ANSWER_HEAD + MAX_LINE_IN_ANSWER));
+    assert_eq!(packed(7, 0), Ok(ROOM_ANSWER_HEAD + 7 * MAX_LINE_IN_ANSWER));
+    assert_eq!(packed(0, 1), Ok(ROOM_ANSWER_HEAD + MAX_NOTE_IN_ANSWER));
+    assert_eq!(
+        packed(0, MAX_ANSWER_NOTES),
+        Ok(ROOM_ANSWER_HEAD + MAX_ANSWER_NOTES * MAX_NOTE_IN_ANSWER)
+    );
+    assert_eq!(
+        packed(7, 1),
+        Ok(ROOM_ANSWER_HEAD + 7 * MAX_LINE_IN_ANSWER + MAX_NOTE_IN_ANSWER)
+    );
+    // SEVEN, AND NOT EIGHT: the eighth is over the frame.
+    assert_eq!((MIN_ANSWER_LINES, packed(8, 0)), (7, Err(WireError::TooLarge)));
+    assert_eq!(MIN_CUT_ANSWER, MAX_ROOM_ANSWER - packed(1, 0).unwrap());
+    // A DEVICE THAT HOLDS NINE OF THE LONGEST LINES A ROOM TAKES gives seven of them in one answer, the newest
+    // first, and says that it left something out; the two others to the ask for what lies below the seventh.
+    let mut peer = Device::of(room, 16, true);
+    let mut held = vec![];
+    for n in 1..=9u16 {
+        let line = longest(&alice, n, THEN + n as u64 * S, [[1; 16], [2; 16]]);
+        assert_eq!(peer.line(&line, &reads(&alice, 0), History, NOW), (KEPT, false));
+        held.push(key(&line));
+    }
+    let everything = RoomAsk {
+        room: room.clone(),
+        ..asks(&[], Some(ALL), 64)
+    };
+    let first = peer.room.answer(&everything, 1, NOW, WAIT).unwrap();
+    let keys = |answer: &RoomAnswer| answer.lines.iter().map(key).collect::<Vec<RoomKey>>();
+    let newest: Vec<RoomKey> = held.iter().rev().take(7).copied().collect();
+    assert_eq!((keys(&first), first.whole), (newest, false));
+    let below = RoomAsk {
+        room: room.clone(),
+        ..asks(&[], Some((None, held[2])), 64)
+    };
+    let second = peer.room.answer(&below, 1, NOW, WAIT).unwrap();
+    assert_eq!((keys(&second), second.whole), (vec![held[1], held[0]], true));
+}
+
+/// ONE PASS BRINGS A NEWCOMER A FULL ROOM OF THE LONGEST LINES WITH EVERY
+/// DELETE NOTE, IN FEWER ANSWERS THAN ONE PASS IS COUNTED AT. A device
+/// keeps as much as a device may: 2,000 lines, each as long as a line
+/// that a room takes can be; 2,000 marks of each of the two sets; and the
+/// pin note, of a line it holds. EVERY LINE NAMES TWO MESSAGES THAT THE
+/// DEVICE NEVER HELD AND HOLDS A MARK OF: so the asker names them in its
+/// asks, their notes go into each answer before the lines of the range,
+/// and an answer holds six lines where seven would go. The newcomer asks
+/// for the lines first, to the bottom, and only then for the notes made
+/// since, which gives every note once more: the costliest order. It is
+/// asked through the door that counts, in one window.
+#[test]
+fn one_pass_brings_a_newcomer_a_full_room_of_the_longest_lines_with_every_delete_note() {
+    let (alice, mallory, carol) = (who(1), who(2), who(3));
+    let room = long_named();
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    let in_room = |what: RoomNoteWhat, by: &Who, at_ms: u64| {
+        make_room_note(&by.id, room, by.account, by.version, at_ms, what).unwrap()
+    };
+    let mut peer = Device::of(room, ROOM_KEEP, true);
+    // (A member's lines and its own deletes are a second apart, as its rate asks of what comes as history.
+    // A note by a right is held to no rate: those are a millisecond apart.)
+    let first = NOW - 3500 * S;
+    let mut pinned = None;
+    for n in 1..=ROOM_KEEP as u64 {
+        // A MARK OF EACH SET, of lines the peer never held: a member's own delete, and one by the right.
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&n.to_le_bytes());
+        let own = RoomDelete {
+            id: room_line_id_of(mallory.account, &bytes),
+            signed: Some(bytes),
+        };
+        let mut never = [0xee; 16];
+        never[..8].copy_from_slice(&n.to_le_bytes());
+        let by_right = RoomDelete {
+            id: never,
+            signed: None,
+        };
+        // THE LINE, which names both.
+        let line = longest(&alice, n as u16, first + n * S, [own.id, by_right.id]);
+        assert_eq!(peer.line(&line, &reads(&alice, 0), History, NOW), (KEPT, false));
+        let own = in_room(RoomNoteWhat::Delete(own), &mallory, first + n * S);
+        assert_eq!(peer.note(&own, &reads(&mallory, 0), History, NOW), (KEPT, false));
+        let by_right = in_room(RoomNoteWhat::Delete(by_right), &carol, NOW - 1300 * S + n);
+        assert_eq!(peer.note(&by_right, &admin, History, NOW), (KEPT, false));
+        if n == 1000 {
+            pinned = Some(id(&line));
+        }
+    }
+    let pinning = in_room(RoomNoteWhat::Pin(pinned), &carol, NOW - S);
+    assert_eq!(peer.note(&pinning, &admin, History, NOW), (KEPT, false));
+    assert_eq!((peer.count("line"), peer.marks(), peer.count("gone")), (2000, (2000, 2000), 0));
+    // THE NEWCOMER. Its peer comes: it is asked for the notes made since (held back here until the lines are
+    // through), and for everything.
+    let mut asker = Device::of(room, ROOM_KEEP, false);
+    let mut notes_since = asker.room.peer_came(0, NOW, 64);
+    assert_eq!(notes_since.len(), 1);
+    let (mut answers, mut fewest, mut most_lines) = (0u32, usize::MAX, 0);
+    let mut gives = |asker: &mut Device, ask: &RoomAsk| {
+        let answer = peer.room.answer_to(0, ask, 1, NOW, WAIT);
+        let answer = answer.unwrap_or_else(|why| panic!("{why:?}"));
+        let took = asker.room.take_answer(ask, &answer, 0, NOW, told(in_long_named));
+        asker.write(took.writes);
+        (answer, took.more)
+    };
+    // THE LINES, to the bottom.
+    while let Some(ask) = asker.room.ask(1, NOW, 64) {
+        let (answer, more) = gives(&mut asker, &ask);
+        assert_eq!(more, None);
+        answers += 1;
+        if !answer.lines.is_empty() && !answer.whole {
+            fewest = fewest.min(answer.lines.len());
+            most_lines = most_lines.max(answer.lines.len());
+        }
+        assert!(answers < 2000);
+    }
+    let lines = answers;
+    // It holds every line, and (by the ids the lines name) every mark already.
+    assert_eq!((asker.count("line"), asker.marks()), (2000, (2000, 2000)));
+    // THE NOTES MADE SINCE: every note once more, and the peer is done.
+    let mut next = notes_since.pop();
+    while let Some(ask) = next.take() {
+        let (answer, more) = gives(&mut asker, &ask);
+        assert!(answer.lines.is_empty());
+        next = more;
+        answers += 1;
+        assert!(answers < 2000);
+    }
+    assert_eq!(asker.room.ask(1, NOW, 64), None);
+    // IT READS WHAT ITS PEER READS: every line, the pin, and nothing of the peer's notes is missing.
+    let read = |device: &Device| -> Vec<Id> { device.room.lines(NOW).iter().map(|line| line.id).collect() };
+    assert_eq!((read(&asker).len(), read(&asker) == read(&peer)), (2000, true));
+    assert_eq!(asker.room.pin(NOW).map(|(id, line)| (id, line.is_some())), pinned.map(|id| (id, true)));
+    assert_eq!(asker.head().ceiling, Some(NOW - S - ROOM_LIVE_WINDOW_MS));
+    // HOW MANY ANSWERS THAT TOOK: 335 for the lines and 62 for the notes, 397, where one pass is counted at
+    // 498. An answer that was cut held six lines or seven: never fewer, for all that every ask named
+    // messages.
+    assert_eq!((lines, answers - lines, fewest, most_lines), (335, 62, 6, 7));
+    assert_eq!(room_answers(ROOM_KEEP), 498);
+    assert!(answers <= room_answers(ROOM_KEEP), "{answers}");
 }
 
 /// THAT MANY ANSWERS BRING AN HONEST ASKER THE WHOLE ROOM, WHERE ITS LINES
-/// ARE AS LONG AS LINES CAN BE. An answer holds 64 short lines, and seven
-/// of a text as long as a text can be. A device keeps 560 such lines. One
-/// that comes with nothing asks it until there is nothing to ask, through
-/// the door that counts, and holds what its peer holds. THAT TOOK 81
-/// ANSWERS: eighty of seven lines, and one that brought nothing. (560
-/// lines at 64 an answer come to nine: counted by the 64, the asker
-/// would be refused with a part of the room wherever the notes do not
-/// take a round's worth.)
+/// ARE LONG. An answer holds 64 short lines, and seven of a text as long
+/// as a text can be. A device keeps 560 such lines. One that comes with
+/// nothing asks it until there is nothing to ask, through the door that
+/// counts, and holds what its peer holds. THAT TOOK 81 ANSWERS: eighty of
+/// seven lines, and one that brought nothing. (560 lines at 64 an answer
+/// come to nine: counted by the 64, the asker would be refused with a
+/// part of the room.)
 #[test]
-fn the_answers_a_peer_is_given_bring_it_a_room_of_the_longest_lines_whole() {
+fn the_answers_a_peer_is_given_bring_it_a_room_of_long_lines_whole() {
     const LINES: u16 = 560;
     let alice = who(1);
     let text = "x".repeat(MAX_ROOM_TEXT);
@@ -5859,59 +6109,178 @@ fn the_answers_a_peer_is_given_bring_it_a_room_of_the_longest_lines_whole() {
     assert!(answers <= room_answers(LINES as u32), "{answers}");
 }
 
-/// NO PEER IS FOLLOWED DOWN WITHOUT END. A line that the judge drops is
-/// counted against nobody: not against its writer's rate, and not among
-/// the lines taken of the peer that gave it. A peer that answers every
-/// ask with one such line, each a little lower than the last, is asked
-/// on below it as often as a device answers one peer at most, and then
-/// no more until it comes again. Another peer is followed by its own
-/// count.
-#[test]
-fn a_peer_that_gives_a_refused_line_lower_in_every_answer_is_followed_no_further_than_a_device_answers() {
-    let mallory = who(2);
-    let most = room_answers(ROOM_KEEP);
-    assert_eq!(most, 379);
-    let mut nick = Device::new(256, false);
-    // One line of an account that is no member, `n` seconds before everything.
-    let junk = |n: u32| RoomAnswer {
-        lines: vec![line(&mallory, (n % 60_000) as u16, THEN - 3600 * S - n as u64 * S, &[])],
+// --------------------------------------------- how often a peer is asked
+
+/// One line of an account that is no member, `n` seconds before
+/// everything: an answer that the judge drops whole.
+fn junk(n: u32) -> RoomAnswer {
+    let at = THEN - 3600 * S - n as u64 * S;
+    RoomAnswer {
+        lines: vec![line(&who(2), (n % 60_000) as u16, at, &[])],
         ..nothing(false)
-    };
-    // Peer `from` answers the ask it is handed, and every ask that follows from its answers, so: how often
-    // it was asked on, and the last ask it was handed. Nothing of it is kept, and no row is written.
-    let led = |nick: &mut Device, from: u32, first: &RoomAsk, start: u32| {
+    }
+}
+
+impl Device {
+    /// Peer `from` answers the ask it is handed, and every ask that follows from its answers, with one
+    /// line that the judge drops, each a second lower than the last, at `now`: how often it was asked on,
+    /// and the last ask it was handed. Nothing of it is kept, and no row is written.
+    fn led(&mut self, from: u32, first: &RoomAsk, start: u32, now: u64) -> (u32, RoomAsk) {
         let (mut ask, mut followed) = (first.clone(), 0u32);
         loop {
             let answer = junk(start + followed);
-            let took = nick.room.take_answer(&ask, &answer, from, NOW, told(after_leaving));
+            let took = self.room.take_answer(&ask, &answer, from, now, told(after_leaving));
             assert_eq!(took.lines, [Outcome::Dropped(Dropped::NotMember)], "{followed}");
             assert!(took.writes.put.is_empty() && took.writes.drop.is_empty(), "{followed}");
             let Some(lower) = took.more else {
                 return (followed, ask);
             };
-            assert_eq!(lower, asks(&[], Some((None, key(&answer.lines[0]))), 10), "{followed}");
+            assert_eq!(lower, asks(&[], Some((None, key(&answer.lines[0]))), first.most), "{followed}");
             ask = lower;
             followed += 1;
-            assert!(followed <= most, "it is followed without end");
+            assert!(followed <= 2 * PEER_ASKS, "it is followed without end");
         }
-    };
+    }
+}
+
+/// The asks a device makes of one peer in one window of its clock.
+const PEER_ASKS: u32 = room_window_answers(ROOM_KEEP);
+
+/// NO PEER IS ASKED WITHOUT END. A line that the judge drops is counted
+/// against nobody: not against its writer's rate, and not among the lines
+/// taken of the peer that gave it. A peer that answers every ask with one
+/// such line, each a little lower than the last, leads the asking down as
+/// far as the asks of one window go: EVERY ASK THE DEVICE MAKES OF A PEER
+/// IS COUNTED, and with as many as a peer answers in a window at most
+/// the peer is shut. Another peer has its own count. NO COMING GIVES THE
+/// COUNT BACK; when a window of the device's own clock has passed, the
+/// peer is asked again, as one that came.
+#[test]
+fn a_peer_that_gives_a_refused_line_lower_in_every_answer_is_asked_as_often_as_one_window_allows() {
+    assert_eq!((room_answers(ROOM_KEEP), PEER_ASKS), (498, 996));
+    let mut nick = Device::new(256, false);
+    // The first ask goes to both peers, and is counted for each.
     let first = nick.room.ask(2, NOW, 10).unwrap();
-    let (followed, last) = led(&mut nick, 0, &first, 1);
-    assert_eq!(followed, most);
+    assert_eq!(nick.room.goes_to(&first), 0b11);
+    let (followed, last) = nick.led(0, &first, 1, NOW);
+    assert_eq!(followed + 1, PEER_ASKS);
     assert_eq!(nick.shown(NOW), Vec::<u16>::new());
     // Its last ask is over: what it gives for it now is nothing to the device, as of any ask that is not open.
     let took = nick.room.take_answer(&last, &junk(900), 0, NOW, told(after_leaving));
     assert_eq!((took.lines, took.more), (vec![Outcome::Left(Why::NotAsked)], None));
-    // ANOTHER PEER IS FOLLOWED BY ITS OWN COUNT: as often again.
-    assert_eq!(led(&mut nick, 1, &first, 1000).0, most);
-    // WHEN THE PEER COMES AGAIN it is asked again, by itself (the first ask stands, and takes it in), and
-    // followed again.
-    let came = nick.room.peer_came(0, NOW, 10);
-    assert_eq!(came.last(), Some(&first));
-    assert_eq!(led(&mut nick, 0, &first, 2000).0, most);
-    // And peer 1, which did not come again, is asked nothing for it: its answer to that ask is one to nothing.
-    let took = nick.room.take_answer(&first, &junk(3000), 1, NOW, told(after_leaving));
-    assert_eq!((took.lines, took.more), (vec![Outcome::Left(Why::NotAsked)], None));
+    // ANOTHER PEER HAS ITS OWN COUNT: as often again.
+    assert_eq!(nick.led(1, &first, 2000, NOW).0 + 1, PEER_ASKS);
+    // NO COMING GIVES IT BACK. Inside the window the peer that comes again is asked nothing, and nothing
+    // that is due goes to either: with both shut there is nobody to ask.
+    let later = NOW + 60 * S;
+    assert_eq!(nick.room.peer_came(0, later, 10), vec![]);
+    assert_eq!(nick.room.ask(2, later, 10), None);
+    let end = NOW + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(nick.room.again(2, end - 1, 10), vec![]);
+    // WHEN THE WINDOW HAS PASSED, by the device's own clock, each is asked as one that came: for the notes
+    // made since, and by the request that stands. And each is led as far again, less those two asks.
+    let came = vec![notes_ask(0, LAST), first.clone()];
+    let back: Vec<(u32, RoomAsk)> = [0, 1].into_iter().flat_map(|from| came.iter().map(move |ask| (from, ask.clone()))).collect();
+    assert_eq!(nick.room.again(2, end, 10), back);
+    assert_eq!(nick.room.again(2, end, 10), vec![]);
+    assert_eq!(nick.led(0, &first, 4000, end).0 + 2, PEER_ASKS);
+    assert_eq!(nick.led(1, &first, 6000, end).0 + 2, PEER_ASKS);
+    // ONLY A PEER THAT IS THERE IS ASKED AGAIN: with one peer there is, number 0, peer 1 is not.
+    let after = nick.room.again(1, end + ROOM_ANSWER_WINDOW_MS, 10);
+    assert_eq!(after.iter().map(|(from, _)| *from).collect::<Vec<u32>>(), [0, 0]);
+}
+
+/// A HOSTILE PEER THAT SPENT ITS COUNT TAKES NOTHING FROM AN HONEST ONE
+/// BESIDE IT. Peer 0 leads the device down with lines the judge drops
+/// until it is shut. Peer 1, which was there, is asked as before: its
+/// answers are taken, the device reads the room it holds, and what is
+/// due then goes to peer 1 alone.
+#[test]
+fn a_peer_that_spent_its_count_is_shut_and_the_honest_peer_beside_it_is_asked_and_gives() {
+    let alice = who(1);
+    let mut there = Device::new(64, true);
+    for n in 1..=40u16 {
+        let at = THEN + n as u64 * S;
+        assert_eq!(there.line(&line(&alice, n, at, &[]), &reads(&alice, 0), Live, at), (KEPT, true));
+    }
+    let mut nick = Device::new(64, false);
+    let notes: Vec<RoomAsk> = [0, 1].into_iter().flat_map(|from| nick.room.peer_came(from, NOW, 64)).collect();
+    assert_eq!(notes, [notes_ask(0, LAST), notes_ask(0, LAST)]);
+    let first = nick.room.ask(2, NOW, 64).unwrap();
+    assert_eq!(nick.room.goes_to(&first), 0b11);
+    // PEER 0 spends its count: the two asks it was made, and every ask its answers led to.
+    assert_eq!(nick.led(0, &first, 1, NOW).0 + 2, PEER_ASKS);
+    assert_eq!(nick.shown(NOW), Vec::<u16>::new());
+    // PEER 1 answers what it was asked, from what it holds: all of it is taken.
+    for ask in [&notes[1], &first] {
+        let answer = there.room.answer_to(0, ask, 2, NOW, WAIT).unwrap();
+        let took = nick.room.take_answer(ask, &answer, 1, NOW, told(after_leaving));
+        assert!(took.lines.iter().all(|what| *what == KEPT), "{:?}", took.lines);
+        assert_eq!(took.more, None);
+        nick.write(took.writes);
+    }
+    assert_eq!(nick.shown(NOW), (1..=40).collect::<Vec<u16>>());
+    // What is due now, for what lies below the floor, GOES TO PEER 1 ALONE; and with its answer, which
+    // brings nothing, the page is told that nothing earlier was given.
+    let below = nick.room.ask(2, NOW, 64).unwrap();
+    assert_eq!(nick.room.goes_to(&below), 0b10);
+    let answer = there.room.answer_to(0, &below, 2, NOW, WAIT).unwrap();
+    assert_eq!(nick.answer(&below, &answer, 1), (vec![], vec![]));
+    assert_eq!((nick.room.ask(2, NOW, 64), nick.room.earlier(2, NOW, WAIT)), (None, Earlier::None));
+}
+
+/// ON THE WORD THAT A PEER ANSWERS NO MORE FOR NOW, the device asks that
+/// peer nothing more until one window of its own clock has passed: no
+/// ask waits for it, what is due goes to the others, and at its coming
+/// it is asked nothing. THE OTHER PEERS ARE ASKED AS BEFORE. After the
+/// window, where the device asks what is due, the peer is asked as one
+/// that came.
+#[test]
+fn on_the_word_a_peer_is_asked_nothing_for_a_window_and_then_as_one_that_came() {
+    let alice = who(1);
+    let mut there = Device::new(64, true);
+    for n in 1..=40u16 {
+        let at = THEN + n as u64 * S;
+        assert_eq!(there.line(&line(&alice, n, at, &[]), &reads(&alice, 0), Live, at), (KEPT, true));
+    }
+    let mut nick = Device::new(64, false);
+    for from in [0, 1] {
+        assert_eq!(nick.room.peer_came(from, NOW, 64), [notes_ask(0, LAST)]);
+    }
+    let first = nick.room.ask(2, NOW, 64).unwrap();
+    assert_eq!(nick.room.goes_to(&first), 0b11);
+    // PEER 0 SAYS THE WORD, a second later. No ask waits for it: the ask is waited for of peer 1 alone, and
+    // an answer of peer 0 to it, or to the ask of its coming, is an answer to nothing.
+    let word = NOW + S;
+    let writes = nick.room.refused(0, word);
+    nick.write(writes);
+    assert_eq!(nick.room.goes_to(&first), 0b10);
+    let answer = there.room.answer(&first, 2, NOW, WAIT).unwrap();
+    assert_eq!(answer.lines.len(), 40);
+    assert_eq!(nick.answer(&first, &answer, 0), (vec![], vec![Outcome::Left(Why::NotAsked); 40]));
+    let no_notes = nothing(false);
+    assert_eq!(nick.noted(&notes_ask(0, LAST), &no_notes, 0), (vec![], None));
+    // PEER 1 IS ASKED AS BEFORE: its answer is taken, and what is due next goes to it alone.
+    assert_eq!(nick.answer(&first, &answer, 1), (vec![], vec![KEPT; 40]));
+    let below = nick.room.ask(2, word, 64).unwrap();
+    assert_eq!(nick.room.goes_to(&below), 0b10);
+    // ITS COMING INSIDE THE WINDOW: it is asked nothing. And a millisecond before the window's end, by this
+    // device's clock from the word on, nothing still.
+    assert_eq!(nick.room.peer_came(0, word + 60 * S, 64), vec![]);
+    let end = word + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(nick.room.again(2, end - 1, 64), vec![]);
+    assert_eq!(nick.room.goes_to(&below), 0b10);
+    // AT ITS END it is asked as one that came: for the notes made since, for the lines written since (those
+    // above the newest the device holds), and by the request that stands, which waits for it too from now.
+    let newest = key(&answer.lines[0]);
+    let since = asks(&[], Some((Some(newest), LAST)), 64);
+    assert_eq!(
+        nick.room.again(2, end, 64),
+        vec![(0, notes_ask(0, LAST)), (0, since), (0, below.clone())]
+    );
+    assert_eq!(nick.room.goes_to(&below), 0b11);
+    // Once: it is shut no longer, and nothing more is said for it.
+    assert_eq!(nick.room.again(2, end + S, 64), vec![]);
 }
 
 // ------------------------------------- a peer's coming touches that peer alone

@@ -438,6 +438,10 @@ fn the_largest_record_of_each_kind_is_exactly_its_bound() {
         }),
         most: u32::MAX,
     };
+    let refused = RoomRefused {
+        room: room.clone(),
+        why: RoomRefusal::Enough,
+    };
     let row = RoomRow {
         room: room.clone(),
         n: u32::MAX,
@@ -455,6 +459,7 @@ fn the_largest_record_of_each_kind_is_exactly_its_bound() {
             pack(&note).unwrap().len(),
             pack(&ask).unwrap().len(),
             pack(&row).unwrap().len(),
+            pack(&refused).unwrap().len(),
         ),
         (
             MAX_ROOM_LINE_SIGNED,
@@ -463,8 +468,23 @@ fn the_largest_record_of_each_kind_is_exactly_its_bound() {
             MAX_ROOM_NOTE,
             MAX_ROOM_ASK,
             MAX_ROOM_ROW,
+            MAX_ROOM_REFUSED,
         )
     );
+    // THE WORD THAT NO ANSWER IS GIVEN FOR NOW, as its bytes, for the room "lobby": two of the record's own
+    // frame (the size of its fixed part, and where the name begins), THE WORD, and the name to the record's
+    // end. One word, which is one byte, and no number. A byte that is no word is no record.
+    let word = RoomRefused {
+        room: named("lobby").clone(),
+        why: RoomRefusal::Enough,
+    };
+    let bytes = pack(&word).unwrap();
+    assert_eq!(bytes, [&[2u8, 2, 1][..], b"lobby"].concat());
+    assert_eq!(unpack::<RoomRefused>(&bytes), Ok(word));
+    for no_word in [0u8, 2, 255] {
+        let other = [&[2u8, 2, no_word][..], b"lobby"].concat();
+        assert_eq!(unpack::<RoomRefused>(&other), Err(WireError::Malformed), "{no_word}");
+    }
     // What a device keeps of a line goes round as it was written.
     assert_eq!(unpack::<RoomRow>(&pack(&row).unwrap()), Ok(row));
 }

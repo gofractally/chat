@@ -35,7 +35,11 @@
 //!   for their sake. Every line and note in an answer is signed by its own
 //!   author and judged by the asker like any other, and what an answer
 //!   says beyond them is one peer's word (`crate::room::earlier`). They
-//!   ride a room's carrier and no other.
+//!   ride a room's carrier and no other. And `room-refused`, the word a
+//!   device sends in the place of an answer when it gives that peer no
+//!   more for now: it moves only what the asker asks of the device that
+//!   sent it (`crate::held`). It is no half of the call (a call has one
+//!   kind of reply), names no ask, and is kept by nobody.
 //!
 //! CALLS (the optional pairing; a request may be answered by several
 //! devices, and the app chooses): `knock` -> `welcome`, `call-offer` ->
@@ -44,9 +48,9 @@
 
 use crate::wire::{
     Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof,
-    RoomAnswer, RoomAsk, RoomLine, RoomNote, Sealed, SignedHello, StateEntries, Summary, Typing,
-    Want, Welcome, WireError, MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_ANSWER, MAX_ROOM_ASK,
-    MAX_ROOM_LINE, MAX_ROOM_NOTE, MAX_SDP, MAX_SEALED,
+    RoomAnswer, RoomAsk, RoomLine, RoomNote, RoomRefused, Sealed, SignedHello, StateEntries,
+    Summary, Typing, Want, Welcome, WireError, MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_ANSWER,
+    MAX_ROOM_ASK, MAX_ROOM_LINE, MAX_ROOM_NOTE, MAX_ROOM_REFUSED, MAX_SDP, MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
@@ -80,6 +84,8 @@ psibase_client_plugin::messages! {
         clear RoomNote("room-note") => RoomNote, max = MAX_ROOM_NOTE;
         clear RoomAsk("room-ask") => RoomAsk, max = MAX_ROOM_ASK;
         clear RoomAnswer("room-answer") => RoomAnswer, max = MAX_ROOM_ANSWER;
+        // The word in the place of an answer: no more for now.
+        clear RoomRefused("room-refused") => RoomRefused, max = MAX_ROOM_REFUSED;
     }
     inside {
         // What a `mail` opens to: `Message.body` says which (a text, a
@@ -117,7 +123,8 @@ pub enum Carrier {
     Parts,
     /// A public room, between two devices of it: its lines and the notes
     /// on them as each device hands them on, and one device's ask of the
-    /// other for earlier messages with the answer.
+    /// other for earlier messages with the answer, or the word that no
+    /// answer is given for now.
     Room,
 }
 
@@ -142,11 +149,12 @@ impl Carrier {
                     | RoomNote(_)
                     | RoomAsk(_)
                     | RoomAnswer(_)
+                    | RoomRefused(_)
                     | Intro(_)
             ),
             Carrier::Room => matches!(
                 message,
-                RoomLine(_) | RoomNote(_) | RoomAsk(_) | RoomAnswer(_)
+                RoomLine(_) | RoomNote(_) | RoomAsk(_) | RoomAnswer(_) | RoomRefused(_)
             ),
         }
     }
@@ -169,11 +177,13 @@ impl Carrier {
     /// Whether this carrier keeps `message` for later: a call's half never
     /// goes there. The mailbox keeps all it takes. Of a room, every device
     /// keeps the lines and the notes; an ask for earlier messages and its
-    /// answer are a call between two devices, and neither keeps them.
+    /// answer are a call between two devices, and neither keeps them, nor
+    /// the word that is sent in an answer's place.
     pub fn stores(self, message: &ChatWire) -> bool {
+        use ChatWire::{RoomAnswer, RoomAsk, RoomRefused};
         match self {
             Carrier::Mailbox => true,
-            Carrier::Room => !matches!(message, ChatWire::RoomAsk(_) | ChatWire::RoomAnswer(_)),
+            Carrier::Room => !matches!(message, RoomAsk(_) | RoomAnswer(_) | RoomRefused(_)),
             _ => false,
         }
     }

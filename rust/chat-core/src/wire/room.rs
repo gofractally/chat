@@ -83,21 +83,69 @@ pub const fn room_notes(keep: u32) -> u32 {
 /// that still gives a full answer after those is making work, and is
 /// asked no more.
 pub const ROOM_NOTE_PAGES: u32 = room_notes(ROOM_KEEP) / MAX_ANSWER_NOTES as u32 + 1;
-/// The fewest lines a full answer holds: lines of the largest size
-/// (`MAX_ROOM_LINE`). 7, where an answer of short lines holds
-/// `MAX_ANSWER_LINES`.
-pub const MIN_ANSWER_LINES: u32 = (MAX_ROOM_ANSWER / MAX_ROOM_LINE) as u32;
+/// WHAT AN ANSWER TAKES OF ITS FRAME, at most: its head (the room's name
+/// and what the answer says of itself); and for each line and each note
+/// the record's own bytes and its place in the answer's list. (A test
+/// packs answers of the largest records and holds these three to them.)
+pub const ROOM_ANSWER_HEAD: usize = MAX_ROOM_NAME + 18;
+pub const MAX_LINE_IN_ANSWER: usize = MAX_ROOM_LINE + 4;
+pub const MAX_NOTE_IN_ANSWER: usize = MAX_ROOM_NOTE + 2;
+/// The fewest lines a full answer holds: lines of the largest size. 7,
+/// where an answer of short lines holds `MAX_ANSWER_LINES`.
+pub const MIN_ANSWER_LINES: u32 =
+    ((MAX_ROOM_ANSWER - ROOM_ANSWER_HEAD) / MAX_LINE_IN_ANSWER) as u32;
+/// AN ANSWER THAT LEFT A LINE OUT FOR ITS SIZE HOLDS MORE THAN THIS, in
+/// bytes of what was asked for (what the ask named by id, and the lines
+/// in their turn): all of the frame but the head and what the largest
+/// line takes.
+pub const MIN_CUT_ANSWER: usize = MAX_ROOM_ANSWER - ROOM_ANSWER_HEAD - MAX_LINE_IN_ANSWER;
 
-/// THE ANSWERS ONE PEER IS GIVEN BETWEEN TWO OF ITS COMINGS by a device
-/// that keeps `keep` (`crate::held`): as many as give it every line the
-/// device keeps where each answer holds no more than a full answer of
-/// the largest lines does, and a round's worth, which give it every
-/// note. A peer that asks on after those is making work, and is refused
-/// until it comes again. (Counted by the `MAX_ANSWER_LINES` of an
-/// answer of short lines, a peer that asks for a room of long lines
-/// would be refused with a part of it.)
+/// THE ANSWERS THAT GIVE A PEER, ONCE, EVERYTHING A DEVICE THAT KEEPS
+/// `keep` HOLDS (`crate::held`), where every line it holds is of the
+/// largest size and it holds every note it can. Counted from what an
+/// answer takes:
+/// - THE LINES. An answer that leaves a line out for its size holds
+///   more than `MIN_CUT_ANSWER` bytes of what was asked for, so such
+///   answers are no more than all that is asked for, in bytes, divided
+///   by that: each slot's line once in its turn; the pinned line once
+///   more, which goes before its turn; and each note once for an id
+///   that a line names. (An ask names what the lines at the asker's
+///   floor name, and the answer puts those in before the lines of the
+///   range: so an answer can hold fewer of them than
+///   `MIN_ANSWER_LINES`, down to one.) And two more: the answer that
+///   ends the lines, and the one that brings nothing. (An answer that
+///   is cut at `MAX_ANSWER_LINES` lines holds many times the lines that
+///   one of the largest lines does.)
+/// - THE NOTES: as many answers as give every note it can hold, the
+///   last of them not full.
+/// - And the one ask for what was written since, which a peer makes
+///   when it comes.
+///
+/// 498 for a device that keeps `ROOM_KEEP`, 6 for one that keeps 8. For
+/// an asker that asks for `MAX_ANSWER_LINES` lines an answer: one that
+/// asks for fewer is given fewer for each ask. NOT COUNTED: a line that
+/// an ask names by its id and that stands far below the asker's floor
+/// is given twice, by its id and in its turn. A room in which every
+/// line names such lines takes up to twice the lines' part; the count
+/// of a window ([`room_window_answers`]) has room for that.
 pub const fn room_answers(keep: u32) -> u32 {
-    keep.div_ceil(MIN_ANSWER_LINES) + ROOM_NOTE_PAGES
+    let lines = (keep as usize + 1) * MAX_LINE_IN_ANSWER;
+    let named = room_notes(keep) as usize * MAX_NOTE_IN_ANSWER;
+    let cut = (lines + named).div_ceil(MIN_CUT_ANSWER) as u32;
+    let pages = room_notes(keep) / MAX_ANSWER_NOTES as u32 + 1;
+    cut + 2 + pages + 1
+}
+/// THE WINDOW OF THE COUNT OF ANSWERS: an hour of the device's own clock
+/// (`crate::held`). The device that answers counts what it gives each
+/// peer over it, and the device that asks counts what it asks of each
+/// peer over it, each by its own clock.
+pub const ROOM_ANSWER_WINDOW_MS: u64 = 3_600_000;
+/// THE ANSWERS ONE PEER IS GIVEN IN ONE WINDOW by a device that keeps
+/// `keep`: EVERYTHING THE DEVICE KEEPS, TWICE AN HOUR. A peer that asks
+/// on after those is making work, and is refused until the window has
+/// passed.
+pub const fn room_window_answers(keep: u32) -> u32 {
+    2 * room_answers(keep)
 }
 
 // ----------------------------------------------------------------- records
@@ -423,6 +471,33 @@ pub struct RoomAnswer {
     pub start: bool,
 }
 
+/// Why a device gives a peer no answer, as the peer is told: one word,
+/// which is one byte. A byte that is no word here is no record.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+)]
+#[repr(u8)]
+pub enum RoomRefusal {
+    /// The peer was given as many answers as the device gives one peer
+    /// in one window of its clock (`room_window_answers`).
+    #[default]
+    Enough = 1,
+}
+
+/// A DEVICE'S WORD THAT IT ANSWERS A PEER'S ASKS FOR A ROOM NO MORE FOR
+/// NOW, sent in the place of an answer. It names no ask and carries no
+/// number. Clear and unsigned: it is the word of the device at the other
+/// end of the link it comes over, about its own answers, and it moves
+/// nothing but that the asker asks THAT device nothing more for the
+/// room until one window of the asker's own clock has passed
+/// (`crate::held`). So a device that says it falsely keeps its own
+/// answers from the asker, and nobody else's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomRefused {
+    pub room: RoomName,
+    pub why: RoomRefusal,
+}
+
 // ------------------------------------------------- what a device keeps
 
 /// One row of what a device keeps of a public room (`crate::held`): row
@@ -504,4 +579,5 @@ pub const MAX_ROOM_LINE: usize = MAX_ROOM_LINE_SIGNED + 68;
 pub const MAX_ROOM_NOTE_SIGNED: usize = MAX_ROOM_NAME + 76;
 pub const MAX_ROOM_NOTE: usize = MAX_ROOM_NOTE_SIGNED + 66;
 pub const MAX_ROOM_ASK: usize = MAX_ROOM_NAME + 16 * MAX_ROOM_WANTED + 69;
+pub const MAX_ROOM_REFUSED: usize = MAX_ROOM_NAME + 3;
 pub const MAX_ROOM_ROW: usize = MAX_ROOM_NAME + MAX_ROOM_LINE + 54;

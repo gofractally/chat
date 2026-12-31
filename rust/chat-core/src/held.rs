@@ -133,10 +133,11 @@
 //! that asked nobody. NOR WITHOUT
 //! END: a line that the judge drops is counted against nobody, and a
 //! peer that gave one such line a little lower in every answer would be
-//! followed for ever. So between two of its comings a peer is asked
-//! down no more often than the most answers a device gives a peer
-//! (`crate::wire::room_answers` of `ROOM_KEEP`), which is more than
-//! following an honest peer through all it holds takes. AND NOT UNDER A
+//! followed for ever. Each ask down is one of the asks that are counted
+//! for that peer over a window of the device's clock (NO PEER IS ASKED
+//! WITHOUT END, below): a peer leads the asking down as far as those
+//! go, which is further than following an honest peer through all it
+//! holds takes, and then it is shut. AND NOT UNDER A
 //! LINE THAT COULD NOT BE CHECKED ([`Why::Unchecked`]): it is dated
 //! before the chain's log of the room reaches, by the caller's own
 //! reading of the chain, and so is everything under it. A peer whose
@@ -208,7 +209,8 @@
 //! times, and the peers that stay are asked nothing for it. What the
 //! value holds about a peer (the lines taken of it, where it was asked
 //! down to, its own asks that are open) is forgotten when THAT peer
-//! comes, and not when another does. LIMITS: of the gaps that every
+//! comes, and not when another does. Not the two counts of a window,
+//! below: no coming gives those back. LIMITS: of the gaps that every
 //! peer passed over, a peer that comes is asked the newest, and of the
 //! ids `MAX_ROOM_WANTED`; what it holds beyond those comes when a line
 //! that came names it. And a value that is made again while its peers
@@ -239,18 +241,64 @@
 //! NO PEER IS ANSWERED WITHOUT END. An answer costs its giver a walk of
 //! what it holds and a packing for each record it puts in, and an ask
 //! costs its asker nothing. So the value counts the answers it gives
-//! each peer, by the peer's number, and BETWEEN TWO COMINGS OF A PEER
-//! ([`HeldRoom::peer_came`]) gives it no more than give it everything
-//! the value keeps (`crate::wire::room_answers`): every line, at the
-//! fewest lines a full answer holds, and every note, a round's worth.
-//! After those the peer is refused in one word ([`Refused::Enough`])
-//! until it comes again, whatever it asks for; and a peer that has no
-//! number under `ROOM_ASK_PEERS` is refused so at once. The count is in
-//! memory alone: a value made again has answered nobody. A LIMIT: a
-//! device that stays beside the same peer and goes on asking it is
-//! refused by it in the end. The word tells the asker's caller that the
-//! peer will answer nothing ([`HeldRoom::peer_left`]) until the asker
-//! comes to it again.
+//! each peer, by the peer's number, OVER A WINDOW OF ITS OWN CLOCK (the
+//! time each call is handed; an hour, `ROOM_ANSWER_WINDOW_MS`), and in
+//! one window gives a peer no more than give it TWICE everything the
+//! value keeps (`crate::wire::room_window_answers`; what gives it once
+//! is counted in `crate::wire::room_answers`). The window begins with
+//! the first answer counted in it, and an ask at or after its end
+//! begins a new one. After those answers the peer is refused in one
+//! word ([`Refused::Enough`]) until the window has passed, whatever it
+//! asks for; and a peer that has no number under `ROOM_ASK_PEERS` is
+//! refused so at once. A PEER'S COMING GIVES NOTHING BACK: a peer that
+//! links again has the count it had. The count is in memory alone: a
+//! value made again has answered nobody.
+//! WHAT IT BOUNDS, at the worst: 64 peer numbers, each given
+//! `room_window_answers(keep)` answers of at most `MAX_ROOM_ANSWER`
+//! (16,320) bytes in an hour, which for a device that keeps `ROOM_KEEP`
+//! is 996 answers a peer. WHO GETS A PEER NUMBER IS THE CALLER'S
+//! MATTER: the bound is one of numbers, and it holds a peer only if
+//! the caller gives one peer one number. (For the caller that links
+//! devices: a number is given to an ACCOUNT's device for as long as the
+//! page lives, not to a link; a device that links again keeps its
+//! number, and so its count.)
+//!
+//! NO PEER IS ASKED WITHOUT END. The same count, seen from the other
+//! end: the value counts EVERY ASK IT MAKES OF A PEER, by the peer's
+//! number, over a window of its own clock, and makes of one peer no
+//! more in one window than a peer answers at most
+//! (`room_window_answers` of `ROOM_KEEP`). Every ask is counted: the
+//! ones that go to every peer, each for every peer it is sent to; a
+//! peer's own at its coming; and each next ask that an answer of its
+//! leads to. A PEER WITH THAT MANY IS SHUT: it is none of the peers an
+//! ask goes to, no answer of its leads to a next ask, and at its coming
+//! it is asked nothing. (So is a peer with fewer asks left in its
+//! window than a coming takes.) No peer's coming gives the count back,
+//! its own neither.
+//! THE WORD ([`HeldRoom::refused`]). A peer that says it answers no
+//! more for now (`crate::wire::RoomRefused`) will answer nothing: no
+//! ask waits for it, as of one that left. And it is shut for one window
+//! of THIS device's clock from the word on. The other peers are asked
+//! as before.
+//! AFTER THE WINDOW ([`HeldRoom::again`]) a peer that was shut is asked
+//! AS ONE THAT CAME: for the notes and the lines since, by the asks
+//! that stand, and for what was asked in vain. Nothing goes by a timer:
+//! the caller looks where it asks what is due, which is an event (an
+//! answer taken, a peer that came or left), and the peer's own coming
+//! after the window does the same. LIMITS: a peer that was shut while
+//! it was followed down is followed down anew after its window, from
+//! the floor's request, as a peer that comes is. And two honest devices
+//! count by two clocks: a device that spent a whole window's asks on a
+//! peer and asks it again the moment its own window ends may find the
+//! peer's window a moment from its end, and is then shut for a window
+//! more by the word. AND A MEMBER CAN SPEND OTHER DEVICES' ASKS: what a
+//! line names and nobody holds is asked of every peer, once. A member
+//! that writes lines naming messages that do not exist, as fast as its
+//! rate allows, has each device that hears them make up to one ask a
+//! line of each of its peers: at one line a second a window's asks are
+//! spent in about seventeen minutes, and until that window ends the
+//! devices that heard it get no history from one another. What stops
+//! it is the ban, at which its lines leave ([`HeldRoom::wipe`]).
 //!
 //! TAKING AN ANSWER ([`HeldRoom::take_answer`]). The caller hands the ask
 //! back with it, and says which peer gave it. ONLY AN ANSWER TO AN ASK
@@ -407,12 +455,13 @@
 //! - the edge and the floor: one place each; the ceiling, the one the
 //!   device came back with, and the lowest that a peer brought: one
 //!   time each;
-//!   the place each peer was asked down to, and how often it was asked
-//!   so since it came: one of each a peer, of at most `ROOM_ASK_PEERS`;
+//!   the place each peer was asked down to: one a peer, of at most
+//!   `ROOM_ASK_PEERS`;
 //! - the round of asking for notes: of each of at most `ROOM_ASK_PEERS`
 //!   peers, a place and two numbers;
-//! - the answers given to each peer since it came: one number a peer,
-//!   of at most `ROOM_ASK_PEERS`;
+//! - the answers given to each peer, and the asks made of each, in the
+//!   window that is open for it: a time and a number of each a peer, of
+//!   at most `ROOM_ASK_PEERS`;
 //! - the delete note of a Gone slot or a mark: one each; the pin note: one;
 //! - which lines are whose, for the rate by their dates: one place a
 //!   Line slot; which marks are whose, and of which set: two places a
@@ -484,8 +533,8 @@
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
 //! rates, what is remembered of asking (the asks that are open are
 //! part of it), the round of asking for notes, how many lines each
-//! peer gave and how many of its asks were answered, where each was
-//! asked down to and how often, the ceiling the device
+//! peer gave, where each was asked down to, the answers given to each
+//! peer and the asks made of each in its window, the ceiling the device
 //! came back with (it is the written one when the value is made), and
 //! the lowest that a peer brought. A value made again has every writer
 //! with nothing on account (a burst is forgiven), and has asked
@@ -504,10 +553,10 @@ use crate::room::{
 };
 use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomImage, RoomKept,
-    RoomKey, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow,
-    RoomRowWhat, room_answers,
-    MAX_ANSWER_LINES, MAX_ANSWER_NOTES, MAX_ROOM_ANSWER, MAX_ROOM_LINE, MAX_ROOM_PARENTS,
-    MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_KEEP,
+    RoomKey, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRefusal,
+    RoomRefused, RoomRow, RoomRowWhat, room_window_answers,
+    MAX_ANSWER_LINES, MAX_ANSWER_NOTES, MAX_LINE_IN_ANSWER, MAX_ROOM_ANSWER, MAX_ROOM_PARENTS,
+    MAX_ROOM_WANTED, ROOM_ANSWER_WINDOW_MS, ROOM_ASK_PEERS, ROOM_KEEP,
     ROOM_LIVE_WINDOW_MS, ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
@@ -595,12 +644,71 @@ pub struct Noting {
 pub enum Refused {
     /// The ask is for another room.
     OtherRoom,
-    /// The peer was answered, since it came, as often as gives it all
-    /// that this device keeps (`crate::wire::room_answers`), or it has no
-    /// number that is counted: it is answered again when it comes again
-    /// ([`HeldRoom::peer_came`]).
+    /// The peer was answered, in the window of this device's clock that
+    /// is open for it, as often as gives it twice all that this device
+    /// keeps (`crate::wire::room_window_answers`), or it has no number
+    /// that is counted. It is answered again when the window has
+    /// passed, and not for coming again. THE PEER IS TOLD
+    /// (`crate::wire::RoomRefused`), and asks this device nothing more
+    /// until a window of its own clock has passed
+    /// ([`HeldRoom::refused`]).
     Enough,
 }
+
+impl Refused {
+    /// THE WORD THE PEER IS TOLD in the place of an answer: that it is
+    /// answered no more for now. None: of an ask for another room than
+    /// the one it was linked for, the peer is told nothing.
+    pub fn word(self, room: &RoomName) -> Option<RoomRefused> {
+        match self {
+            Refused::OtherRoom => None,
+            Refused::Enough => Some(RoomRefused {
+                room: room.clone(),
+                why: RoomRefusal::Enough,
+            }),
+        }
+    }
+}
+
+/// A COUNT OVER A WINDOW OF THE DEVICE'S OWN CLOCK: when the window began,
+/// and what was counted in it. A window is `ROOM_ANSWER_WINDOW_MS` long
+/// and begins with the first thing counted in it; a time at or after its
+/// end begins a new one. In memory only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Counted {
+    began_ms: u64,
+    count: u32,
+}
+
+impl Counted {
+    /// The count as it stands at `now_ms`: the one that was, while its
+    /// window is open; else a new one, which begins now with nothing. A
+    /// CLOCK THAT WENT BACK GIVES NOTHING BACK: the window then begins
+    /// now, with all that was counted in it.
+    fn at(was: Option<Counted>, now_ms: u64) -> Counted {
+        match was {
+            Some(was) if now_ms < was.began_ms => Counted {
+                began_ms: now_ms,
+                ..was
+            },
+            Some(was) if now_ms - was.began_ms < ROOM_ANSWER_WINDOW_MS => was,
+            _ => Counted {
+                began_ms: now_ms,
+                count: 0,
+            },
+        }
+    }
+}
+
+/// THE ASKS A DEVICE MAKES OF ONE PEER IN ONE WINDOW of its own clock, at
+/// most: as many as the peer answers at most, where it keeps as much as a
+/// device may (`crate::wire::room_window_answers` of `ROOM_KEEP`).
+const PEER_ASKS: u32 = room_window_answers(ROOM_KEEP);
+
+/// The asks a peer's coming takes, at most: for the notes made since,
+/// for the lines written since, the ask for a gap and the request that
+/// take it in, and its own for what was asked in vain.
+const COMING_ASKS: u32 = 5;
 
 /// A reason of the holder's own not to take what the judge accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -777,6 +885,7 @@ fn bit(from: u32) -> u64 {
 }
 
 /// The bits of the peers numbered under `peers`.
+#[cfg(test)]
 fn bits(peers: u32) -> u64 {
     match peers.min(ROOM_ASK_PEERS) {
         ROOM_ASK_PEERS => u64::MAX,
@@ -1032,12 +1141,13 @@ pub struct HeldRoom {
     /// Each peer's own ask for what lies below the place it was asked
     /// down to, from its coming on.
     down: BTreeMap<u32, Down>,
-    /// How often each peer was asked down so since it came, by its
-    /// number.
-    followed: BTreeMap<u32, u32>,
-    /// How many asks of each peer were answered since it came, by its
-    /// number.
-    answered: BTreeMap<u32, u32>,
+    /// THE ASKS MADE OF EACH PEER, by its number, in the window of this
+    /// device's clock that is open for it. With `PEER_ASKS` of them the
+    /// peer is SHUT: asked nothing until its window has passed.
+    asked: BTreeMap<u32, Counted>,
+    /// THE ANSWERS GIVEN TO EACH PEER, by its number, in the window of
+    /// this device's clock that is open for it.
+    answered: BTreeMap<u32, Counted>,
 }
 
 /// Under every line's place.
@@ -1087,7 +1197,7 @@ impl HeldRoom {
             brought: None,
             taken: BTreeMap::new(),
             down: BTreeMap::new(),
-            followed: BTreeMap::new(),
+            asked: BTreeMap::new(),
             answered: BTreeMap::new(),
         };
         let writes = Writes {
@@ -2235,7 +2345,9 @@ impl HeldRoom {
 
     /// The ask that is due, made and remembered: [`HeldRoom::ask`].
     fn due(&mut self, peers: u32, now_ms: u64, most: u32) -> Option<RoomAsk> {
-        if peers == 0 || most == 0 {
+        // (A peer that is shut is none of the peers there are to ask.)
+        let to = self.open_to(peers);
+        if to == 0 || most == 0 {
             return None;
         }
         // (What is remembered of gaps that are gaps no more, and of ids
@@ -2302,7 +2414,6 @@ impl HeldRoom {
         // they end; after, at once. And a request that is not sent to
         // every peer asks for nothing by id: what the lines name is
         // asked of them all, by the ask that is due after it.
-        let to = bits(peers);
         let apart = |from: &&u32| below && to & bit(**from) != 0;
         let apart: Vec<u32> = self.down.keys().filter(apart).copied().collect();
         if !apart.is_empty() {
@@ -2318,7 +2429,7 @@ impl HeldRoom {
             most,
         };
         let open = Open::of(&ask, to);
-        if below {
+        let sent = if below {
             let mut request = Below {
                 open,
                 at_ms: now_ms,
@@ -2332,11 +2443,91 @@ impl HeldRoom {
                     _ => request.walks |= bit(from),
                 }
             }
+            let sent = request.sent();
             self.asking.below = Some(request);
+            sent
         } else {
             self.asking.gap = Some(open);
+            to
+        };
+        // It is counted for each peer it is sent to.
+        for from in (0..ROOM_ASK_PEERS).filter(|from| sent & bit(*from) != 0) {
+            self.spend(from, now_ms, 1);
         }
         Some(ask)
+    }
+
+    // ------------------------------------------- the asks made of a peer
+
+    /// Whether peer `from` is SHUT: as many asks were made of it in its
+    /// window as are made of one peer, or it said that it answers no
+    /// more ([`HeldRoom::refused`]). It is asked nothing, by no door,
+    /// until its window has passed and it is asked as one that came
+    /// ([`HeldRoom::again`], or its own coming).
+    fn shut(&self, from: u32) -> bool {
+        self.asked.get(&from).is_some_and(|asked| asked.count >= PEER_ASKS)
+    }
+
+    /// The peers numbered under `peers` that may be asked, a bit each:
+    /// not one that is shut.
+    fn open_to(&self, peers: u32) -> u64 {
+        let open = (0..peers.min(ROOM_ASK_PEERS)).filter(|from| !self.shut(*from));
+        open.fold(0, |to, from| to | bit(from))
+    }
+
+    /// `asks` asks are made of peer `from` at `now_ms`: counted in the
+    /// window that is open for it.
+    fn spend(&mut self, from: u32, now_ms: u64, asks: u32) {
+        let was = Counted::at(self.asked.get(&from).copied(), now_ms);
+        let count = was.count.saturating_add(asks).min(PEER_ASKS);
+        self.asked.insert(from, Counted { count, ..was });
+    }
+
+    /// PEER `from` SAID THAT IT ANSWERS NO MORE FOR NOW
+    /// (`crate::wire::RoomRefused`: its word for [`Refused::Enough`]).
+    /// It will answer nothing: no ask waits for it, as of a peer that
+    /// left ([`HeldRoom::peer_left`]). AND IT IS SHUT: this device asks
+    /// it nothing more until one window of ITS OWN clock has passed from
+    /// `now_ms`, whatever is due and though the peer comes again; then
+    /// it is asked as one that came ([`HeldRoom::again`]). The other
+    /// peers are asked as before. (The word is that peer's, about its
+    /// own answers: said falsely, it keeps that peer's answers from
+    /// this device, and nothing else.)
+    pub fn refused(&mut self, from: u32, now_ms: u64) -> Writes {
+        if from < ROOM_ASK_PEERS {
+            let spent = Counted {
+                began_ms: now_ms,
+                count: PEER_ASKS,
+            };
+            self.asked.insert(from, spent);
+        }
+        self.peer_left(from, now_ms)
+    }
+
+    /// THE PEERS THAT ARE ASKED AGAIN. A peer that is shut is asked
+    /// nothing until one window of this device's clock has passed since
+    /// its window began, or since it said that it answers no more.
+    /// NOTHING HERE GOES BY A TIMER: the caller calls this where it asks
+    /// what is due ([`HeldRoom::ask`]), and each peer numbered under
+    /// `peers` whose window has passed by `now_ms` is then asked AS ONE
+    /// THAT CAME ([`HeldRoom::peer_came`]): what to ask each, with the
+    /// peer's number. (A clock that went back shuts no peer for longer
+    /// than a window from the time it shows now.)
+    pub fn again(&mut self, peers: u32, now_ms: u64, most: u32) -> Vec<(u32, RoomAsk)> {
+        for asked in self.asked.values_mut() {
+            asked.began_ms = asked.began_ms.min(now_ms);
+        }
+        let passed = |(from, asked): (&u32, &Counted)| {
+            let over = asked.count >= PEER_ASKS && Counted::at(Some(*asked), now_ms).count == 0;
+            (over && *from < peers).then_some(*from)
+        };
+        let back: Vec<u32> = self.asked.iter().filter_map(passed).collect();
+        let mut asks = vec![];
+        for from in back {
+            let its = self.peer_came(from, now_ms, most);
+            asks.extend(its.into_iter().map(|ask| (from, ask)));
+        }
+        asks
     }
 
     /// THE PEERS AN ASK GOES TO that [`HeldRoom::ask`] said: those it is
@@ -2353,9 +2544,12 @@ impl HeldRoom {
     /// about that peer: lines are taken of it again, as many as the
     /// value keeps; an ask of its own that was open is open no longer;
     /// where it was asked down to is forgotten, and it is followed down
-    /// again, as often as any peer is; and its asks are answered again,
-    /// as many as give it what the value keeps
-    /// ([`HeldRoom::answer_to`]). NO ASK TO ANOTHER
+    /// again. THE COUNTS OF A WINDOW ARE NOT GIVEN BACK FOR IT: neither
+    /// the answers this device gave that peer ([`HeldRoom::answer_to`])
+    /// nor the asks it made of it. A peer that is shut, or has fewer
+    /// asks left in its window than a coming takes, is asked NOTHING
+    /// and nothing of this changes: it is shut until its window has
+    /// passed ([`HeldRoom::again`]). NO ASK TO ANOTHER
     /// PEER IS MADE, MADE AGAIN OR FORGOTTEN FOR IT: what the others
     /// were asked stands, the round of asking for notes goes on with
     /// them, and what they were asked in vain is not asked of them
@@ -2375,15 +2569,26 @@ impl HeldRoom {
         if from >= ROOM_ASK_PEERS {
             return vec![];
         }
+        let asked = Counted::at(self.asked.get(&from).copied(), now_ms);
+        if asked.count + COMING_ASKS > PEER_ASKS {
+            let spent = Counted {
+                count: PEER_ASKS,
+                ..asked
+            };
+            self.asked.insert(from, spent);
+            return vec![];
+        }
+        // (A window that has passed is over: a new one begins with what
+        // is asked now.)
+        self.asked.insert(from, asked);
         self.taken.remove(&from);
         self.down.remove(&from);
         self.asking.since.remove(&from);
         self.asking.came.remove(&from);
-        self.followed.remove(&from);
-        self.answered.remove(&from);
         let mut asks = vec![self.notes_of(from)];
         asks.extend(self.newer_of(from, most));
         asks.extend(self.missing_of(from, now_ms, most));
+        self.spend(from, now_ms, asks.len() as u32);
         asks
     }
 
@@ -2639,6 +2844,7 @@ impl HeldRoom {
         now_ms: u64,
     ) -> Option<RoomAsk> {
         let range = ask.range?;
+        let shut = self.shut(from);
         // Of the notes it gave that stand inside what was asked: the
         // lowest place, and the time of the newest that is believed. (No
         // other note was judged, and no other counts for anything.)
@@ -2663,13 +2869,15 @@ impl HeldRoom {
         gave.newest = gave.newest.max(newest);
         // A FULL ANSWER: the peer is asked on under the lowest note it
         // gave that was asked for (which stands under where this ask
-        // ended), unless it was asked as often as a round asks one peer.
+        // ended), unless it was asked as often as a round asks one peer,
+        // or as often as one peer is asked in a window.
         let full = answer.notes.len() >= MAX_ANSWER_NOTES;
-        let on = full && gave.pages < ROOM_NOTE_PAGES;
+        let on = full && gave.pages < ROOM_NOTE_PAGES && !shut;
         gave.open = lowest.filter(|_| on);
         gave.done = !full;
         let open = gave.open;
         if let Some(lowest) = open {
+            self.spend(from, now_ms, 1);
             return Some(self.notes_ask(after, lowest));
         }
         self.round_over();
@@ -2707,14 +2915,16 @@ impl HeldRoom {
     // ------------------------------------------------------- answering
 
     /// THE ANSWER TO AN ASK OF PEER `from`, COUNTED: `from` is the
-    /// caller's number for the peer that asks, its own from its coming
-    /// on. BETWEEN TWO OF ITS COMINGS ([`HeldRoom::peer_came`]) A PEER IS
-    /// GIVEN NO MORE ANSWERS THAN GIVE IT ALL THAT THE VALUE KEEPS
-    /// (`crate::wire::room_answers`); asking on, it is refused in one
-    /// word, and so is a peer that has no number under `ROOM_ASK_PEERS`.
-    /// An ask for another room is refused in another word and counts
-    /// for nothing. What an answer holds: [`HeldRoom::answer`]. See the
-    /// module.
+    /// caller's number for the peer that asks. IN ONE WINDOW OF THIS
+    /// DEVICE'S CLOCK (`now_ms`; an hour, `ROOM_ANSWER_WINDOW_MS`) A PEER
+    /// IS GIVEN NO MORE ANSWERS THAN GIVE IT TWICE ALL THAT THE VALUE
+    /// KEEPS (`crate::wire::room_window_answers`); asking on, it is
+    /// refused in one word, and so is a peer that has no number under
+    /// `ROOM_ASK_PEERS`. The window begins with the first answer counted
+    /// in it, and an ask at or after its end begins a new one. A PEER'S
+    /// COMING GIVES NOTHING BACK. An ask for another room is refused in
+    /// another word and counts for nothing. What an answer holds:
+    /// [`HeldRoom::answer`]. See the module.
     pub fn answer_to(
         &mut self,
         from: u32,
@@ -2726,13 +2936,19 @@ impl HeldRoom {
         if ask.room != self.name {
             return Err(Refused::OtherRoom);
         }
-        let given = self.answered.get(&from).copied().unwrap_or(0);
-        if from >= ROOM_ASK_PEERS || given >= room_answers(self.keep) {
+        if from >= ROOM_ASK_PEERS {
+            return Err(Refused::Enough);
+        }
+        let given = Counted::at(self.answered.get(&from).copied(), now_ms);
+        if given.count >= room_window_answers(self.keep) {
+            // (A clock that went back: the window stands as it begins now.)
+            self.answered.insert(from, given);
             return Err(Refused::Enough);
         }
         let answer = self.answer(ask, peers, now_ms, wait_ms);
         let answer = answer.ok_or(Refused::OtherRoom)?;
-        self.answered.insert(from, given + 1);
+        let count = given.count + 1;
+        self.answered.insert(from, Counted { count, ..given });
         Ok(answer)
     }
 
@@ -3008,17 +3224,15 @@ impl HeldRoom {
         // is asked of this peer, and of no other. (Never from a place it
         // was asked down to already: its own asks go down, and while they
         // do and after it is sent no request.) Not under a line that
-        // could not be checked. And no more often, since the peer came,
-        // than a device answers one peer: what the judge drops is
-        // counted against nobody, so a peer could else lead the asking
-        // down for ever, a line at a time.
+        // could not be checked. And not of a peer that is shut: what
+        // the judge drops is counted against nobody, so a peer could
+        // else lead the asking down for ever, a line at a time; it
+        // leads it as far as the asks of one window go.
         let mut lower_ask = None;
         if lower.is_some() && !unknown {
-            let followed = self.followed.get(&from).copied().unwrap_or(0);
             let on = lowest.filter(|lowest| {
-                let open = self.edge.is_none() && !self.spent(from);
-                let often = followed >= room_answers(ROOM_KEEP);
-                (own || !held(lowest)) && !wall && open && !often
+                let open = self.edge.is_none() && !self.spent(from) && !self.shut(from);
+                (own || !held(lowest)) && !wall && open
             });
             match on {
                 Some(under) => {
@@ -3037,7 +3251,7 @@ impl HeldRoom {
                         wall: false,
                     };
                     self.down.insert(from, down);
-                    self.followed.insert(from, followed + 1);
+                    self.spend(from, now_ms, 1);
                     lower_ask = Some(next);
                 }
                 // (This peer's own ask brought nothing to ask on from: it
@@ -3176,15 +3390,11 @@ struct Giving {
     no_wanted: bool,
 }
 
-/// What a line takes of an answer at most: its own bytes, and its place
-/// in the answer's list.
-const LINE_IN_ANSWER: usize = MAX_ROOM_LINE + 8;
-
 impl Giving {
     /// Whether the answer packs as it is; with `spare`, with room for a
     /// line of the largest size after it.
     fn packs(&self) -> bool {
-        let room = if self.spare { LINE_IN_ANSWER } else { 0 };
+        let room = if self.spare { MAX_LINE_IN_ANSWER } else { 0 };
         pack(&self.answer).is_ok_and(|bytes| bytes.len() + room <= MAX_ROOM_ANSWER)
     }
 

@@ -714,6 +714,7 @@ wire! {
     RoomNote => MAX_ROOM_NOTE,
     RoomAsk => MAX_ROOM_ASK,
     RoomAnswer => MAX_ROOM_ANSWER,
+    RoomRefused => MAX_ROOM_REFUSED,
     RoomRow => MAX_ROOM_ROW,
     SignedOp => 1024,
     Op => 1024,

@@ -127,6 +127,10 @@ fn sample(name: &str) -> Option<ChatWire> {
             whole: true,
             start: false,
         }),
+        "room-refused" => ChatWire::RoomRefused(RoomRefused {
+            room: named("lobby").clone(),
+            why: RoomRefusal::Enough,
+        }),
         "hello" => ChatWire::Hello(make_hello(
             &alice.id,
             alice.account,
@@ -306,8 +310,8 @@ fn every_declared_type_goes_round() {
         );
         assert!(said.json.starts_with('{'), "{}: {}", of.name, said.json);
     }
-    assert_eq!(wire, 23, "the types an envelope may name");
-    assert_eq!(schema.messages.len(), 26);
+    assert_eq!(wire, 24, "the types an envelope may name");
+    assert_eq!(schema.messages.len(), 27);
 }
 
 #[test]
@@ -375,6 +379,7 @@ fn the_published_schema_is_the_file_the_site_serves() {
             "room-note clear",
             "room-ask clear",
             "room-answer clear",
+            "room-refused clear",
             "message clear in mail",
             "introduction clear in intro",
             "media-signal clear in call-signal",
@@ -492,10 +497,11 @@ fn each_type_rides_only_the_carriers_that_protect_it() {
     assert_eq!(taken(Carrier::Handshake), ["hello", "proof"]);
     assert_eq!(
         taken(Carrier::Room),
-        ["room-line", "room-note", "room-ask", "room-answer"]
+        ["room-line", "room-note", "room-ask", "room-answer", "room-refused"]
     );
-    // A room's line, a note on one, an ask for earlier ones and its answer ride the room's carrier and nothing else.
-    for name in ["room-line", "room-note", "room-ask", "room-answer"] {
+    // A room's line, a note on one, an ask for earlier ones and its answer, and the word that no answer is given
+    // for now, ride the room's carrier and nothing else.
+    for name in ["room-line", "room-note", "room-ask", "room-answer", "room-refused"] {
         for carrier in [
             Carrier::Mailbox,
             Carrier::Peer,
@@ -591,6 +597,21 @@ fn a_call_is_never_taken_from_the_mailbox() {
             "{name}"
         );
     }
+    // THE WORD THAT NO ANSWER IS GIVEN FOR NOW is no half of that call (a call has one kind of reply): it goes
+    // by itself, with no call's id, and nobody keeps it. With an id it is refused.
+    let word = sample("room-refused").unwrap();
+    assert_eq!(word.pack_call(1), Err(MessageError::NotACall("room-refused".into())));
+    assert!(!Carrier::Room.stores(&word));
+    let packed = schema::pack(&word).unwrap();
+    assert_eq!(schema::open(Carrier::Room, &packed), Ok((word, None)));
+    let with_id = psio::to_pssz(&MessageEnvelope {
+        id: Some(1),
+        ..open_envelope(&packed).unwrap()
+    });
+    assert_eq!(
+        schema::open(Carrier::Room, &with_id),
+        Err(Refused::Message(MessageError::NotACall("room-refused".into())))
+    );
     // On a live carrier a request has its id.
     let request = knock.pack_call(9).unwrap();
     assert_eq!(schema::open(Carrier::Peer, &request), Ok((knock, Some(9))));
