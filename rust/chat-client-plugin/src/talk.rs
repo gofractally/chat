@@ -24,6 +24,10 @@
 //! reads the chain, and nothing here is a method of the plugin's
 //! interface: a page hands in nothing that is believed.
 //!
+//! THE KEY ROW HANDED IN IS THE CHAIN'S CURRENT ONE, read anew when a
+//! line names a newer version than the one a caller holds, and never an
+//! earlier one (`chat_core::held::Writer`).
+//!
 //! No clock runs here either: every call is handed the time, and a room
 //! asks its peers when one comes ([`peer_came`]), never by a timer.
 
@@ -92,7 +96,7 @@ fn broken() -> Error {
 
 /// The room as its rows say; none: the device keeps nothing of it.
 async fn read(identity: &Identity, room: &RoomName) -> Result<Option<HeldRoom>> {
-    let row = |bytes: Vec<u8>| wire::unpack::<RoomRow>(&bytes).map_err(|_| broken());
+    let row = |bytes: Vec<u8>| wire::unpack_exact::<RoomRow>(&bytes).map_err(|_| broken());
     let name = room.as_str();
     let Some(head) = store::get::<Talk>(identity, &store::key_talk(name, 0)).await? else {
         return Ok(None);

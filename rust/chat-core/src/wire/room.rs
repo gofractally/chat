@@ -123,8 +123,9 @@ pub struct RoomImage {
     pub mime: String,
 }
 
-/// The work a line carries where its room asks for work (`crate::work`).
-/// Both zero where the room asks for none.
+/// The work a line carries where its room asks for work: the block it
+/// began from and the number found. Where the room asks for none nobody
+/// reads them, and nothing asks that they be zero.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
 )]

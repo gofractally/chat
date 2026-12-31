@@ -36,7 +36,7 @@ pub enum HelloError {
 
 fn hello_digest(hello: &Hello) -> [u8; 32] {
     digest(
-        DOMAIN_HELLO,
+        crate::label::Label::Hello,
         &wire::pack(hello).expect("a Hello is fixed-size"),
     )
 }
@@ -47,7 +47,7 @@ fn proof_digest(signer: &Hello, peer: &Hello) -> [u8; 32] {
         peer: peer.clone(),
     };
     digest(
-        DOMAIN_PROOF,
+        crate::label::Label::Proof,
         &wire::pack(&transcript).expect("a Transcript is fixed-size"),
     )
 }
@@ -139,7 +139,7 @@ fn bind_digest(account: Account, version: u32, bind: &CallBind) -> [u8; 32] {
         fp_remote: bind.fp_remote,
     };
     digest(
-        DOMAIN_CALLBIND,
+        crate::label::Label::CallBind,
         &wire::pack(&signed).expect("a CallBindSigned is fixed-size"),
     )
 }

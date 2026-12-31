@@ -956,3 +956,61 @@ fn an_ask_for_earlier_messages_and_its_answer_keep_their_bounds_within_one_frame
         )
     );
 }
+
+/// ONE SIGNED LINE HAS ONE FORM ON THE WIRE. The format lets a record gain
+/// members at its end, and its reader takes such a record and drops what
+/// it does not know: the line read is the same line, with the same id
+/// and a good signature. So anybody could pass on a member's line with
+/// junk up to the record's bound behind it. A room's carrier refuses
+/// what is not the bytes its record packs to.
+#[test]
+fn a_rooms_record_with_members_added_at_its_end_is_refused() {
+    use psio::pssz::{PsszPack, PsszUnpack};
+    /// A line as a later schema might pack it: one member more.
+    #[derive(PsszPack, PsszUnpack)]
+    struct Longer {
+        line: RoomLineSigned,
+        sig: [u8; 64],
+        #[psio(max = 300)]
+        more: Option<Vec<u8>>,
+    }
+    let alice = who(1);
+    let line = make_room_line(
+        &alice.id,
+        named("lobby"),
+        [3; 16],
+        alice.account,
+        alice.version,
+        1_700_000_000_000,
+        0,
+        "hello",
+        None,
+        &[],
+    )
+    .unwrap();
+    let honest = pack(&line).unwrap();
+    let padded = psio::to_pssz(&Longer {
+        line: line.line.clone(),
+        sig: line.sig,
+        more: Some(vec![0xee; 300]),
+    });
+    assert!(padded.len() > honest.len() + 300 && padded.len() <= MAX_ROOM_LINE);
+    // The reader that lets a record grow takes it for the same line.
+    assert_eq!(unpack::<RoomLine>(&padded), Ok(line.clone()));
+    // The exact reader refuses it, and takes the bytes the record packs to.
+    assert_eq!(unpack_exact::<RoomLine>(&padded), Err(WireError::Malformed));
+    assert_eq!(unpack_exact::<RoomLine>(&honest), Ok(line.clone()));
+    // ON A ROOM'S CARRIER the envelope with the longer body is refused, though it opens as that line; the
+    // envelope that the line packs to is taken.
+    let envelope = ChatWire::wrap("room-line", padded, None).unwrap();
+    assert_eq!(
+        ChatWire::open_with_id(&envelope),
+        Ok((ChatWire::RoomLine(line.clone()), None))
+    );
+    assert_eq!(schema::open(Carrier::Room, &envelope), Err(Refused::NotAsPacked));
+    let envelope = schema::pack(&ChatWire::RoomLine(line.clone())).unwrap();
+    assert_eq!(
+        schema::open(Carrier::Room, &envelope),
+        Ok((ChatWire::RoomLine(line), None))
+    );
+}

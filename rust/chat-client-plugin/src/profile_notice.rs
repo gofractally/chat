@@ -132,7 +132,7 @@ impl Mark {
         }
         let has_picture = !card.picture.is_empty();
         let fingerprint = digest(
-            b"psibase chat/card-notice/v1",
+            chat_core::label::Label::CardNotice,
             &store::pack(&(card.name.clone(), card.bio.clone(), has_picture)),
         );
         // A node may omit the original upload height. Do not convert an

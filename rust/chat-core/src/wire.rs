@@ -383,7 +383,7 @@ impl PictureRef {
     /// What names `bytes`.
     pub fn of(bytes: &[u8], mime: &str) -> PictureRef {
         PictureRef {
-            hash: crate::keys::digest(b"", bytes),
+            hash: crate::keys::hash(bytes),
             mime: mime.to_string(),
             size: bytes.len() as u32,
         }
@@ -392,7 +392,7 @@ impl PictureRef {
     pub fn names(&self, bytes: &[u8]) -> bool {
         !self.is_none()
             && bytes.len() == self.size as usize
-            && crate::keys::digest(b"", bytes) == self.hash
+            && crate::keys::hash(bytes) == self.hash
     }
 }
 
@@ -747,6 +747,17 @@ pub fn unpack<T: Wire>(bytes: &[u8]) -> Result<T, WireError> {
         return Err(WireError::TooLarge);
     }
     psio::from_pssz::<T>(bytes).map_err(|_| WireError::Malformed)
+}
+
+/// Unpacks a record that has ONE FORM: as [`unpack`], and a record with
+/// members added at its end is refused, where `unpack` reads past them
+/// and drops them. For what is signed and kept or passed on: one record,
+/// one run of bytes.
+pub fn unpack_exact<T: Wire>(bytes: &[u8]) -> Result<T, WireError> {
+    if bytes.len() > T::MAX_PACKED {
+        return Err(WireError::TooLarge);
+    }
+    psio::pssz::decode_strict::<Pssz, T>(bytes).map_err(|_| WireError::Malformed)
 }
 
 /// Whether a packed envelope goes in one frame of a direct channel

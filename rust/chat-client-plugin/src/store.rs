@@ -34,13 +34,13 @@
 
 use crate::rand;
 use chat_core::keys::digest;
+use chat_core::label::Label;
 use chat_core::store::{open_row, seal_row};
 use chat_core::wire::{Account, Entry, SignedOp};
 use chat_core::{Id, Identity};
 use psibase_client_plugin::{table, Error, Page, Result, Row, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-const DOMAIN_KEY: &[u8] = b"psibase chat/1/rowkey";
 
 /// The messages of one chunk.
 pub const CHUNK: u32 = 32;
@@ -91,7 +91,7 @@ pub(crate) fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
     input.extend_from_slice(T::NAME.as_bytes());
     input.push(0);
     input.extend_from_slice(own);
-    digest(DOMAIN_KEY, &input)[..16].to_vec()
+    digest(Label::RowKey, &input)[..16].to_vec()
 }
 
 fn broken(table: &str) -> Error {
@@ -370,7 +370,7 @@ pub fn key_talk(room: &str, n: u32) -> Vec<u8> {
     [room.as_bytes(), &[0], &n.to_le_bytes()[..]].concat()
 }
 pub fn key_held(bytes: &[u8]) -> Vec<u8> {
-    digest(b"psibase chat/1/held", bytes).to_vec()
+    digest(Label::Held, bytes).to_vec()
 }
 pub const META_DUE: &[u8] = b"due";
 /// The read receipts that wait for the user's next word in their conversation (`engine::owe_read`): `DueRows`.

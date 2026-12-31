@@ -269,9 +269,26 @@ use crate::Id;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What the caller read of a writer, for the time of the line or the note
-/// handed in with it: the key row at the version it names, the standing,
-/// and the room's settings (`crate::room::Room`).
+/// What the caller read of a writer, for the line or the note handed in
+/// with it: the key row, the standing, and the room's settings
+/// (`crate::room::Room`; which of them is read for the record's own date
+/// and which now: `crate::room`).
+///
+/// THE KEY ROW IS THE CHAIN'S CURRENT ONE. For a line that comes live the
+/// caller hands in the row the chain has now, never one it kept from
+/// before: a key that was replaced because it leaked then signs nothing
+/// that is taken (the judge refuses a line that names another version
+/// than the row's). HISTORY the same: the chain keeps one row an account,
+/// so a line signed under an earlier version cannot be checked by a
+/// device that comes after the key was replaced, and is not taken there
+/// ([`Why::UnknownWriter`] or the judge's "another version"). Devices
+/// that took it before keep it. Said plainly: replacing a chat key cuts
+/// newcomers off from that account's earlier lines.
+///
+/// ONE RECORD AT A TIME. A writer's rates are read, judged by and written
+/// inside one call of [`HeldRoom::take_line`] or [`HeldRoom::take_note`],
+/// and an answer is taken record by record through the same door: two
+/// lines of one writer are never judged against one reading.
 #[derive(Debug, Clone, Copy)]
 pub struct Writer {
     pub key: PinnedKey,

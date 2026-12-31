@@ -126,7 +126,7 @@ pub fn check(entry: &Entry) -> Option<Entry> {
 /// panics for one over its wire bounds.
 pub fn entry_digest(entry: &Entry) -> Id {
     let hash = digest(
-        DOMAIN_STATE,
+        crate::label::Label::State,
         &wire::pack(entry).expect("a checked entry is within its bounds"),
     );
     let mut out = [0u8; 16];
@@ -287,6 +287,6 @@ impl StateMap {
         for d in self.by_digest.keys() {
             all.extend_from_slice(d);
         }
-        digest(DOMAIN_STATE, &all)
+        digest(crate::label::Label::State, &all)
     }
 }

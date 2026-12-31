@@ -154,6 +154,8 @@ def main():
     parser.add_argument("--cargo-psibase", default="cargo-psibase", help="Path to the Cargo extension for --chain")
     parser.add_argument("--psitest", default="psitest", help="Path to psitest or psitest-rs for --chain")
     args = parser.parse_args()
+    if args.only and not args.plugin:
+        parser.error("--only goes with --plugin")
     env = dict(os.environ, RUSTUP_TOOLCHAIN=RUST)
     with TemporaryDirectory(prefix="chat-native-") as tmp:
         scratch = Path(tmp)

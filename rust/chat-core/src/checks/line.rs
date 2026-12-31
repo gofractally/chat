@@ -106,9 +106,10 @@ fn a_line_is_a_text_or_a_reaction_and_nothing_between() {
         image: None,
         ..full()
     };
+    // The codes there are, written out: six reactions, and each of them taken off again.
+    const CODES: [u8; 12] = [1, 2, 3, 4, 5, 6, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86];
     for code in 0..=u8::MAX {
-        let may = (1..=ROOM_REACTIONS).contains(&(code & !ROOM_REACTION_OFF));
-        assert_eq!(signs(&reaction(code)).is_ok(), may, "{code}");
+        assert_eq!(signs(&reaction(code)).is_ok(), CODES.contains(&code), "{code}");
     }
     assert_eq!((ROOM_REACTIONS, ROOM_REACTION_OFF), (6, 0x80));
     for wrong in [
@@ -594,6 +595,7 @@ fn the_bytes_of_a_line_and_of_a_note_are_fixed() {
         "f2b98a1ab2d472d27afeab037a1362aa833bc00ecb90fa83b95d080ed5ad505e79175722b016efd9767f6159f0d9a66b",
         "939111aadbe7688885d5dd5d01b82261",
     );
+    const LINE_WORK_OF: &str = "d0421acc5b2eac2490dbfee74b064015307f5b52c3aada1655e9ea07ce07823c";
     const NOTE_PACKED: &str = concat!(
         "1818080706050403020107000000c869e5cf8b01000005041d6c6f6262790011d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
         "11d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
@@ -620,6 +622,14 @@ fn the_bytes_of_a_line_and_of_a_note_are_fixed() {
     let id = sha256(&[b"psibase chat/1/id-of-room-line", &author, &unhex(LINE_SIGNED)]);
     assert_eq!(hex(&id[..16]), LINE_ID);
     assert_eq!(hex(&room_line_id(&line).unwrap()), LINE_ID);
+    // What the work is over: the same record with the work's number zero (its eight bytes, at 99 of the packed
+    // bytes), under the work's own label and no other.
+    let mut unworked = unhex(LINE_PACKED);
+    assert_eq!(unworked[99..107], 0x1112_1314_1516_1718u64.to_le_bytes());
+    unworked[99..107].fill(0);
+    let work_of = sha256(&[b"psibase chat/1/work-of-room-line", &unworked]);
+    assert_eq!(hex(&work_of), LINE_WORK_OF);
+    assert_eq!(room_line_work_of(&line).unwrap(), work_of);
     // The signature (deterministic: one value for a key and 32 bytes), and the fixed one is believed.
     let made = sign_room_line(&identity, line.clone()).unwrap();
     assert_eq!(hex(&made.sig), LINE_SIG);
