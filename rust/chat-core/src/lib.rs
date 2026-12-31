@@ -16,6 +16,7 @@ pub mod call;
 pub mod clear;
 pub mod conv;
 pub mod group;
+pub mod held;
 pub mod hello;
 pub mod keys;
 pub mod label;
