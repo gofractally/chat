@@ -5752,3 +5752,56 @@ fn the_answers_a_peer_is_given_bring_it_a_room_of_the_longest_lines_whole() {
     assert!(answers > by_the_64, "{answers} answers, {by_the_64}");
     assert!(answers <= room_answers(LINES as u32), "{answers}");
 }
+
+/// NO PEER IS FOLLOWED DOWN WITHOUT END. A line that the judge drops is
+/// counted against nobody: not against its writer's rate, and not among
+/// the lines taken of the peer that gave it. A peer that answers every
+/// ask with one such line, each a little lower than the last, is asked
+/// on below it as often as a device answers one peer at most, and then
+/// no more until it comes again. Another peer is followed by its own
+/// count.
+#[test]
+fn a_peer_that_gives_a_refused_line_lower_in_every_answer_is_followed_no_further_than_a_device_answers() {
+    let mallory = who(2);
+    let most = room_answers(ROOM_KEEP);
+    assert_eq!(most, 348);
+    let mut nick = Device::new(256, false);
+    // One line of an account that is no member, `n` seconds before everything.
+    let junk = |n: u32| RoomAnswer {
+        lines: vec![line(&mallory, (n % 60_000) as u16, THEN - 3600 * S - n as u64 * S, &[])],
+        ..nothing(false)
+    };
+    // Peer `from` answers the ask it is handed, and every ask that follows from its answers, so: how often
+    // it was asked on, and the last ask it was handed. Nothing of it is kept, and no row is written.
+    let led = |nick: &mut Device, from: u32, first: &RoomAsk, start: u32| {
+        let (mut ask, mut followed) = (first.clone(), 0u32);
+        loop {
+            let answer = junk(start + followed);
+            let took = nick.room.take_answer(&ask, &answer, from, NOW, told(after_leaving));
+            assert_eq!(took.lines, [Outcome::Dropped(Dropped::NotMember)], "{followed}");
+            assert!(took.writes.put.is_empty() && took.writes.drop.is_empty(), "{followed}");
+            let Some(lower) = took.more else {
+                return (followed, ask);
+            };
+            assert_eq!(lower, asks(&[], Some((None, key(&answer.lines[0]))), 10), "{followed}");
+            ask = lower;
+            followed += 1;
+            assert!(followed <= most, "it is followed without end");
+        }
+    };
+    let first = nick.room.ask(2, NOW, 10).unwrap();
+    let (followed, last) = led(&mut nick, 0, &first, 1);
+    assert_eq!(followed, most);
+    assert_eq!(nick.shown(NOW), Vec::<u16>::new());
+    // Its last ask is over: what it gives for it now is nothing to the device, as of any ask that is not open.
+    let took = nick.room.take_answer(&last, &junk(900), 0, NOW, told(after_leaving));
+    assert_eq!((took.lines, took.more), (vec![Outcome::Left(Why::NotAsked)], None));
+    // ANOTHER PEER IS FOLLOWED BY ITS OWN COUNT: as often again.
+    assert_eq!(led(&mut nick, 1, &first, 1000).0, most);
+    // WHEN THE PEER COMES AGAIN it is asked again, and followed again.
+    nick.room.peer_came(0);
+    let first = nick.room.ask(2, NOW, 10).unwrap();
+    assert_eq!(led(&mut nick, 0, &first, 2000).0, most);
+    // And peer 1, which did not come again, is followed no further for the new ask.
+    assert_eq!(led(&mut nick, 1, &first, 3000).0, 0);
+}

@@ -113,7 +113,13 @@
 //! told that something is missing above it, which is true. So a peer
 //! that gives lines nobody holds at a low place hides nothing that
 //! another peer has: the others are asked from the floor. With the edge
-//! set, or of a peer that is spent, nothing is asked so. AND NOT UNDER A
+//! set, or of a peer that is spent, nothing is asked so. NOR WITHOUT
+//! END: a line that the judge drops is counted against nobody, and a
+//! peer that gave one such line a little lower in every answer would be
+//! followed for ever. So between two of its comings a peer is asked
+//! down no more often than the most answers a device gives a peer
+//! (`crate::wire::room_answers` of `ROOM_KEEP`), which is more than
+//! following an honest peer through all it holds takes. AND NOT UNDER A
 //! LINE THAT COULD NOT BE CHECKED ([`Why::Unchecked`]): it is dated
 //! before the chain's log of the room reaches, by the caller's own
 //! reading of the chain, and so is everything under it. A peer whose
@@ -350,8 +356,8 @@
 //! - the edge and the floor: one place each; the ceiling, the one the
 //!   device came back with, and the lowest that a peer brought: one
 //!   time each;
-//!   the place each peer was asked down to: one a peer, of at most
-//!   `ROOM_ASK_PEERS`;
+//!   the place each peer was asked down to, and how often it was asked
+//!   so since it came: one of each a peer, of at most `ROOM_ASK_PEERS`;
 //! - the round of asking for notes: of each of at most `ROOM_ASK_PEERS`
 //!   peers, a place and two numbers;
 //! - the answers given to each peer since it came: one number a peer,
@@ -427,7 +433,7 @@
 //! rates, what is remembered of asking (the asks that are open are
 //! part of it), the round of asking for notes, how many lines each
 //! peer gave and how many of its asks were answered, where each was
-//! asked down to, the ceiling the device
+//! asked down to and how often, the ceiling the device
 //! came back with (it is the written one when the value is made), and
 //! the lowest that a peer brought. A value made again has every writer
 //! with nothing on account (a burst is forgiven), and has asked
@@ -879,6 +885,9 @@ pub struct HeldRoom {
     /// Each peer's own ask for what lies below the place it was asked
     /// down to, while it is open.
     down: BTreeMap<u32, RoomAsk>,
+    /// How often each peer was asked down so since it came, by its
+    /// number.
+    followed: BTreeMap<u32, u32>,
     /// How many asks of each peer were answered since it came, by its
     /// number.
     answered: BTreeMap<u32, u32>,
@@ -931,6 +940,7 @@ impl HeldRoom {
             brought: None,
             taken: BTreeMap::new(),
             down: BTreeMap::new(),
+            followed: BTreeMap::new(),
             answered: BTreeMap::new(),
         };
         let writes = Writes {
@@ -2147,13 +2157,15 @@ impl HeldRoom {
     /// notes is to begin (from the ceiling the device came back with, as
     /// every round), and the lines written since are to be asked for. No
     /// ask made before is open. Of that peer, lines are taken again, as
-    /// many as the value keeps; and its asks are answered again, as many
-    /// as give it what the value keeps ([`HeldRoom::answer_to`]).
+    /// many as the value keeps; it is followed down again, as often as
+    /// any peer is; and its asks are answered again, as many as give it
+    /// what the value keeps ([`HeldRoom::answer_to`]).
     pub fn peer_came(&mut self, from: u32) {
         self.asking = Asking::default();
         self.round = None;
         self.taken.remove(&from);
         self.down.clear();
+        self.followed.remove(&from);
         self.answered.remove(&from);
     }
 
@@ -2732,14 +2744,20 @@ impl HeldRoom {
         // lies below gave in its turn is not held (the floor did not reach
         // it), or the ask was this peer's own. What lies below that line
         // is asked of this peer, and of no other. Not under a line that
-        // could not be checked.
+        // could not be checked. And no more often, since the peer came,
+        // than a device answers one peer: what the judge drops is counted
+        // against nobody, so a peer could else lead the asking down for
+        // ever, a line at a time.
         let mut lower_ask = None;
         if lower.is_some() && !unknown {
             let asked_to = self.down.get(&from).and_then(|ask| ask.range);
+            let followed = self.followed.get(&from).copied().unwrap_or(0);
             let on = lowest.filter(|lowest| {
                 let held = self.ids.get(&lowest.id) == Some(lowest);
                 let further = !asked_to.is_some_and(|asked| asked.before <= *lowest);
-                (own || !held) && !wall && further && self.edge.is_none() && !self.spent(from)
+                let open = self.edge.is_none() && !self.spent(from);
+                let often = followed >= room_answers(ROOM_KEEP);
+                (own || !held) && !wall && further && open && !often
             });
             match on {
                 Some(lowest) => {
@@ -2753,6 +2771,7 @@ impl HeldRoom {
                         most: ask.most,
                     };
                     self.down.insert(from, next.clone());
+                    self.followed.insert(from, followed + 1);
                     lower_ask = Some(next);
                 }
                 // (This peer's own ask brought nothing more: it is over.)
