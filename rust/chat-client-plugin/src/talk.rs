@@ -381,7 +381,7 @@ pub async fn peer_came(
 /// to nothing. No ask waits for it. ([`next_ask`] says what to ask
 /// then.)
 pub async fn peer_left(room: &RoomName, from: u32, now_ms: u64) -> Result<()> {
-    look(room, |held| held.peer_left(from, now_ms)).await
+    change(room, |held| ((), held.peer_left(from, now_ms))).await
 }
 
 /// What to ask next, after an answer was taken or a peer left; none:

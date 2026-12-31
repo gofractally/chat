@@ -182,9 +182,12 @@
 //! were asked for and given. A ROUND of asking begins once after the
 //! value is made or made again, and once after each
 //! [`HeldRoom::peer_came`]: an ask for the NOTES ALONE (`RoomAsk::most`
-//! 0) from the ceiling's time on; with no ceiling yet, from the
-//! beginning. It is asked when a peer comes, never by a clock: the value
-//! is handed no time for it.
+//! 0) from the time of THE CEILING THE DEVICE CAME BACK WITH, which is
+//! the one in its rows when the value was made or made again; with
+//! none, from the beginning. EVERY ROUND ASKS FROM THERE until the value
+//! is made again: no peer that comes is asked from a ceiling that
+//! another peer raised since. It is asked when a peer comes, never by a
+//! clock: the value is handed no time for it.
 //! ANSWERED ([`HeldRoom::answer`]) with the notes inside the stretch
 //! (`RoomRange::noted`), the pin note, the delete notes of lines held
 //! and those of lines never held alike: THE NEWEST FIRST, WHATEVER THEY
@@ -204,30 +207,39 @@
 //! times in a round, which is every note an honest peer can hold; one
 //! that still gives a full answer then is left. A peer that was not
 //! asked is not followed and not counted.
-//! THE CEILING RISES only when a peer is done: to the time of the newest
-//! note that peer gave in the round which the judge believed (now, or
-//! when the device first took it), less the judge's own window
-//! (`ROOM_LIVE_WINDOW_MS`: a note dated that much before another may
-//! still be on its way as it is written). IT IS CAPPED BY THE DEVICE'S
-//! OWN TIME: a note dated later than the time the answer is taken at
-//! counts as dated then, so a writer whose clock runs ahead puts no
-//! ceiling above that time less the window, where a note may still be
-//! on its way. A note outside what was asked is not judged and raises
-//! nothing, whatever its date. A note dated later than the time handed
-//! in and the window is refused by the judge, as history too
-//! (`crate::room`): it raises nothing, and no ceiling stands above the
-//! time an answer was taken at, less the window. NEVER ON A WORD THAT
-//! NOTHING IS NEW: two devices that come back together and ask each
-//! other first leave each other's ceiling where it was, and the peer
-//! that has the notes is asked from there. It never moves back.
-//! LIMITS. IF EVERY PEER ASKED IN ONE COMING-BACK LEAVES A NOTE OUT AND
-//! ONE OF THEM GIVES A NEWER TRUE NOTE, LATER PEERS ARE NOT ASKED FOR
-//! IT. A device learns only of the notes that a peer it asks kept: the
-//! pin note that holds, and the deletes that its slots and its marks
-//! hold. Of a peer that keeps more than a device of `ROOM_KEEP` can, the
-//! oldest are not asked for. And the notes dated within the window under
-//! the ceiling's note, or under the time it was taken at if that is
-//! earlier, are given again in every round.
+//! WHAT A PEER BROUGHT, once it is done: the time of the newest note it
+//! gave in the round which the judge believed (now, or when the device
+//! first took it). A note that no judge saw is not believed: one outside
+//! what was asked, and one dated where the chain's log of the room does
+//! not reach ([`Why::Unchecked`]). IT IS CAPPED BY THE DEVICE'S OWN
+//! TIME: a note dated later than the time its answer is taken at counts
+//! as dated then, so a writer whose clock runs ahead brings nothing
+//! above that time. (A note dated later than that time and the window
+//! is refused by the judge, as history too: `crate::room`.)
+//! THE CEILING IS WRITTEN ONLY WHEN A ROUND ENDS: every peer it asked is
+//! done, was asked as often as a round asks one peer, or left
+//! ([`HeldRoom::peer_left`]). It is then THE LOWEST of what the peers
+//! brought that were done in a round since the value was made or made
+//! again, less the judge's own window (`ROOM_LIVE_WINDOW_MS`: a note
+//! dated that much before another may still be on its way as it is
+//! written); and never under the ceiling the device came back with. So
+//! ONE PEER DOES NOT SPEAK FOR ALL: a peer that gives one note dated
+//! now, made up or true, and leaves the others out puts no ceiling
+//! above what another peer brought, and every peer that comes later is
+//! asked from where the device came back all the same. A peer that
+//! brought nothing (it says that nothing is new, or nothing it gave
+//! was believed) raises nothing and holds nothing down: two devices
+//! that come back together and ask each other first leave each other's
+//! ceiling where it was.
+//! THE PRICE: in every round until the value is made again, each peer
+//! gives the notes made since the device came back once more.
+//! LIMITS. A device that is made again after rounds in which every peer
+//! that answered left a note out comes back with their ceiling: what
+//! every peer it asked kept from it, it does not learn. A device learns
+//! only of the notes that a peer it asks kept: the pin note that holds,
+//! and the deletes that its slots and its marks hold. Of a peer that
+//! keeps more than a device of `ROOM_KEEP` can, the oldest are not
+//! asked for.
 //!
 //! THE LINES WRITTEN SINCE ([`HeldRoom::ask_newer`]). A line names the
 //! lines before it, so a device learns that lines are missing as soon as
@@ -264,7 +276,9 @@
 //! EVERY BOUND, and what holds it:
 //! - slots (lines, Gone, Ended together): `keep`, by the oldest leaving;
 //! - marks: `keep`, by the oldest leaving;
-//! - the edge and the floor: one place each; the ceiling: one time;
+//! - the edge and the floor: one place each; the ceiling, the one the
+//!   device came back with, and the lowest that a peer brought: one
+//!   time each;
 //!   the place each peer was asked down to: one a peer, of at most
 //!   `ROOM_ASK_PEERS`;
 //! - the round of asking for notes: of each of at most `ROOM_ASK_PEERS`
@@ -329,10 +343,12 @@
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
 //! rates, what is remembered of asking (the asks that are open are
 //! part of it), the round of asking for notes, how many lines each
-//! peer gave, and where each was asked down to. A value made again has
-//! every writer with nothing on account (a burst is forgiven), and has
-//! asked nothing: no ask is open, its round is to begin, and it asks
-//! for the lines written since.
+//! peer gave, where each was asked down to, the ceiling the device
+//! came back with (it is the written one when the value is made), and
+//! the lowest that a peer brought. A value made again has every writer
+//! with nothing on account (a burst is forgiven), and has asked
+//! nothing: no ask is open, its round is to begin, and it asks for the
+//! lines written since.
 //!
 //! TWO VALUES THAT TOOK THE SAME accepted lines and notes show a page the
 //! same, in whatever order they came, WHILE NEITHER HAS DROPPED FOR ITS
@@ -537,15 +553,21 @@ struct Gave {
     open: Option<RoomKey>,
     /// Its answers that were counted.
     pages: u32,
-    /// The time of the newest believed note among them.
+    /// The time of the newest believed note among them, and no later
+    /// than the time its answer was taken at.
     newest: Option<u64>,
+    /// It gave fewer notes than an answer holds: none lies under them.
+    done: bool,
 }
 
-/// Whether the judge accepted a note that was asked for, of a writer the
-/// caller knows: now, or when the device first took it. (What the holder
-/// left for a reason of its own, the judge had accepted.)
+/// Whether the judge accepted a note: now, or when the device first took
+/// it. What the holder left for a reason of its own, the judge had
+/// accepted; but NOT what no judge saw: a note that was not asked for,
+/// one of a writer the caller knows nothing of, and one dated where the
+/// chain's log does not reach.
 fn believed(what: &Outcome) -> bool {
     match what {
+        Outcome::Left(Why::NotAsked | Why::UnknownWriter | Why::Unchecked) => false,
         Outcome::Kept | Outcome::Left(_) | Outcome::Dropped(Dropped::Seen) => true,
         Outcome::Dropped(_) => false,
     }
@@ -672,6 +694,9 @@ pub struct HeldRoom {
     ceiling: Option<u64>,
     pin: Option<RoomNote>,
     // Made from those.
+    /// The ceiling when the value was made or made again: where every
+    /// round of asking for notes begins.
+    came_with: Option<u64>,
     pinned: Pinned,
     /// A slot's place by its line's id; a mark's by its line's id.
     ids: BTreeMap<Id, RoomKey>,
@@ -697,6 +722,9 @@ pub struct HeldRoom {
     asking: Asking,
     /// None: the round of asking for notes is to begin.
     round: Option<Round>,
+    /// The lowest of what the peers brought that were done in a round
+    /// that ended, since the value was made or made again.
+    brought: Option<u64>,
     /// How many lines were taken from each peer since it came, by its
     /// number.
     taken: BTreeMap<u32, u32>,
@@ -727,6 +755,7 @@ impl HeldRoom {
             floor: None,
             ceiling: None,
             pin: None,
+            came_with: None,
             pinned: Pinned::default(),
             ids: BTreeMap::new(),
             marked: BTreeMap::new(),
@@ -741,6 +770,7 @@ impl HeldRoom {
             rights: BTreeMap::new(),
             asking: Asking::default(),
             round: None,
+            brought: None,
             taken: BTreeMap::new(),
             down: BTreeMap::new(),
         };
@@ -763,6 +793,7 @@ impl HeldRoom {
         room.edge = head.edge;
         room.floor = head.floor;
         room.ceiling = head.ceiling;
+        room.came_with = head.ceiling;
         room.top = head.top;
         room.free = (1..=head.top).collect();
         if let Some(note) = head.pin {
@@ -1775,9 +1806,10 @@ impl HeldRoom {
 
     /// A peer came that was not asked, and the caller numbers it `from`:
     /// what was asked in vain may be asked again, a round of asking for
-    /// notes is to begin, and the lines written since are to be asked
-    /// for. No ask made before is open. Of that peer, lines are taken
-    /// again, as many as the value keeps.
+    /// notes is to begin (from the ceiling the device came back with, as
+    /// every round), and the lines written since are to be asked for. No
+    /// ask made before is open. Of that peer, lines are taken again, as
+    /// many as the value keeps.
     pub fn peer_came(&mut self, from: u32) {
         self.asking = Asking::default();
         self.round = None;
@@ -1799,6 +1831,7 @@ impl HeldRoom {
                     open: Some(before),
                     pages: 0,
                     newest: None,
+                    done: false,
                 };
                 self.round = Some(Round {
                     after,
@@ -1823,10 +1856,12 @@ impl HeldRoom {
     /// to it came to nothing. No ask waits for it, and no answer of its
     /// to an ask made before is taken. An ask that it alone had not
     /// answered is over, with all that follows ([`HeldRoom::ask`] says
-    /// what to ask then).
-    pub fn peer_left(&mut self, from: u32, now_ms: u64) {
+    /// what to ask then); and so a round of asking for notes that waited
+    /// for it alone, which may write the ceiling.
+    pub fn peer_left(&mut self, from: u32, now_ms: u64) -> Writes {
+        let head = self.head();
         if from >= ROOM_ASK_PEERS {
-            return;
+            return Writes::default();
         }
         if let Some((open, asked)) = self.asking.below.as_mut() {
             if open.answered(from) {
@@ -1842,6 +1877,8 @@ impl HeldRoom {
             gave.open = None;
         }
         self.settle(now_ms);
+        self.round_over();
+        self.close(head, Writes::default())
     }
 
     /// Whether peer `from` gave, since it came, as many lines as the value
@@ -1899,7 +1936,7 @@ impl HeldRoom {
     }
 
     /// A ROUND BEGINS: what to ask of the `peers` peers there are for the
-    /// notes made since this device was last given them. Once after the
+    /// notes made since the ceiling this device came back with. Once after the
     /// value is made or made again, and once after each
     /// [`HeldRoom::peer_came`]. None: the round was begun, or there is
     /// nobody to ask (and then none is begun). The caller sends it to
@@ -1912,7 +1949,7 @@ impl HeldRoom {
             return None;
         }
         let after = RoomKey {
-            at_ms: self.ceiling.unwrap_or(0),
+            at_ms: self.came_with.unwrap_or(0),
             ..FIRST
         };
         // The first ask is open for each peer it goes to.
@@ -1920,6 +1957,7 @@ impl HeldRoom {
             open: Some(RoomKey::LAST),
             pages: 0,
             newest: None,
+            done: false,
         };
         let peers = 0..peers.min(ROOM_ASK_PEERS);
         self.round = Some(Round {
@@ -1932,9 +1970,9 @@ impl HeldRoom {
     /// An answer to the ask of the round that was open for peer `from`
     /// was taken at `now_ms`, and nothing of it is by a writer the caller
     /// does not know: what it is to the round. `took`: what became of its
-    /// notes. It is counted for that peer; the ceiling rises if the peer
-    /// is done; and what is answered here is the next ask for that peer,
-    /// if it may hold more.
+    /// notes. It is counted for that peer; if the round ends with it,
+    /// the ceiling is written; and what is answered here is the next ask
+    /// for that peer, if it may hold more.
     fn round_took(
         &mut self,
         ask: &RoomAsk,
@@ -1954,8 +1992,11 @@ impl HeldRoom {
                 continue;
             };
             lowest = Some(lowest.map_or(at, |lowest| lowest.min(at)));
+            // (A note dated later than this device's time counts as
+            // dated now: above that, a note still on its way as it is
+            // written would be passed by.)
             if believed(what) {
-                newest = newest.max(Some(at.at_ms));
+                newest = newest.max(Some(at.at_ms.min(now_ms)));
             }
         }
         let round = self.round.as_mut()?;
@@ -1969,24 +2010,41 @@ impl HeldRoom {
         let full = answer.notes.len() >= MAX_ANSWER_NOTES;
         let on = full && gave.pages < ROOM_NOTE_PAGES;
         gave.open = lowest.filter(|_| on);
-        let gave = *gave;
-        if let Some(lowest) = gave.open {
+        gave.done = !full;
+        let open = gave.open;
+        if let Some(lowest) = open {
             return Some(self.notes_ask(after, lowest));
         }
-        if !full {
-            // THE PEER IS DONE: the ceiling rises to the newest believed
-            // note it gave, or to the time this answer is taken at if
-            // that is earlier, less the judge's window. (A note that had
-            // not reached the peer when it answered is dated, by an honest
-            // clock, no earlier than this device's time less the window:
-            // above that, a note still on its way would be passed by.) It
-            // never moves back.
-            let to = gave.newest?.min(now_ms).saturating_sub(ROOM_LIVE_WINDOW_MS);
-            if !self.ceiling.is_some_and(|ceiling| ceiling >= to) {
-                self.ceiling = Some(to);
-            }
-        }
+        self.round_over();
         None
+    }
+
+    /// THE ROUND IS OVER when no ask of it is open: every peer it asked
+    /// is done, was asked as often as a round asks one peer, or left.
+    /// Then, and only then, THE CEILING IS WRITTEN: the lowest of what
+    /// the peers brought that were done in a round that ended since the
+    /// value was made or made again, less the judge's window; and never
+    /// under the ceiling the device came back with. (A note that had not
+    /// reached a peer when it answered is dated, by an honest clock, no
+    /// earlier than this device's time less the window.) A peer that
+    /// brought nothing counts for nothing here. So the ceiling can stand
+    /// lower after a round than a round before it put it: one peer's
+    /// word is taken back when another brings less.
+    fn round_over(&mut self) {
+        let Some(round) = self.round.as_ref() else {
+            return;
+        };
+        if round.gave.values().any(|gave| gave.open.is_some()) {
+            return;
+        }
+        let done = round.gave.values().filter(|gave| gave.done);
+        let Some(lowest) = done.filter_map(|gave| gave.newest).min() else {
+            return;
+        };
+        let lowest = self.brought.map_or(lowest, |was| was.min(lowest));
+        self.brought = Some(lowest);
+        let to = lowest.saturating_sub(ROOM_LIVE_WINDOW_MS);
+        self.ceiling = Some(to).max(self.came_with);
     }
 
     // ------------------------------------------------------- answering

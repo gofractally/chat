@@ -2451,6 +2451,12 @@ fn noting(notes: &[&RoomNote]) -> RoomAnswer {
 }
 
 impl Device {
+    /// Peer `from` left: the device writes what that says to write.
+    fn peer_left(&mut self, from: u32) {
+        let writes = self.room.peer_left(from, NOW);
+        self.write(writes);
+    }
+
     /// Takes the answer of peer `from` to an ask for notes: what became of its notes, and what is asked of that
     /// peer next.
     fn noted(
@@ -2537,7 +2543,7 @@ fn a_delete_and_a_pin_made_while_a_device_was_away_are_taken_from_a_peer_that_is
 }
 
 #[test]
-fn the_ceiling_rises_when_a_peer_is_done_to_the_newest_note_it_gave_less_the_judges_window() {
+fn the_ceiling_is_written_when_the_round_is_over_by_the_newest_note_its_peer_gave_less_the_judges_window() {
     let Away {
         mut device,
         gone,
@@ -2546,13 +2552,14 @@ fn the_ceiling_rises_when_a_peer_is_done_to_the_newest_note_it_gave_less_the_jud
     } = away();
     let ask = device.room.ask_notes(1).unwrap();
     device.noted(&ask, &noting(&[&pinning, &gone]), 0);
-    // The pin note is the newer of the two. The ceiling is written in the head; and when a peer comes that was
-    // not asked, the round that begins asks from there.
+    // The pin note is the newer of the two. The one peer that was asked is done: the round is over, and the
+    // ceiling is written in the head. When a peer comes that was not asked, the round that begins asks FROM
+    // WHERE THE DEVICE CAME BACK, which is the beginning here, and not from that ceiling.
     let ceiling = pinning.note.at_ms - ROOM_LIVE_WINDOW_MS;
     device.room.peer_came(0);
     assert_eq!(
         (device.head().ceiling, device.room.ask_notes(1)),
-        (Some(ceiling), Some(notes_ask(ceiling, LAST)))
+        (Some(ceiling), Some(notes_ask(0, LAST)))
     );
 }
 
@@ -2746,16 +2753,23 @@ fn a_round_counts_the_answers_of_at_most_64_peers() {
     let Away {
         mut device, gone, ..
     } = away();
-    // A hundred peers are there. Those a round counts have the numbers 0 to 63: for the answer of peer 64 the
-    // ceiling does not rise, and for the same answer of peer 63 it does.
+    // A hundred peers are there. Those a round asks have the numbers 0 to 63: nothing of the answer of peer
+    // 64 is taken, and the round is over, and the ceiling written, when peers 0 to 63 have answered.
     let ask = device.room.ask_notes(100).unwrap();
-    let mut ceiling_after = |from: u32| {
-        device.noted(&ask, &noting(&[&gone]), from);
-        device.head().ceiling
+    let mut after = |from: u32| {
+        let took = device.noted(&ask, &noting(&[&gone]), from).0;
+        (took[0] == Outcome::Left(Why::NotAsked), device.head().ceiling)
     };
+    let outside = after(64);
+    let inside: Vec<(bool, Option<u64>)> = (0..64).map(&mut after).collect();
     assert_eq!(
-        (ROOM_ASK_PEERS, [ceiling_after(64), ceiling_after(63)]),
-        (64, [None, Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS)])
+        (ROOM_ASK_PEERS, outside, inside[62], inside[63]),
+        (
+            64,
+            (true, None),
+            (false, None),
+            (false, Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS))
+        )
     );
 }
 
@@ -2793,15 +2807,17 @@ fn nothing_is_taken_of_an_answer_to_an_ask_that_is_not_of_the_round() {
         pinning,
         ..
     } = away();
-    // AN ASK OF AN EARLIER ROUND. Peer 0 answers the first round with the delete, and the ceiling rises by it. A
-    // peer comes, and a round begins from there. Then the answer of peer 1 to the FIRST round's ask comes in,
-    // late, with the pin note: the note is not taken, and the ceiling does not rise by it.
-    let first = device.room.ask_notes(2).unwrap();
-    device.noted(&first, &noting(&[&gone]), 0);
-    device.room.peer_came(0);
-    let second = device.room.ask_notes(2);
-    let late = (
-        device.noted(&first, &noting(&[&pinning]), 1),
+    // AN ASK THAT THE ROUND DID NOT MAKE: one that ends under a place, as the asks do that follow a full
+    // answer. The peer was asked the round's first ask and no other. Its answer to this one, with a note that
+    // stands inside it, is not taken and counts for nothing; its answer to the ask it was asked is.
+    let first = device.room.ask_notes(1).unwrap();
+    let follow = notes_ask(0, place(&pinning));
+    let unasked = (
+        device.noted(&follow, &noting(&[&gone]), 0),
+        device.head().ceiling,
+    );
+    let asked = (
+        device.noted(&first, &noting(&[&gone]), 0).0,
         device.head().ceiling,
     );
     // AN ASK FOR LINES over the very stretch of a round's ask is no ask of the round either.
@@ -2815,10 +2831,10 @@ fn nothing_is_taken_of_an_answer_to_an_ask_that_is_not_of_the_round() {
     let rose = gone.note.at_ms - ROOM_LIVE_WINDOW_MS;
     let not_asked = Outcome::Left(Why::NotAsked);
     assert_eq!(
-        (second, late, lines),
+        (unasked, asked, lines),
         (
-            Some(notes_ask(rose, LAST)),
-            ((vec![not_asked], None), Some(rose)),
+            ((vec![not_asked], None), None),
+            (vec![KEPT], Some(rose)),
             ((vec![not_asked, not_asked], None), None)
         )
     );
@@ -2978,11 +2994,12 @@ fn a_note_still_on_its_way_when_a_peer_answered_is_inside_what_the_next_round_as
     second.note(&ahead, &admin, History, NOW);
     second.note(&late, &reads(&alice, 0), History, NOW);
     // The device that was away asks the first peer, and is done with it after one answer: carol's note is the
-    // newest it gave. Then the second peer comes, and a round begins from the ceiling.
+    // newest it gave. The device is closed and comes back, with the ceiling that was written; the second peer
+    // is there, and a round begins from that ceiling.
     let mut device = holding();
     let ask = device.room.ask_notes(1).unwrap();
     let asked = device.notes_of(&first, ask, 0).len();
-    device.room.peer_came(0);
+    device.room = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
     let next = device.room.ask_notes(1).unwrap();
     let answer = second.room.answer(&next, 0, NOW, WAIT).unwrap();
     let took = device.noted(&next, &answer, 0);
@@ -3002,29 +3019,148 @@ fn a_note_still_on_its_way_when_a_peer_answered_is_inside_what_the_next_round_as
 }
 
 #[test]
-fn a_ceiling_that_stands_above_where_a_later_answer_would_put_it_stays() {
+fn the_ceiling_is_by_the_lowest_that_a_peer_brought_and_never_under_the_one_the_device_came_back_with() {
     let Away {
         mut device,
         gone,
         pinning,
         ..
     } = away();
-    // Two peers are asked. Peer 0 gives the pin note, the newer of the two, and is done: the ceiling rises by it.
-    // Peer 1 gives only the delete, which is older, and is done too: by it the ceiling would stand lower. THE
-    // CEILING NEVER MOVES BACK.
+    // Two peers are asked. Peer 0 gives the pin note, the newer of the two, and is done: nothing is written, for
+    // the round is not over. Peer 1 gives only the delete, which is older, and is done too. THE CEILING IS BY
+    // THE LOWER of what the two brought: what one peer left out, the other is not taken to have given.
     let ask = device.room.ask_notes(2).unwrap();
-    let rose = (
+    let first = (
         device.noted(&ask, &noting(&[&pinning]), 0).0,
         device.head().ceiling,
     );
-    let stays = (
+    let second = (
         device.noted(&ask, &noting(&[&gone]), 1).0,
         device.head().ceiling,
     );
-    let ceiling = Some(pinning.note.at_ms - ROOM_LIVE_WINDOW_MS);
+    let lower = Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS);
     assert_eq!(
-        (rose, stays),
-        ((vec![KEPT], ceiling), (vec![KEPT], ceiling))
+        (first, second),
+        ((vec![KEPT], None), (vec![KEPT], lower))
+    );
+    // THE VALUE MADE AGAIN comes back with that ceiling. Its one peer brings a true note dated at the ceiling's
+    // own time, and no newer one: by it the ceiling would stand a window lower. It never stands under the one
+    // the device came back with.
+    let mut again = Device {
+        room: HeldRoom::from_rows(lobby(), device.stored()).unwrap(),
+        store: device.store.clone(),
+    };
+    let ask = again.room.ask_notes(1).unwrap();
+    let old = delete(&who(3), gone.note.at_ms - ROOM_LIVE_WINDOW_MS, [9; 16]);
+    assert_eq!(
+        (again.noted(&ask, &noting(&[&old]), 0).0, again.head().ceiling),
+        (vec![KEPT], lower)
+    );
+}
+
+/// ONE PEER DOES NOT SPEAK FOR ALL. A device was away while an
+/// administrator took back forty lines it holds. It comes back, and the
+/// first peer that is there answers its round with ONE note dated now: a
+/// delete of its own, of a line that never was. Then a peer comes that
+/// kept the forty deletes. It is asked from the ceiling the device came
+/// back with, as the first was: the forty are given and taken. And the
+/// ceiling that is written when that round ends is by the lower of what
+/// the two brought. (Once the first peer's one note raised the ceiling
+/// to two minutes ago, the second peer was asked from there, and the
+/// forty lines stayed on the page for good.)
+#[test]
+fn a_peer_that_answers_with_one_made_up_note_hides_no_delete_that_another_peer_kept() {
+    let (mallory, carol) = (who(2), who(3));
+    let admin = reads(&carol, RIGHT_DELETE);
+    let made = chain(40, &[]);
+    let all: Vec<u16> = (1..=40).collect();
+    let mut device = Device::holding(128, false, &made, &all);
+    let mut honest = Device::holding(128, false, &made, &all);
+    // The forty deletes, made half an hour ago, a second apart.
+    let newest = NOW - 1800 * S + 40 * S;
+    for n in 1..=40u16 {
+        let gone = delete(&carol, NOW - 1800 * S + n as u64 * S, id(&made[&n]));
+        assert_eq!(honest.note(&gone, &admin, History, NOW), (KEPT, false));
+    }
+    // THE FIRST PEER: one made-up note dated now. It is believed (a member takes back a line of its own, and
+    // nobody can say that the line never was), and the peer is done. It was the one peer asked: the round is
+    // over, and the ceiling is written by what it brought.
+    let first = device.room.ask_notes(1).unwrap();
+    let invented = made_up(&mallory, NOW, 0, true);
+    assert_eq!(
+        (first.clone(), device.noted(&first, &noting(&[&invented]), 0), device.head().ceiling),
+        (notes_ask(0, LAST), (vec![KEPT], None), Some(NOW - ROOM_LIVE_WINDOW_MS))
+    );
+    // THE SECOND PEER COMES. The round asks FROM WHERE THE DEVICE CAME BACK, the beginning, and not from two
+    // minutes ago: the forty deletes are inside it, and are given and taken.
+    device.room.peer_came(1);
+    let second = device.room.ask_notes(2).unwrap();
+    assert_eq!(second, first);
+    let asked = device.notes_of(&honest, second.clone(), 1);
+    assert_eq!((asked.len(), device.shown(NOW)), (1, vec![]));
+    // The round is over when the first peer has answered it too. THE CEILING IS BY THE LOWER of what the two
+    // brought: the newest of the forty deletes, not the made-up note. So it stands lower than the first
+    // round put it: one peer's word is taken back when another brings less.
+    assert_eq!(device.head().ceiling, Some(NOW - ROOM_LIVE_WINDOW_MS));
+    let seen = Outcome::Dropped(Dropped::Seen);
+    assert_eq!(device.noted(&second, &noting(&[&invented]), 0), (vec![seen], None));
+    assert_eq!(device.head().ceiling, Some(newest - ROOM_LIVE_WINDOW_MS));
+    // The value made again from the rows comes back with that ceiling, and asks from it.
+    let mut again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
+    assert_eq!(
+        again.ask_notes(1),
+        Some(notes_ask(newest - ROOM_LIVE_WINDOW_MS, LAST))
+    );
+}
+
+/// THE CEILING IS WRITTEN ONLY WHEN A ROUND ENDS: every peer it asked is
+/// done, or left. Until then nothing is written, whatever the peers that
+/// answered brought.
+#[test]
+fn the_ceiling_is_written_only_when_the_round_ends_and_a_peer_that_left_ends_it() {
+    let Away {
+        mut device,
+        gone,
+        pinning,
+        ..
+    } = away();
+    let ask = device.room.ask_notes(3).unwrap();
+    // Peer 0 gives both notes and peer 1 the older of the two; both are done. Peer 2 has not answered.
+    device.noted(&ask, &noting(&[&pinning, &gone]), 0);
+    device.noted(&ask, &noting(&[&gone]), 1);
+    assert_eq!(device.head().ceiling, None);
+    // Peer 2 leaves: the round is over, and the ceiling is by the lower of what the two brought. (A peer that
+    // left brought nothing, and holds nothing down.)
+    device.peer_left(2);
+    assert_eq!(
+        device.head().ceiling,
+        Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS)
+    );
+}
+
+/// A NOTE THAT NO JUDGE SAW RAISES NO CEILING. The caller says of a note
+/// that the chain's log does not reach its date: it is refused
+/// unchecked, and nobody read its signature. The peer that gave it is
+/// done and brought nothing. (Once such a note counted as believed.)
+#[test]
+fn a_note_that_could_not_be_checked_raises_no_ceiling() {
+    let Away {
+        mut device, gone, ..
+    } = away();
+    let ask = device.room.ask_notes(1).unwrap();
+    let beyond = |_: Account, _: u32, _: u64, _: u32| Reads::BeyondReach;
+    let took = device.room.take_answer(&ask, &noting(&[&gone]), 0, NOW, beyond);
+    device.write(took.writes.clone());
+    assert_eq!(
+        (took.notes, took.more, device.head().ceiling, device.shown(NOW)),
+        (vec![Outcome::Left(Why::Unchecked)], None, None, vec![1, 2, 3, 4, 5])
+    );
+    // The same note where the log reaches it, in the next round: believed, and the ceiling is by it.
+    device.room.peer_came(0);
+    let ask = device.room.ask_notes(1).unwrap();
+    assert_eq!(
+        (device.noted(&ask, &noting(&[&gone]), 0).0, device.head().ceiling),
+        (vec![KEPT], Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS))
     );
 }
 
