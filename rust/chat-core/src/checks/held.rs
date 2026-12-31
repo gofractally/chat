@@ -4278,6 +4278,18 @@ fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another
     assert_eq!(took.more, Some(lower.clone()));
     // Nothing moved: no floor, and the first ask is what everybody else is still asked.
     assert_eq!(nick.head().floor, None);
+    // To its own ask it gives a true line, dated lower still. The line is taken, and it is asked on below
+    // it. THE FLOOR DOES NOT MOVE FOR IT, though none stands yet: what lies above was asked of nobody.
+    let low = line(&alice, 0, THEN - 3601 * S, &[]);
+    let gave = RoomAnswer {
+        lines: vec![low.clone()],
+        ..nothing(false)
+    };
+    let took = nick.room.take_answer(&lower, &gave, 0, NOW, after_leaving);
+    let lower = asks(&[], Some((None, key(&low))), 10);
+    assert_eq!((took.lines, took.more), (vec![KEPT], Some(lower.clone())));
+    nick.write(took.writes);
+    assert_eq!(nick.head().floor, None);
     // Peer 1 answers the same first ask honestly, and is asked on from the floor: the newcomer reads all 40.
     let answer = there.room.answer(&first, 2, NOW, WAIT).unwrap();
     assert_eq!(nick.answer(&first, &answer, 1).1, vec![KEPT; 10]);
@@ -4288,7 +4300,7 @@ fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another
         asked += 1;
         assert!(asked < 20);
     }
-    assert_eq!(nick.shown(NOW), (1..=40).collect::<Vec<u16>>());
+    assert_eq!(nick.shown(NOW), (0..=40).collect::<Vec<u16>>());
     // Peer 0's own ask ends when it gives nothing more for it.
     let took = nick.room.take_answer(&lower, &nothing(false), 0, NOW, after_leaving);
     assert_eq!(took.more, None);
