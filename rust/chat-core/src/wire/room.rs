@@ -434,6 +434,12 @@ pub struct RoomHead {
     pub keep: u32,
     /// This device made the room.
     pub made_here: bool,
+    /// THE TIME THE ROOM WAS MADE, as the chain says it, in milliseconds.
+    /// A room's name is all that its records carry of it, and a name is
+    /// free again when its room is closed: a room of this name made at
+    /// another time is another room, and nothing held of this one is of
+    /// it (`crate::held`).
+    pub made_ms: u64,
     /// The newest place the bound ever dropped; none: it dropped none.
     pub edge: Option<RoomKey>,
     /// The pin note that holds.

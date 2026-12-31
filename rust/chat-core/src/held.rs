@@ -8,6 +8,17 @@
 //! answers WHAT TO WRITE ([`Writes`]): the caller keeps the rows, and the
 //! value is made again from them ([`HeldRoom::from_rows`]).
 //!
+//! WHICH ROOM. A room's name is all that its lines and notes carry of
+//! it, and a name is free again when its room is closed on chain. So the
+//! value is of A NAME AND THE TIME THE ROOM WAS MADE, as the chain says
+//! it; the head keeps both. A room of the name made at another time is
+//! another room: what the caller read of a writer says which making it
+//! was read for ([`Writer::made_ms`]), and a reading for another making
+//! judges nothing here ([`Why::ReadForAnother`]); the caller that finds
+//! the chain's room to be another makes the value of that one in this
+//! one's place, and every row of this one is dropped
+//! ([`HeldRoom::another`]).
+//!
 //! TAKING IN ([`HeldRoom::take_line`], [`HeldRoom::take_note`]). The value
 //! computes the id, knows whether it was seen, and asks the judge. What
 //! the judge dropped is dropped. What it accepted is kept, unless the
@@ -411,10 +422,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// (`crate::room::Room`; which of them is read for the record's own date
 /// and which now: `crate::room`).
 ///
-/// IT SAYS WHAT IT WAS READ FOR: the room, and the record's own date. The
+/// IT SAYS WHAT IT WAS READ FOR: the room, by its name and the time it
+/// was made, and the record's own date. The
 /// settings and the writer's rights are those of that date in that room,
 /// so one reading serves the records of one date in one room. Handed in
-/// with a record of another date, or to the value of another room, it
+/// with a record of another date, or to the value of another room (of
+/// another name, or of this name and made at another time), it
 /// judges nothing: the record is refused ([`Why::ReadForAnother`]). A
 /// caller that read "for now", or for the room a record names and not
 /// the one it came in for, is told so and is not believed.
@@ -443,6 +456,9 @@ pub struct Writer {
     /// for.
     pub room: RoomName,
     pub at_ms: u64,
+    /// The time that room was made, as the chain says it now, in
+    /// milliseconds: which room of the name it was read for.
+    pub made_ms: u64,
     pub key: PinnedKey,
     /// When that version of the keys was replaced, in milliseconds;
     /// none: it is the one in force (`crate::room::Reception`).
@@ -503,9 +519,10 @@ pub enum Why {
     /// row of the version the record names, or the chain keeps that
     /// version no longer ([`Reads::NoKey`]). Refused, and done with.
     NoKey,
-    /// What the caller read of the writer was read for another room or
-    /// for another date than the record's ([`Writer`]): nothing was
-    /// judged by it.
+    /// What the caller read of the writer was read for another room (of
+    /// another name, or of this name and made at another time) or for
+    /// another date than the record's ([`Writer`]): nothing was judged
+    /// by it.
     ReadForAnother,
 }
 
@@ -744,6 +761,8 @@ enum Slot {
 #[derive(Debug, Clone)]
 pub struct HeldRoom {
     name: RoomName,
+    /// The time the room was made, as the chain says it.
+    made_ms: u64,
     keep: u32,
     made_here: bool,
     /// Each with its row's number.
@@ -814,9 +833,11 @@ impl HeldRoom {
     /// 2 AND AT MOST `ROOM_KEEP`, whatever the caller says: every bound
     /// of the value is a number of `keep`, and that is what makes each
     /// of them a constant. `made_here`: this device made the room.
-    pub fn new(name: RoomName, keep: u32, made_here: bool) -> (HeldRoom, Writes) {
+    /// `made_ms`: the time the room was made, as the chain says it.
+    pub fn new(name: RoomName, keep: u32, made_here: bool, made_ms: u64) -> (HeldRoom, Writes) {
         let room = HeldRoom {
             name,
+            made_ms,
             keep: keep.clamp(2, ROOM_KEEP),
             made_here,
             slots: BTreeMap::new(),
@@ -880,7 +901,7 @@ impl HeldRoom {
                 return None;
             }
         }
-        let (mut room, _) = HeldRoom::new(name.clone(), head.keep, head.made_here);
+        let (mut room, _) = HeldRoom::new(name.clone(), head.keep, head.made_here, head.made_ms);
         room.edge = head.edge;
         room.floor = head.floor;
         room.ceiling = head.ceiling;
@@ -985,6 +1006,7 @@ impl HeldRoom {
             RoomRowWhat::Head(RoomHead {
                 keep: self.keep,
                 made_here: self.made_here,
+                made_ms: self.made_ms,
                 edge: self.edge,
                 pin: self.pin.clone(),
                 top: self.top,
@@ -1238,9 +1260,27 @@ impl HeldRoom {
         &self.name
     }
 
-    /// Whether `by` was read for this room and for a record dated `at_ms`.
+    /// The time the room this value is of was made.
+    pub fn made_ms(&self) -> u64 {
+        self.made_ms
+    }
+
+    /// A ROOM OF THIS NAME WAS MADE AT ANOTHER TIME: it is not this one.
+    /// The value of that room, of which nothing is held yet, and what to
+    /// write: its head in the place of this one's, and every other row of
+    /// this value dropped.
+    pub fn another(&self, keep: u32, made_here: bool, made_ms: u64) -> (HeldRoom, Writes) {
+        let (room, mut writes) = HeldRoom::new(self.name.clone(), keep, made_here, made_ms);
+        let slots = self.slots.values().map(|(n, _)| *n);
+        let marks = self.marks.values().map(|(n, ..)| *n);
+        writes.drop = slots.chain(marks).collect();
+        (room, writes)
+    }
+
+    /// Whether `by` was read for this room, as it was made, and for a
+    /// record dated `at_ms`.
     fn read_for(&self, by: &Writer, at_ms: u64) -> bool {
-        by.room == self.name && by.at_ms == at_ms
+        by.room == self.name && by.made_ms == self.made_ms && by.at_ms == at_ms
     }
 
     fn judged<R>(

@@ -153,7 +153,7 @@ const LATER: u64 = NOW + 3_600_000;
 fn opens(device: &Peer, name: &RoomName, keep: u32, made_here: bool) -> bool {
     let name = name.clone();
     device
-        .on(move |host| host.run(async move { talk::open(&name, keep, made_here).await }))
+        .on(move |host| host.run(async move { talk::open(&name, keep, made_here, 0).await }))
         .unwrap()
 }
 
@@ -496,7 +496,11 @@ fn in_the_networks_own_room_every_account_is_a_member_from_its_making_and_only_a
     let world = World::new();
     let alice = world.member("alice");
     for name in [&everyone, &lobby] {
-        assert!(opens(&alice, name, 8, false));
+        let name = name.clone();
+        let open = move |host: &mut common::Host| {
+            host.run(async move { talk::open(&name, 8, false, MADE_S).await })
+        };
+        assert_eq!(alice.on(open), Ok(true));
     }
     let takes = |name: &RoomName, member: Option<u32>, banned: bool, n: u16| {
         let said = line("bob", name, n, &[]);
@@ -1071,7 +1075,7 @@ fn a_call_that_waited_for_its_turn_while_another_account_signed_in_reads_nothing
         host.raw("unlock", psio::to_pssz(&(seed("bob"),))).unwrap();
         let opened = host.run({
             let name = name.clone();
-            async move { talk::open(&name, 16, false).await }
+            async move { talk::open(&name, 16, false, 0).await }
         });
         let his = read(host, &name);
         // ALICE AGAIN, with her seed: her rows are what her calls wrote.
@@ -1114,12 +1118,75 @@ fn a_room_read_for_one_account_is_no_room_of_the_account_that_signs_in() {
         host.raw("unlock", psio::to_pssz(&(seed("bob"),))).unwrap();
         let opened = host.run({
             let name = name.clone();
-            async move { talk::open(&name, 16, false).await }
+            async move { talk::open(&name, 16, false, 0).await }
         });
         (hers, opened, read(host, &name))
     });
     assert_eq!(hers.unwrap(), ["line 1", "line 2"]);
     assert_eq!((opened, his), (Ok(true), Ok(vec![])));
+}
+
+// ------------------------------------------- a room made again by its name
+
+/// A ROOM OF THE SAME NAME MADE AT ANOTHER TIME IS NOT THE ROOM A DEVICE
+/// KEEPS. The room is closed on chain and one is made later by its name.
+/// Opened with the time the chain says the room was made: a room that
+/// is kept and was made then is kept as it is; one made at another time
+/// is replaced, its rows dropped with the write of the new head. And a
+/// line that is read for the room of one making is not taken into the
+/// room of another.
+#[test]
+fn a_device_that_kept_a_room_drops_it_when_a_room_of_that_name_is_made_anew() {
+    const FIRST: u32 = 1_600_000_000;
+    const SECOND: u32 = ((NOW - 60_000) / 1000) as u32;
+    let world = World::new();
+    let alice = world.member("alice");
+    let lobby = room("lobby");
+    let opens = |made_s: u32| {
+        let name = lobby.clone();
+        alice.on(move |host| host.run(async move { talk::open(&name, 8, false, made_s).await }))
+    };
+    // A line of bob as it is written, with what is read for the room as it was made at `made_s`.
+    let takes = |n: u16, made_s: u32| {
+        let said = line("bob", &lobby, n, &[]);
+        let name = lobby.clone();
+        let took = alice.on(move |host| {
+            host.run(async move {
+                let policy = Policy::new(u64::from(made_s) * 1000, account("dave"));
+                let rows = talk::Chain {
+                    made_s,
+                    ..chain(&policy, &name, "bob")
+                };
+                let at_ms = said.line.at_ms;
+                let Reads::Writer(by) = talk::reads(&rows, account("bob"), 1, at_ms) else {
+                    panic!("a writer")
+                };
+                talk::take_line(&name, &said, &by, at_ms).await
+            })
+        });
+        took.unwrap()
+    };
+    assert_eq!(opens(FIRST), Ok(true));
+    for n in 1..=3 {
+        assert_eq!(takes(n, FIRST), (Outcome::Kept, true));
+    }
+    assert_eq!(kept(&alice, b"lobby").0, 4);
+    // Opened again as the room it is: nothing changes.
+    assert_eq!(opens(FIRST), Ok(false));
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2", "line 3"]);
+    // THE CHAIN SAYS THE ROOM WAS MADE AT ANOTHER TIME. A line read for that room is not taken into the one
+    // this device keeps.
+    assert_eq!(takes(4, SECOND), (Outcome::Left(Why::ReadForAnother), false));
+    // Opened as that room: it is new here, and the rows of the first are gone with that one write.
+    assert_eq!(opens(SECOND), Ok(true));
+    assert_eq!(kept(&alice, b"lobby").0, 1);
+    assert!(page(&alice, &lobby, 0).lines.is_empty());
+    assert_eq!(takes(4, FIRST), (Outcome::Left(Why::ReadForAnother), false));
+    assert_eq!(takes(4, SECOND), (Outcome::Kept, true));
+    // The same when the plugin starts again.
+    let alice = world.restart(alice);
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 4"]);
+    assert_eq!(kept(&alice, b"lobby").0, 2);
 }
 
 // ------------------------------------------------------- a room is closed

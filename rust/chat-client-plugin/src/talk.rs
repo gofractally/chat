@@ -318,21 +318,41 @@ async fn change<R>(room: &RoomName, call: impl FnOnce(&mut HeldRoom) -> (R, Writ
 /// The device keeps the room from now on, at most `keep` slots of it:
 /// AT MOST `chat_core::wire::ROOM_KEEP`, and at least 2, whatever the
 /// caller says (`HeldRoom::new` holds it there). `made_here`: this device
-/// made the room. Whether it is new here: of a room that is kept already
-/// nothing changes.
-pub async fn open(room: &RoomName, keep: u32, made_here: bool) -> Result<bool> {
+/// made the room. `made_s`: THE TIME THE CHAIN SAYS THE ROOM WAS MADE,
+/// in seconds (the room row's `created`). Whether it is new here: of a
+/// room that is kept already nothing changes.
+///
+/// A ROOM OF THE NAME THAT WAS MADE AT ANOTHER TIME IS NOT THIS ONE. A
+/// name is free again when its room is closed on chain; where the device
+/// keeps a room of the name with another making, that room is gone: its
+/// rows are dropped with the one write that puts the new head, and the
+/// room is new here. (Until a caller opens the room so, nothing that is
+/// read for the chain's room is taken into the one that is kept:
+/// `chat_core::held::Why::ReadForAnother`.)
+pub async fn open(room: &RoomName, keep: u32, made_here: bool, made_s: u32) -> Result<bool> {
     if !room.is_name() {
         return Err(Error::new("that is no room's name"));
     }
     identity()?;
     let _turn = Wait.await;
     let identity = identity()?;
-    if load(&identity, room).await? {
-        return Ok(false);
-    }
-    let (held, writes) = HeldRoom::new(room.clone(), keep, made_here);
+    let made_ms = u64::from(made_s) * 1000;
+    let place = place_of(&identity, room);
+    let (held, writes) = match load(&identity, room).await? {
+        false => HeldRoom::new(room.clone(), keep, made_here, made_ms),
+        true => {
+            let was = ROOMS.with(|rooms| rooms.borrow_mut().remove(&place)).ok_or_else(none)?;
+            if was.made_ms() == made_ms {
+                ROOMS.with(|rooms| rooms.borrow_mut().insert(place, was));
+                return Ok(false);
+            }
+            // (Out of memory until the write is back: if it does not
+            // come back, the room is read again from its rows.)
+            was.another(keep, made_here, made_ms)
+        }
+    };
     write(&identity, room, writes).await?;
-    ROOMS.with(|rooms| rooms.borrow_mut().insert(place_of(&identity, room), held));
+    ROOMS.with(|rooms| rooms.borrow_mut().insert(place, held));
     Ok(true)
 }
 
@@ -663,7 +683,8 @@ pub struct Chain<'a> {
     pub member: bool,
     pub joined_s: u32,
     /// The time of the block that made the room, in seconds (the room
-    /// row's `created`).
+    /// row's `created`): which room of the name these rows are of
+    /// ([`open`]).
     pub made_s: u32,
     /// Whether the account is banned from the room now.
     pub banned: bool,
@@ -736,6 +757,7 @@ pub fn reads(chain: &Chain, account: Account, version: u32, at_ms: u64) -> Reads
     Reads::Writer(Writer {
         room: chain.room.clone(),
         at_ms,
+        made_ms: u64::from(chain.made_s) * 1000,
         key,
         replaced_ms,
         standing: Standing {

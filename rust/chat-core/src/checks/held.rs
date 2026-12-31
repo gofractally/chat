@@ -55,6 +55,7 @@ fn reads(who: &Who, rights: u32) -> Writer {
     Writer {
         room: lobby().clone(),
         at_ms: 0,
+        made_ms: 0,
         key: who.pin(),
         replaced_ms: None,
         standing: Standing {
@@ -196,7 +197,7 @@ impl Device {
     }
 
     fn of(room: &RoomName, keep: u32, made_here: bool) -> Device {
-        let (room, writes) = HeldRoom::new(room.clone(), keep, made_here);
+        let (room, writes) = HeldRoom::new(room.clone(), keep, made_here, 0);
         let mut device = Device {
             room,
             store: BTreeMap::new(),
@@ -1070,7 +1071,7 @@ fn a_line_that_was_held_and_taken_back_never_returns_whatever_comes_after() {
 /// and no count is taken on a row's word.
 #[test]
 fn the_most_a_room_keeps_is_a_constant_and_rows_the_value_did_not_write_make_no_room() {
-    let kept = |keep: u32| match &HeldRoom::new(lobby().clone(), keep, false).0.rows()[0].what {
+    let kept = |keep: u32| match &HeldRoom::new(lobby().clone(), keep, false, 0).0.rows()[0].what {
         RoomRowWhat::Head(head) => head.keep,
         other => panic!("{other:?}"),
     };
@@ -1184,6 +1185,74 @@ fn the_most_a_room_keeps_is_a_constant_and_rows_the_value_did_not_write_make_no_
     // the value's own head does after rows were dropped under it.)
     let roomy = head(&|head| head.top = 3 * 4 + 2);
     assert!(made(&roomy).is_some());
+}
+
+/// A ROOM IS ITS NAME AND THE TIME IT WAS MADE. A name is free again when
+/// its room is closed on chain, and a room made later by that name is
+/// another room: nothing a device held of the first is of it. The head
+/// keeps the making; the value of the room made at another time takes
+/// the place of this one, and every row of this one is dropped; and what
+/// was read of a writer for a room of another making judges nothing.
+#[test]
+fn a_room_of_the_same_name_made_at_another_time_is_not_this_one() {
+    const FIRST: u64 = THEN - 3600 * S;
+    const SECOND: u64 = THEN + 60 * S;
+    let (alice, carol) = (who(1), who(3));
+    let made = |made_ms: u64| {
+        let (room, writes) = HeldRoom::new(lobby().clone(), 8, false, made_ms);
+        let mut device = Device {
+            room,
+            store: BTreeMap::new(),
+        };
+        device.write(writes);
+        device
+    };
+    // What was read of a writer for the room as it was made at `made_ms`.
+    let of = |by: &Writer, made_ms: u64| Writer {
+        made_ms,
+        ..by.clone()
+    };
+    let mut device = made(FIRST);
+    assert_eq!((device.room.made_ms(), device.head().made_ms), (FIRST, FIRST));
+    let lines: Vec<RoomLine> = (1..=3).map(|n| line(&alice, n, THEN + n as u64 * S, &[])).collect();
+    let by = of(&reads(&alice, 0), FIRST);
+    for line in &lines {
+        assert_eq!(device.line(line, &by, History, NOW), (KEPT, false));
+    }
+    let gone = delete(&carol, THEN + 9 * S, [7; 16]);
+    device.note(&gone, &of(&reads(&carol, RIGHT_DELETE), FIRST), History, NOW);
+    assert_eq!(device.kinds(), "head line line line mark");
+    // The value made again from its rows is of the same making.
+    let again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
+    assert_eq!(again.made_ms(), FIRST);
+    // WHAT WAS READ FOR A ROOM OF ANOTHER MAKING JUDGES NOTHING: a line that is written into the room made
+    // later is not taken by a device that still keeps the first.
+    let new = line(&alice, 4, SECOND + S, &[]);
+    assert_eq!(
+        device.line(&new, &of(&reads(&alice, 0), SECOND), Live, SECOND + S),
+        left(Why::ReadForAnother)
+    );
+    // THE ROOM MADE AT ANOTHER TIME takes the place of this one: its head is written, and every other row
+    // of this one is dropped.
+    let (room, writes) = device.room.another(8, false, SECOND);
+    assert_eq!(writes.put.len(), 1);
+    assert_eq!(sorted_numbers(&writes.drop), [1, 2, 3, 4]);
+    device.write(writes);
+    device.room = room;
+    assert_eq!((device.kinds(), device.head().made_ms), ("head".into(), SECOND));
+    assert_eq!(device.stored(), device.room.rows());
+    assert!(device.shown(NOW).is_empty());
+    // It takes what is read for it, and nothing that is read for the first.
+    let now = SECOND + S;
+    assert_eq!(device.line(&new, &of(&reads(&alice, 0), FIRST), Live, now), left(Why::ReadForAnother));
+    assert_eq!(device.line(&new, &of(&reads(&alice, 0), SECOND), Live, now), (KEPT, true));
+    assert_eq!(device.shown(now), [4]);
+}
+
+fn sorted_numbers(numbers: &[u32]) -> Vec<u32> {
+    let mut numbers = numbers.to_vec();
+    numbers.sort_unstable();
+    numbers
 }
 
 #[test]
