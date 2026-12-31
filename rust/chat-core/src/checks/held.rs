@@ -1483,6 +1483,13 @@ fn a_rate_is_kept_for_4096_writers_at_once_and_history_takes_no_place_there() {
         })
         .collect();
     assert_eq!(more, as_said);
+    // WHAT MEMBERS WRITE KEEPS NO ADMINISTRATOR'S NOTE OUT: the counts of the notes written by a right are
+    // kept apart. Every place of the members' counts is taken, as `late` was told just now; an administrator
+    // that is on no account takes a line back, live, and is heard. The members' counts are as they were.
+    let carol = who(3);
+    let gone = delete(&carol, after(NOW), id(&x));
+    assert_eq!(device.note(&gone, &reads(&carol, RIGHT_DELETE), Live, NOW), (KEPT, true));
+    assert_eq!(device.room.on_account(), 4096);
     assert_eq!(
         (
             full,
@@ -2053,6 +2060,41 @@ fn an_answer_is_held_to_one_frame_and_says_that_it_is_not_whole() {
             .answer(&asks(&[], Some((None, before)), 64), 0, NOW, WAIT),
         Some(answer(vec![], [lines, vec![cut]].concat()))
     );
+}
+
+/// AN ANSWER HOLDS AT MOST 64 LINES, however short they are and however
+/// many its asker asks for: the count is a bound of its own, beside the
+/// frame. (Eighty lines of a few bytes fit one frame.)
+#[test]
+fn an_answer_holds_at_most_64_lines_however_short_and_however_many_are_asked_for() {
+    let alice = who(1);
+    let lines: Vec<RoomLine> = (1..=80u16).map(|n| line(&alice, n, THEN + n as u64 * S, &[])).collect();
+    let holding = |count: usize| {
+        let mut device = Device::new(128, false);
+        for line in &lines[..count] {
+            assert_eq!(device.line(line, &reads(&alice, 0), History, NOW), (KEPT, false));
+        }
+        device
+    };
+    // The newest `count` of the first `of` lines, the newest first: as an answer gives them.
+    let newest = |of: usize, count: usize| -> Vec<RoomLine> {
+        lines[..of].iter().rev().take(count).cloned().collect()
+    };
+    let device = holding(80);
+    for most in [64, 65, 1000, u32::MAX] {
+        let answer = device.room.answer(&asks(&[], Some(ALL), most), 0, NOW, WAIT).unwrap();
+        assert_eq!((answer.lines.len(), answer.whole), (MAX_ANSWER_LINES, false), "{most}");
+        assert_eq!(answer.lines, newest(80, 64), "{most}");
+        // The frame did not cut it: all eighty would go in one.
+        let each = psio::to_pssz(&answer).len() / MAX_ANSWER_LINES + 1;
+        assert!(each * 80 <= MAX_ROOM_ANSWER, "{each}");
+    }
+    // Fewer are asked for: fewer are given.
+    let few = device.room.answer(&asks(&[], Some(ALL), 5), 0, NOW, WAIT).unwrap();
+    assert_eq!((few.lines, few.whole), (newest(80, 5), false));
+    // And 64 lines that are all a device holds are an answer that is whole.
+    let all = holding(64).room.answer(&asks(&[], Some(ALL), 1000), 0, NOW, WAIT).unwrap();
+    assert_eq!((all.lines, all.whole), (newest(64, 64), true));
 }
 
 #[test]
