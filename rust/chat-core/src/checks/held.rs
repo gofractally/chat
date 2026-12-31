@@ -6339,6 +6339,10 @@ fn an_answer_to_an_ask_with_a_range_keeps_room_for_a_line_of_it_whatever_the_ask
     assert_eq!(gives(&ids[..20], below, 3), (vec![1, 2, 30], false));
     // A wanted line that stands at the newest end of the range comes once, and the range goes on under it.
     assert_eq!(gives(&ids[29..], below, 64), (vec![30, 29, 28, 27, 26, 25, 24], false));
+    // A WANTED LINE THAT STAYED OUT FOR THE RANGE IS NOT COUNTED AS GIVEN: the ask names the lines 24 to 30.
+    // Six go in; line 30 stays out, and comes as the newest of the range. (Counted as given, it would be
+    // passed by there and line 23 would come in its place: a line the asker's floor then stands under.)
+    assert_eq!(gives(&ids[23..], below, 64), (vec![24, 25, 26, 27, 28, 29, 30], false));
 }
 
 /// A ROW OF LINES THAT NAME LONG LINES FAR BELOW DOES NOT HOLD A NEWCOMER'S
