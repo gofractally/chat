@@ -347,8 +347,9 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
         let ChatWire::RoomAsk(asked) = carried(ChatWire::RoomAsk(ask.clone())) else {
             panic!()
         };
+        let link = lobby.clone();
         let answer = alice
-            .on(move |host| host.run(async move { talk::answer(&asked, 0, 0, LATER, WAIT).await }))
+            .on(move |host| host.run(async move { talk::answer(&link, &asked, 0, 0, LATER, WAIT).await }))
             .unwrap()
             .expect("alice keeps the room");
         assert!(answer.lines.len() <= MAX_ANSWER_LINES);
@@ -383,8 +384,8 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     // She made the room, and reads where it starts. He is told that nothing earlier was given: that the
     // room starts there is his peer's word, and no page reads a peer's word as the room's.
     assert_eq!((hers.earlier, his.earlier), (Earlier::Start, Earlier::None));
-    // An ask for a room that a device keeps nothing of is refused in one word; and in another, the ask of
-    // a peer that the device has no number for: the door that answers is the one that counts.
+    // An ask over the link of a room that a device keeps nothing of is refused in one word; and in another,
+    // the ask of a peer that the device has no number for: the door that answers is the one that counts.
     let stranger = RoomAsk {
         room: room("elsewhere"),
         wanted: vec![],
@@ -397,8 +398,9 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     };
     let refused = alice.on(move |host| {
         host.run(async move {
-            let elsewhere = talk::answer(&stranger, 0, 0, LATER, WAIT).await?;
-            let nobody = talk::answer(&unnumbered, ROOM_ASK_PEERS, 0, LATER, WAIT).await?;
+            let elsewhere = talk::answer(&stranger.room, &stranger, 0, 0, LATER, WAIT).await?;
+            let link = &unnumbered.room;
+            let nobody = talk::answer(link, &unnumbered, ROOM_ASK_PEERS, 0, LATER, WAIT).await?;
             Ok((elsewhere, nobody))
         })
     });
@@ -406,6 +408,61 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     // Bob's device starts again: it reads from its rows what it took from the answers.
     let bob = world.restart(bob);
     assert_eq!(page(&bob, &lobby, 0).lines, hers.lines);
+}
+
+/// AN ASK IS ANSWERED FOR THE ROOM OF ITS LINK. The device keeps two
+/// rooms. A peer linked for the lobby that asks for the side room is
+/// refused in the word for another room, however often it asks, and is
+/// counted nowhere: the peer that has its number in the side room is
+/// given every answer of its window there, and so is the peer of that
+/// number in the lobby. (Once the room was picked by the ask's own
+/// name: the peer of one room was answered from the other, and its asks
+/// spent the count of the peer that has its number there.)
+#[test]
+fn an_ask_that_names_another_room_than_its_links_is_refused_and_counted_nowhere() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let (lobby, side) = (room("lobby"), room("side"));
+    assert!(opens(&alice, &lobby, 8, true) && opens(&alice, &side, 8, true));
+    assert_eq!(takes(&alice, &line("carol", &side, 1, &[])), (Outcome::Kept, true));
+    let everything = |room: &RoomName| RoomAsk {
+        room: room.clone(),
+        wanted: vec![],
+        range: Some(RoomRange::ALL),
+        most: 10,
+    };
+    let (for_lobby, for_side) = (everything(&lobby), everything(&side));
+    // What a peer is given in one window by a device that keeps eight lines.
+    let window = room_window_answers(8) as usize;
+    let (strange, there, here) = alice
+        .on(move |host| {
+            host.run(async move {
+                // How many lines each answer to this ask over this link holds, or the word it is refused in.
+                async fn asked(link: &RoomName, ask: &RoomAsk, times: usize) -> Vec<Result<usize, Refused>> {
+                    let mut answers = vec![];
+                    for _ in 0..times {
+                        let answer = talk::answer(link, ask, 0, 0, LATER, WAIT).await.unwrap();
+                        answers.push(answer.map(|answer| answer.lines.len()));
+                    }
+                    answers
+                }
+                // THE PEER LINKED FOR THE LOBBY asks for the side room, twice as often as a window gives.
+                let strange = asked(&lobby, &for_side, 2 * window).await;
+                // THE PEER OF THAT NUMBER IN THE SIDE ROOM, and the one in the lobby, each ask for their own
+                // room, once more often than a window gives.
+                let there = asked(&side, &for_side, window + 1).await;
+                let here = asked(&lobby, &for_lobby, window + 1).await;
+                Ok((strange, there, here))
+            })
+        })
+        .unwrap();
+    assert_eq!(strange, vec![Err(Refused::OtherRoom); 2 * window]);
+    let given = |lines: usize| {
+        let mut given = vec![Ok(lines); window];
+        given.push(Err(Refused::Enough));
+        given
+    };
+    assert_eq!((there, here), (given(1), given(0)));
 }
 
 /// ON A PEER'S WORD THAT IT ANSWERS NO MORE FOR NOW the device asks that

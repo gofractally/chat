@@ -44,12 +44,14 @@
 //! interface: a page hands in nothing that is believed.
 //!
 //! THE ROOM IS THE ONE A RECORD CAME IN FOR, said by the caller with
-//! each record ([`take_line`], [`take_note`]): the room of the link it
+//! each record ([`take_line`], [`take_note`]) and with each ask of a
+//! peer ([`answer`]): the room of the link it
 //! came over, never the room the record itself names. What is read of
 //! the writer is read for that room, and says so; a record signed for
 //! another room is dropped by the judge, and a reading made for another
 //! room or another date than the record's judges nothing
-//! (`chat_core::held::Why::ReadForAnother`).
+//! (`chat_core::held::Why::ReadForAnother`). An ask that names another
+//! room than its link's is answered from no room, and counted in none.
 //!
 //! WHAT IS HANDED IN FOR A RECORD IS MADE BY [`reads`], from the rows of
 //! the chain as the caller read them: the room's policy (the service's
@@ -753,24 +755,34 @@ pub async fn next_ask(room: &RoomName, peers: u32, now_ms: u64, most: u32) -> Re
 
 /// The answer to an ask of peer number `from` (the caller's number for
 /// it, as in [`peer_came`]), from what a page of this device reads.
+/// `room`: THE ROOM OF THE LINK THE ASK CAME OVER. The room an ask names
+/// chooses nothing: AN ASK THAT NAMES ANOTHER ROOM THAN ITS LINK'S IS
+/// REFUSED ([`Refused::OtherRoom`]) before any room is looked at, AND
+/// IS COUNTED NOWHERE. (A peer linked for one room is answered from no
+/// other room the device keeps, and its asks spend nothing of the peer
+/// that has its number there.)
 /// COUNTED: in one window of this device's clock (an hour) a peer is
 /// given no more answers than give it twice all that the device keeps
 /// (`HeldRoom::answer_to`), and its coming again gives none back.
 /// Asking on, it is refused in one word, [`Refused::Enough`]: the
 /// caller hands the peer that word in place of an answer
 /// (`Refused::word`), and the peer asks this device nothing more until
-/// a window of its own clock has passed ([`refused`]). An ask for a room
-/// the device keeps nothing of is refused in another word, and the
-/// peer is told nothing.
+/// a window of its own clock has passed ([`refused`]). An ask over the
+/// link of a room the device keeps nothing of is refused in the word
+/// for another room too, and the peer is told nothing.
 pub async fn answer(
+    room: &RoomName,
     ask: &RoomAsk,
     from: u32,
     peers: u32,
     now_ms: u64,
     wait_ms: u64,
 ) -> Result<std::result::Result<RoomAnswer, Refused>> {
+    if ask.room != *room {
+        return Ok(Err(Refused::OtherRoom));
+    }
     let give = |held: &mut HeldRoom| held.answer_to(from, ask, peers, now_ms, wait_ms);
-    let answer = look_if(&ask.room, give).await?;
+    let answer = look_if(room, give).await?;
     Ok(answer.unwrap_or(Err(Refused::OtherRoom)))
 }
 
