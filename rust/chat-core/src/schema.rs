@@ -55,6 +55,13 @@ use crate::wire::{
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
+    // THE VERSION IS 3 FOR 24 TYPES, AND WAS 3 FOR 23: `room-refused`
+    // was added under the number that stood. A new version adds, and a
+    // receiver refuses a type's name that it does not know. So the
+    // number is right ONLY WHILE NO BUILD WITH THE 23 RUNS ANYWHERE: a
+    // device of such a build would refuse `room-refused` as an unknown
+    // name, and go on waiting for the answer. Where one is installed on
+    // any chain, the number is 4.
     /// A message of Chat's, as any carrier has it.
     pub enum ChatWire: app = "chat", version = 3 {
         sealed Mail("mail") => Sealed, max = MAX_SEALED;

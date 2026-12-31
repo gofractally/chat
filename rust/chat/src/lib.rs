@@ -1256,8 +1256,9 @@ pub mod service {
     /// it, and no row says so) and no place in the featured order. Its
     /// title is a word that is stored and not shown: a client shows the
     /// network's own name and logo there. This service's account only; the
-    /// package's install runs it (`postinstall`). Done once: with the room
-    /// there it does nothing, whoever its creator and admins are by then.
+    /// package's install runs it (the `[[install]]` step of `app.toml`).
+    /// Done once: with the room there it does nothing, whoever its creator
+    /// and admins are by then.
     #[action]
     fn init() {
         if get_sender() != get_service() {

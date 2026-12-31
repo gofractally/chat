@@ -839,7 +839,11 @@ pub async fn refused(room: &RoomName, word: &RoomRefused, from: u32, now_ms: u64
 /// or a peer said that it answers no more; none: nothing new now. (An
 /// ask that is open is not said again.) Among them, each to its peer
 /// alone: what a peer is asked that was asked nothing for a window and
-/// whose window has passed.
+/// whose window has passed. (For the caller that links devices: such a
+/// peer is asked WHETHER OR NOT IT IS LINKED NOW, since the room knows
+/// how many numbers were given out and not who is there. An ask said
+/// here for a peer that is gone is answered with [`peer_left`], or the
+/// asks that peer was taken into wait for it.)
 pub async fn next_ask(room: &RoomName, peers: u32, now_ms: u64, most: u32) -> Result<Vec<ToAsk>> {
     look(room, |held| due(held, peers, now_ms, most)).await
 }

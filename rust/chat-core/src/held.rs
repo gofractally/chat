@@ -300,7 +300,13 @@
 //! that stand, and for what was asked in vain. Nothing goes by a timer:
 //! the caller looks where it asks what is due, which is an event (an
 //! answer taken, a peer that came or left), and the peer's own coming
-//! after the window does the same. WHAT A PAGE IS TOLD MEANWHILE
+//! after the window does the same. (For the caller that links devices:
+//! a peer is asked so WHETHER OR NOT IT IS LINKED NOW. The value knows
+//! how many numbers were given out, and not who is there. An ask so
+//! said for a peer that is gone is answered with
+//! [`HeldRoom::peer_left`], as any ask of a peer that will not answer:
+//! else the asks that peer was taken into wait for it.)
+//! WHAT A PAGE IS TOLD MEANWHILE
 //! ([`HeldRoom::earlier`]): while EVERY peer there is to ask is shut,
 //! "not now", with the earliest time of this device's clock at which
 //! one of them is asked again (`crate::room::Earlier::NotNow`); neither
@@ -315,10 +321,13 @@
 //! line names and nobody holds is asked of every peer, once. A member
 //! that writes lines naming messages that do not exist, as fast as its
 //! rate allows, has each device that hears them make up to one ask a
-//! line of each of its peers: at one line a second a window's asks are
-//! spent in about seventeen minutes, and until that window ends the
-//! devices that heard it get no history from one another. What stops
-//! it is the ban, at which its lines leave ([`HeldRoom::wipe`]).
+//! line of each of its peers. ONE such writer at the default interval,
+//! a line a second, spends a window's asks in about seventeen minutes
+//! (996 asks, one a line); k such writers spend them in a k-th of that,
+//! down to what an ask's way there and back allows. Until that window
+//! ends the devices that heard them get no history from one another.
+//! What stops it is the ban, at which a writer's lines leave
+//! ([`HeldRoom::wipe`]).
 //!
 //! TAKING AN ANSWER ([`HeldRoom::take_answer`]). The caller hands the ask
 //! back with it, and says which peer gave it. ONLY AN ANSWER TO AN ASK
@@ -344,7 +353,17 @@
 //! made of it, and the asks made of it are counted (above): the caller
 //! keeps no count of its own. (What does not pack as an answer of the
 //! wire is no answer, and nothing of it is taken either.) What waits
-//! is forgotten when its peer leaves or comes. IN THEIR TURN are the
+//! is forgotten when its peer leaves or comes. (For the caller that
+//! links devices, WHAT THE CHECKS WALK OF THIS AND WHAT THEY DO NOT.
+//! That a second answer is taken of nothing: for the request, an ask
+//! for a gap or by ids, a peer's own ask for the lines since and for
+//! what was asked in vain, and the asks of a round of notes; NOT for a
+//! peer's own ask for what lies lower once it brought nothing to ask
+//! on from. That no other answer is judged WHILE ONE WAITS for a
+//! writer: for the request and an ask for a gap or by ids; NOT for a
+//! peer's own asks, which the same lines decide. A link that can hand
+//! one answer in twice is to be tried with those before it is relied
+//! on.) IN THEIR TURN are the
 //! lines inside
 //! a range that does not begin under the floor (an answer gives a range
 //! from its newest end) that were not asked for by their ids, and of a
@@ -2659,7 +2678,9 @@ impl HeldRoom {
     /// `peers` whose window has passed by `now_ms` is then asked AS ONE
     /// THAT CAME ([`HeldRoom::peer_came`]): what to ask each, with the
     /// peer's number. (A clock that went back shuts no peer for longer
-    /// than a window from the time it shows now.)
+    /// than a window from the time it shows now.) WHETHER SUCH A PEER IS
+    /// LINKED NOW IS NOT KNOWN HERE: for one that is gone the caller
+    /// answers with [`HeldRoom::peer_left`]. See the module.
     pub fn again(&mut self, peers: u32, now_ms: u64, most: u32) -> Vec<(u32, RoomAsk)> {
         for asked in self.asked.values_mut() {
             asked.began_ms = asked.began_ms.min(now_ms);
