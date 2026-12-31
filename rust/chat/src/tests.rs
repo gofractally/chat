@@ -1722,11 +1722,10 @@ fn an_inbox_and_its_events_give_the_inbox_again(chain: psibase::Chain) -> Outcom
 
 // ------------------------------------------------- the client plugin's queries
 
-/// The client plugin's one module of query text and answer reading, from
-/// its source: the plugin imports its host and cannot be linked here.
-#[path = "../../client-plugin/src/answers.rs"]
-#[allow(dead_code)]
-mod answers;
+/// The one module of query text and answer reading, which the client
+/// plugin asks and reads by: the library's, by its name. (The plugin
+/// itself imports its host and cannot be linked here.)
+use chat_wire::answers;
 
 /// A text of the plugin's, asked as its host asks it (GraphQL text,
 /// compiled, the pql answer written as a GraphQL response's JSON): the

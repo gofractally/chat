@@ -1,15 +1,27 @@
 //! The one module of query text and answer parsing: what is asked of
-//! Chat's query service (`r-chat`), and what its answers are. Nothing else
-//! in the plugin, and nothing in a view, knows what an answer looks like.
-//! It needs no host, so the chain tests compile it too
-//! (`service/src/tests.rs`) and ask the real service these texts.
+//! Chat's query service (`r-chat`), and what its answers are. Nothing
+//! in the plugin but this, and nothing in a view, knows what an answer
+//! looks like. It needs no host and no chain. IT IS HERE, in the crate
+//! that the plugin and the service both depend on, so that the
+//! service's chain tests ask the real service these texts and read its
+//! answers with this very code, by naming this crate: a crate's tests
+//! reach into no other crate by a path.
 //!
 //! The text is GraphQL; the service takes compiled queries (pql) only, and
 //! the plugin's HOST compiles the text and writes the pssz answer as the
 //! JSON of a GraphQL response. No compiler is linked here.
 
-use psibase_client_plugin::{Error, Result};
 use serde_json::Value;
+
+/// Why an answer could not be read: words, for a person. Text, and no
+/// type of a plugin's host, which the service's tests do not link; the
+/// plugin turns it into its own error where it calls.
+pub type Error = String;
+pub type Result<T> = core::result::Result<T, Error>;
+
+fn said(text: impl Into<String>) -> Error {
+    text.into()
+}
 
 /// The most accounts one `keysOf` names (the service's bound).
 pub const MAX_KEYS: usize = 32;
@@ -103,13 +115,13 @@ pub const PULSE: &str = "query { headBlock }";
 /// service's words.
 pub fn data(answer: &[u8]) -> Result<Value> {
     let mut answer: Value = serde_json::from_slice(answer)
-        .map_err(|e| Error::new(format!("the chat service's answer: {e}")))?;
+        .map_err(|e| said(format!("the chat service's answer: {e}")))?;
     if let Some(error) = answer
         .get("errors")
         .and_then(Value::as_array)
         .and_then(|errors| errors.first())
     {
-        return Err(Error::new(
+        return Err(said(
             error
                 .get("message")
                 .and_then(Value::as_str)
@@ -118,7 +130,7 @@ pub fn data(answer: &[u8]) -> Result<Value> {
     }
     match answer.get_mut("data").map(Value::take) {
         Some(data) if !data.is_null() => Ok(data),
-        _ => Err(Error::new("the chat service gave no answer")),
+        _ => Err(said("the chat service gave no answer")),
     }
 }
 
@@ -128,19 +140,19 @@ fn number(value: &Value, name: &str) -> Result<u64> {
     field
         .as_u64()
         .or_else(|| field.as_str().and_then(|text| text.parse().ok()))
-        .ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not a number")))
+        .ok_or_else(|| said(format!("the chat service's answer: {name} is not a number")))
 }
 
 fn text(value: &Value, name: &str) -> Result<String> {
     value[name]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not text")))
+        .ok_or_else(|| said(format!("the chat service's answer: {name} is not text")))
 }
 
 fn bytes(value: &Value, name: &str) -> Result<Vec<u8>> {
     psio::hex::from_hex(&text(value, name)?)
-        .map_err(|_| Error::new(format!("the chat service's answer: {name} is not hex")))
+        .map_err(|_| said(format!("the chat service's answer: {name} is not hex")))
 }
 
 fn key_row(value: &Value) -> Result<KeyRow> {
@@ -173,7 +185,7 @@ pub fn read_keys(answer: &[u8]) -> Result<Vec<Option<KeyRow>>> {
     let data = data(answer)?;
     let rows = data["keysOf"]
         .as_array()
-        .ok_or_else(|| Error::new("the chat service's answer: keysOf is not a list"))?;
+        .ok_or_else(|| said("the chat service's answer: keysOf is not a list"))?;
     rows.iter()
         .map(|row| {
             if row.is_null() {
@@ -190,13 +202,13 @@ pub fn read_accounts(answer: &[u8]) -> Result<Vec<Known>> {
     let data = data(answer)?;
     let rows = data["accountsOf"]
         .as_array()
-        .ok_or_else(|| Error::new("the chat service's answer: accountsOf is not a list"))?;
+        .ok_or_else(|| said("the chat service's answer: accountsOf is not a list"))?;
     rows.iter()
         .map(|row| {
             Ok(Known {
                 account: text(row, "account")?,
                 exists: row["exists"].as_bool().ok_or_else(|| {
-                    Error::new("the chat service's answer: exists is not yes or no")
+                    said("the chat service's answer: exists is not yes or no")
                 })?,
                 keys: if row["keys"].is_null() {
                     None
@@ -214,7 +226,7 @@ pub fn read_inbox(answer: &[u8]) -> Result<InboxPage> {
     let page = &data["inbox"];
     let edges = page["edges"]
         .as_array()
-        .ok_or_else(|| Error::new("the chat service's answer: inbox has no edges"))?;
+        .ok_or_else(|| said("the chat service's answer: inbox has no edges"))?;
     Ok(InboxPage {
         mails: edges
             .iter()

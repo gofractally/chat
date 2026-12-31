@@ -134,8 +134,14 @@ def service_sources(temp, platform, psio):
         file.write("\npsibase.workspace = true\n")
     with (app / "client-plugin/Cargo.toml").open("a") as file:
         file.write('\npsibase_app_keys = { path = "../../../../rust/psibase_app_keys" }\n')
+    # The wire crate reads the query service's answers (its `answers`),
+    # which are JSON: the fixture's manifest is from before that.
+    with (app / "wire/Cargo.toml").open("a") as file:
+        file.write("\nserde_json.workspace = true\n")
     lock = workspace / "Cargo.lock"
     text = lock.read_text()
+    idx = text.index('dependencies = [', text.index('name = "chat-wire"'))
+    text = text[:idx] + text[idx:].replace(' "psio",\n', ' "psio",\n "serde_json",\n', 1)
     for name, dep in [("chat-client-api", "psibase"), ("chat-client-plugin", "psibase_app_keys")]:
         idx = text.index('dependencies = [', text.index(f'name = "{name}"'))
         text = text[:idx] + text[idx:].replace(' "psibase_client_plugin",', f' "{dep}",\n "psibase_client_plugin",', 1)
