@@ -756,11 +756,15 @@ mod tests {
     /// AN ADMINISTRATOR THAT WAS REFUSED HAS A PLACE AGAIN WHEN FEWER THAN
     /// FOUR WERE TAKEN IN THE 24 HOURS BEFORE ITS CALL: 24 hours after
     /// the fourth newest change, to the millisecond, and one place only.
-    /// AND AFTER A ROOM IS HANDED OVER, whoever asks as its creator has
-    /// what is left of the eight, whoever took the others; who was the
-    /// creator asks as any other administrator.
+    /// AND WHOEVER ASKS AS THE CREATOR has what is left of the eight,
+    /// whoever took the others, and who asks as another administrator
+    /// is refused beside it. (This rule hands no room over and knows no
+    /// creator: it is told who asks, [`By`]. That the service asks as
+    /// the creator for the account that is the room's creator NOW, also
+    /// after a room was handed over, is the service's to hold, in its
+    /// own tests.)
     #[test]
-    fn an_administrator_has_a_place_again_at_24_hours_and_a_new_creator_has_what_is_left_of_the_eight() {
+    fn an_administrator_has_a_place_again_at_24_hours_and_who_asks_as_the_creator_has_what_is_left_of_the_eight() {
         let mut policy = Policy::new(MADE, OWNER);
         let timed = |n: u32| settings(false, 0, n, 0);
         let hour = 3600 * S;
@@ -775,13 +779,14 @@ mod tests {
         assert_eq!(policy.set(free, timed(5), Admin), Ok(true));
         assert_eq!(policy.set(free, timed(6), Admin), Err(Refused::TooOften));
         assert_eq!(policy.set(free + hour - 1, timed(6), Admin), Err(Refused::TooOften));
-        // THE ROOM IS HANDED OVER TO HER. Four places were taken in these 24 hours, all of them hers: as the
-        // creator she has the four that are left, and no more.
+        // ASKED AS THE CREATOR (as the service asks for her once the room is handed over to her). Four places
+        // were taken in these 24 hours, all of them hers: as the creator she has the four that are left, and
+        // no more.
         let took: Vec<Result<bool, Refused>> = (7..=11u32)
             .map(|n| policy.set(free + u64::from(n), timed(n), Creator))
             .collect();
         assert_eq!(took, [Ok(true), Ok(true), Ok(true), Ok(true), Err(Refused::TooOften)]);
-        // Who was the creator asks as any other administrator now, and is refused like one.
+        // Who asks as any other administrator is refused beside that (as who was the creator is, then).
         assert_eq!(policy.set(free + 20, timed(20), Admin), Err(Refused::TooOften));
         assert_eq!(policy.log.len(), 9);
     }

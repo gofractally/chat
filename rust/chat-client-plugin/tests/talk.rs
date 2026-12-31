@@ -23,6 +23,16 @@ use std::task::{Context, Waker};
 const NOW: u64 = 1_700_000_000_000;
 const WAIT: u64 = 15_000;
 
+/// WHAT A USER IS TOLD where nothing of its own is written yet, one text
+/// for each cause (`talk::NotYet`), WRITTEN OUT HERE. Taken from the
+/// plugin's own `NotYet::text`, a test would hold which cause was chosen
+/// and not the words: two texts that changed places would pass.
+const NOT_YET_WAIT: &str = "this account writes nothing in that room yet: its wait there is not over";
+const NOT_YET_CHANGED: &str =
+    "nothing is written in that room yet: it was made or changed later than this device's clock reaches";
+const NOT_YET_RATE: &str =
+    "this account writes no line in that room yet: by the room's rate its next line is not due";
+
 fn room(name: &str) -> RoomName {
     RoomName::new(name).unwrap()
 }
@@ -1879,7 +1889,7 @@ fn an_own_line_is_dated_no_earlier_than_the_chain_lets_it_stand() {
     };
     open_as_made([&alice, &bob], &fresh);
     let refused = writes(&alice, "alice", &fresh, NOW - ROOM_LIVE_WINDOW_MS - 1).unwrap_err();
-    assert!(refused.contains(NotYet::Changed.text()), "{refused}");
+    assert!(refused.contains(NOT_YET_CHANGED), "{refused}");
     let (own, what, _) = writes(&alice, "alice", &fresh, NOW - 3000).unwrap();
     assert_eq!((own.line.at_ms, what), (NOW, Outcome::Kept));
     assert_eq!(judges(&bob, &fresh, &own, "alice", NOW), (Outcome::Kept, true));
@@ -1954,7 +1964,7 @@ fn own_lines_written_while_the_floor_is_ahead_are_dated_by_the_rate_and_a_newcom
     // written, and the word is the rate's.
     let rows_before = kept(&alice, b"waits").0;
     let refused = writes(&alice, "alice", &waits, NOW + 999).unwrap_err();
-    assert!(refused.contains(NotYet::Rate.text()), "{refused}");
+    assert!(refused.contains(NOT_YET_RATE), "{refused}");
     assert_eq!(kept(&alice, b"waits").0, rows_before);
     // AN INTERVAL ON, and then one each second: each line is dated an interval after the one before, though
     // her clock is two minutes short of the wait's end all the while. (Dated by the floor alone, every one
@@ -2000,7 +2010,7 @@ fn own_lines_written_while_the_floor_is_ahead_are_dated_by_the_rate_and_a_newcom
     };
     open_as_made([&alice, &bob], &far);
     let refused = writes(&alice, "alice", &far, NOW).unwrap_err();
-    assert!(refused.contains(NotYet::Wait.text()), "{refused}");
+    assert!(refused.contains(NOT_YET_WAIT), "{refused}");
     // THE SETTINGS CHANGED A MOMENT AGO by the chain's clock, and hers is behind it by a second more than the
     // window: a line dated by her clock would be read by what stood before the change, and one dated at the
     // change is out of its time on every device. Nothing is written, and the word says that. A second
@@ -2020,11 +2030,12 @@ fn own_lines_written_while_the_floor_is_ahead_are_dated_by_the_rate_and_a_newcom
     };
     open_as_made([&alice, &bob], &changed);
     let refused = writes(&alice, "alice", &changed, NOW + 999).unwrap_err();
-    assert!(refused.contains(NotYet::Changed.text()), "{refused}");
+    assert!(refused.contains(NOT_YET_CHANGED), "{refused}");
     let (line, what, _) = writes(&alice, "alice", &changed, NOW + 1000).unwrap();
     assert_eq!((line.line.at_ms, what), (change_at, Outcome::Kept));
-    // (Three words, and none is part of another.)
-    let words = [NotYet::Wait, NotYet::Changed, NotYet::Rate].map(NotYet::text);
+    // (Three words, each its cause's, and none is part of another.)
+    let words = [NOT_YET_WAIT, NOT_YET_CHANGED, NOT_YET_RATE];
+    assert_eq!([NotYet::Wait, NotYet::Changed, NotYet::Rate].map(NotYet::text), words);
     assert!(words.iter().all(|word| words.iter().filter(|other| other.contains(word)).count() == 1));
 }
 
