@@ -53,7 +53,7 @@ use crate::store::{self, Talk};
 use chat_core::clear::{room_line_work_of, sign_room_line};
 use chat_core::held::{HeldRoom, Outcome, Reads, Writer, Writes};
 use chat_core::keys::PinnedKey;
-use chat_core::room::{Arrival, Earlier, Standing, Start, WorkAsked};
+use chat_core::room::{Earlier, Standing, Start, WorkAsked};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
     RoomRow, RoomRowWhat, RoomWork,
@@ -241,31 +241,24 @@ pub async fn open(room: &RoomName, keep: u32, made_here: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// A line of a room reached this device. `by`: what the chain says of its
-/// author for its time. What became of it, and whether it is handed on
-/// to the neighbours.
-pub async fn take_line(
-    line: &RoomLine,
-    by: &Writer,
-    arrival: Arrival,
-    now_ms: u64,
-) -> Result<(Outcome, bool)> {
+/// A line of a room reached this device AS IT WAS WRITTEN. `by`: what
+/// the chain says of its author for its time. What became of it, and
+/// whether it is handed on to the neighbours. (What was written before
+/// comes in an answer to an ask of this device, [`take_answer`], and by
+/// no other door: a line dated in the past that comes by itself is out
+/// of its time.)
+pub async fn take_line(line: &RoomLine, by: &Writer, now_ms: u64) -> Result<(Outcome, bool)> {
     change(&line.line.room, |held| {
-        let took = held.take_line(line, by, arrival, now_ms);
+        let took = held.take_line(line, by, now_ms);
         ((took.what, took.pass_on), took.writes)
     })
     .await
 }
 
-/// A note on a message of a room reached this device.
-pub async fn take_note(
-    note: &RoomNote,
-    by: &Writer,
-    arrival: Arrival,
-    now_ms: u64,
-) -> Result<(Outcome, bool)> {
+/// A note on a message of a room reached this device as it was written.
+pub async fn take_note(note: &RoomNote, by: &Writer, now_ms: u64) -> Result<(Outcome, bool)> {
     change(&note.note.room, |held| {
-        let took = held.take_note(note, by, arrival, now_ms);
+        let took = held.take_note(note, by, now_ms);
         ((took.what, took.pass_on), took.writes)
     })
     .await
@@ -312,7 +305,7 @@ pub async fn write_line(
     let line = worked(line, &by.work)?;
     let line = sign_room_line(&identity, line)
         .map_err(|_| Error::new("that cannot be a line of a public room"))?;
-    let (what, pass_on) = take_line(&line, by, Arrival::Live, now_ms).await?;
+    let (what, pass_on) = take_line(&line, by, now_ms).await?;
     Ok((line, what, pass_on))
 }
 
@@ -384,7 +377,15 @@ pub async fn peer_came(
     .await
 }
 
-/// What to ask next, after an answer was taken; none: nothing now.
+/// PEER `from` WILL ANSWER NOTHING: it left, or the request to it came
+/// to nothing. No ask waits for it. ([`next_ask`] says what to ask
+/// then.)
+pub async fn peer_left(room: &RoomName, from: u32, now_ms: u64) -> Result<()> {
+    look(room, |held| held.peer_left(from, now_ms)).await
+}
+
+/// What to ask next, after an answer was taken or a peer left; none:
+/// nothing new now. (An ask that is open is not said again.)
 pub async fn next_ask(
     room: &RoomName,
     peers: u32,
@@ -416,7 +417,8 @@ pub struct Answered {
 }
 
 /// The answer of peer number `from` to an ask this device made: the ask is
-/// handed back with it. `writer`: what the chain says of an author, by its
+/// handed back with it, and the answer is taken only if that ask is open
+/// for that peer, once. `writer`: what the chain says of an author, by its
 /// account and key version, for a record's own date, and of the block a
 /// line names (the last number; 0 for a note) ([`Reads`]: also that
 /// nothing is known of it yet, and the caller reads of it and hands the

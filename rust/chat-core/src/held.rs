@@ -15,7 +15,10 @@
 //! arrived live, was accepted, and was kept or changed something: nothing
 //! dropped, nothing that arrived as history, and no note that says
 //! nothing new. A writer's rate is charged for what is passed on and for
-//! nothing else.
+//! nothing else. THESE TWO TAKE WHAT COMES AS IT IS WRITTEN. What was
+//! written before comes in an answer to an ask this value made
+//! ([`HeldRoom::take_answer`]) and by no other door: a line dated in the
+//! past that comes by itself is out of its time, by the judge.
 //!
 //! WHAT IS KEPT. SLOTS, in one order, by ([`RoomKey`]) the line's time
 //! (its milliseconds, then its counter) and then its id; at most `keep` of them (handed in at making, at least 2).
@@ -99,16 +102,39 @@
 //! value does not know, what the newest lines name first; and before
 //! them the pinned message's, while the value does not know it. With a
 //! RANGE: the NEWEST GAP, from the slot below the lowest of the lines in
-//! a row that name unknown messages, up to that line. A gap that an
-//! answer left as it was is passed over, and the next is asked. With no
-//! gap left: everything below the floor (of a value that took nothing in
-//! order: everything, a FIRST ASK), once; that is the request
+//! a row that name unknown messages, up to that line. With no gap left
+//! to ask: everything below the floor (of a value that took nothing in
+//! order: everything, a FIRST ASK); that is the request
 //! `crate::room::earlier` reads, and only an answer to that ask is
 //! counted for it, once for each peer asked. With the edge set nothing
 //! below the floor is asked, and what the lowest lines name is what the
-//! bound dropped. What is remembered of asking counts only while the
-//! floor and the ids missed are what they were, and until a peer comes
-//! that was not asked ([`HeldRoom::peer_came`]).
+//! bound dropped.
+//!
+//! THE ASKS THAT ARE OPEN. The value remembers each ask it made and the
+//! peers it went to, and takes an answer only for one of them, of a peer
+//! it went to, ONCE ([`HeldRoom::take_answer`]). There are at most: one
+//! for what lies below the floor; one for a gap, or by ids alone; one
+//! for the lines written since; and of each peer one of its own for
+//! what lies below the place it was asked down to, and one of the round
+//! of asking for notes. [`HeldRoom::ask`] says an ask ONCE: none again
+//! while it is open, and no other for a gap while one is waited for (a
+//! peer it went to has neither answered nor left, and its gap is what
+//! it was).
+//!
+//! ASKED IN VAIN IS NOT ASKED AGAIN. When every peer an ask went to has
+//! answered or left ([`HeldRoom::peer_left`]): a gap that is as it was
+//! is PASSED OVER, and the next gap down is asked; an id that did not
+//! come is asked for no more. Both hold whatever comes above: a new
+//! line that names what nobody has is one more id, and at most one more
+//! gap, each asked once; nothing that was passed is asked again for it.
+//! What lies below the floor is asked again only when the floor has
+//! come down. ALL OF IT UNTIL A PEER COMES that was not asked
+//! ([`HeldRoom::peer_came`]): then everything is asked again. It takes
+//! EVERY peer that was asked, not the first to answer: one peer's empty
+//! answer hides nothing that another has. A LIMIT: a peer that stays
+//! and neither answers nor leaves holds the next ask for a gap, until
+//! the caller says that it will answer nothing
+//! ([`HeldRoom::peer_left`]) or a peer comes.
 //!
 //! ANSWERING ([`HeldRoom::answer`]). Only what a page of the answerer
 //! reads: a line that is held and has not ended. To a first ask the pin
@@ -122,14 +148,18 @@
 //! range with no `after`, by a device whose own state is Start.
 //!
 //! TAKING AN ANSWER ([`HeldRoom::take_answer`]). The caller hands the ask
-//! back with it. Taken, as history, the notes before the lines: a line
+//! back with it, and says which peer gave it. ONLY AN ANSWER TO AN ASK
+//! THAT IS OPEN FOR THAT PEER IS TAKEN, ONCE: of an answer to an ask a
+//! peer wrote itself, of a second answer to one ask, and of an answer by
+//! a peer the ask did not go to, nothing is ([`Why::NotAsked`]). Of one
+//! that is taken, as history, the notes before the lines: a line
 //! whose id was wanted or whose place is inside the range; a note that
 //! names a wanted id or is dated inside the range (a first ask's range
 //! is everything). Nothing else ([`Why::NotAsked`]); and nothing of a
 //! writer the caller knows nothing of ([`Why::UnknownWriter`]): it reads
-//! of the writer and hands the answer in again, and only then is the
-//! answer counted and does the floor come down. An answer taken twice
-//! changes nothing the second time. IN THEIR TURN are the lines inside
+//! of the writer and hands the answer in again (the ask stays open for
+//! that peer until then), and only then is the answer counted and does
+//! the floor come down. IN THEIR TURN are the lines inside
 //! a range that does not begin under the floor (an answer gives a range
 //! from its newest end) that were not asked for by their ids, and of a
 //! first answer not the line its pin note names: the floor comes down to
@@ -238,8 +268,7 @@
 //!   the place each peer was asked down to: one a peer, of at most
 //!   `ROOM_ASK_PEERS`;
 //! - the round of asking for notes: of each of at most `ROOM_ASK_PEERS`
-//!   peers, three numbers; whether the lines written since were asked
-//!   for: one bit;
+//!   peers, a place and two numbers;
 //! - the delete note of a Gone slot or a mark: one each; the pin note: one;
 //! - which lines are whose, for the rate by their dates: one place a
 //!   Line slot; the lines taken from each peer: one number a peer, of at
@@ -253,9 +282,14 @@
 //!   writers live in that time.) The counts of the notes written by a
 //!   right are kept apart, as many again; they clear within ten seconds,
 //!   so what members write never keeps an administrator's note out;
-//! - what is remembered of asking: one request, and the ids missed when
-//!   it was noted, at most `keep` times `MAX_ROOM_PARENTS`; the ids that
-//!   held lines name and the lines no held line names: as many again;
+//! - what is remembered of asking: the asks that are open, three and
+//!   each peer's own, of at most `ROOM_ASK_PEERS` peers, an ask with a
+//!   bit a peer; the gaps passed over, at most one a slot and one; the
+//!   ids asked for in vain, which are ids that held lines name or the
+//!   pinned one, at most `keep` times `MAX_ROOM_PARENTS` and one, and
+//!   those of the asks that are open, `MAX_ROOM_WANTED` each; the ids
+//!   that held lines name and the lines no held line names: as many
+//!   again;
 //! - seen: nothing of its own. A line is seen while its slot is a Line or
 //!   Ended; a note while it is the holding pin note or the note of a Gone
 //!   slot or a mark. What could come again otherwise is stopped by a rule:
@@ -293,12 +327,12 @@
 //! each line that ended by the time handed in, and one drop for each mark
 //! that a risen edge passed. An answer taken writes what its notes and
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
-//! rates, what is remembered of asking, the round of asking for notes,
-//! whether the lines written since were asked for, how many lines
-//! each peer gave, and where each was asked down to. A value made
-//! again has every writer with nothing on account (a burst is forgiven),
-//! and has asked nothing: its round is to begin, and it asks for the
-//! lines written since.
+//! rates, what is remembered of asking (the asks that are open are
+//! part of it), the round of asking for notes, how many lines each
+//! peer gave, and where each was asked down to. A value made again has
+//! every writer with nothing on account (a burst is forgiven), and has
+//! asked nothing: no ask is open, its round is to begin, and it asks
+//! for the lines written since.
 //!
 //! TWO VALUES THAT TOOK THE SAME accepted lines and notes show a page the
 //! same, in whatever order they came, WHILE NEITHER HAS DROPPED FOR ITS
@@ -489,20 +523,20 @@ pub struct AnswerTook {
 struct Round {
     /// Where its asks begin: the ceiling's time when the round began.
     after: RoomKey,
-    /// How many peers were asked: at most `ROOM_ASK_PEERS`.
-    peers: u32,
-    /// What each of them gave, by its number.
+    /// What each peer that was asked gave, by its number: at most
+    /// `ROOM_ASK_PEERS` of them.
     gave: BTreeMap<u32, Gave>,
 }
 
 /// What one peer gave in a round.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct Gave {
-    /// Its answers that were counted, and where the lowest of them ended
-    /// (the `before` of its ask): an answer to an ask that does not end
-    /// lower was counted before.
+    /// Where the ask that is open for it ends: an answer of its is taken
+    /// for that ask alone, once. None: it is done, or was asked as often
+    /// as a round asks one peer, or left.
+    open: Option<RoomKey>,
+    /// Its answers that were counted.
     pages: u32,
-    before: Option<RoomKey>,
     /// The time of the newest believed note among them.
     newest: Option<u64>,
 }
@@ -517,21 +551,78 @@ fn believed(what: &Outcome) -> bool {
     }
 }
 
-/// What the value remembers of its asking. In memory only.
+/// AN ASK THAT IS OPEN: the value made it, and takes an answer to it of
+/// each peer it went to, once.
+#[derive(Debug, Clone)]
+struct Open {
+    ask: RoomAsk,
+    /// It went to the peers numbered under this: at most `ROOM_ASK_PEERS`.
+    peers: u32,
+    /// Those of them that answered, or left: a bit each.
+    answered: u64,
+}
+
+impl Open {
+    fn of(ask: &RoomAsk, peers: u32) -> Open {
+        Open {
+            ask: ask.clone(),
+            peers: peers.min(ROOM_ASK_PEERS),
+            answered: 0,
+        }
+    }
+
+    /// Whether an answer of peer `from` to `ask` is waited for.
+    fn waits(&self, ask: &RoomAsk, from: u32) -> bool {
+        self.ask == *ask && from < self.peers && self.answered & (1 << from) == 0
+    }
+
+    /// Peer `from` answered, or left; whether that is new.
+    fn answered(&mut self, from: u32) -> bool {
+        let waited = from < self.peers && self.answered & (1 << from) == 0;
+        if waited {
+            self.answered |= 1 << from;
+        }
+        waited
+    }
+
+    /// Whether every peer it went to answered, or left.
+    fn over(&self) -> bool {
+        self.answered.count_ones() >= self.peers
+    }
+}
+
+/// Which of the asks that are open an answer is to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// For what lies below the floor.
+    Below,
+    /// For a gap, or by ids alone.
+    Gap,
+    /// For the lines written since.
+    Since,
+    /// A peer's own, for what lies below the place it was asked down to.
+    Lower,
+    /// A peer's own, of a round of asking for the notes alone.
+    Notes,
+}
+
+/// What the value remembers of its asking, since a peer last came. In
+/// memory only.
 #[derive(Debug, Clone, Default)]
 struct Asking {
-    /// What the value held when this was noted: its floor, and the ids
-    /// it missed. While it holds otherwise, none of this counts.
-    floor: Option<RoomKey>,
-    missing: Vec<Id>,
-    /// The request for what lies below the floor; and the peers
-    /// asked whose answers were counted, a bit each by its number.
-    request: Option<(Asked, u64)>,
-    /// No gap at or above this place is asked for: an answer left the
-    /// newest of them as it was.
-    passed: Option<RoomKey>,
-    /// The pinned message was asked for by this id.
-    pin: Option<Id>,
+    /// The ask for what lies below the floor, with the request that
+    /// `earlier` reads. It stands while the floor is where the ask ends.
+    below: Option<(Open, Asked)>,
+    /// The ask for a gap, or by ids alone.
+    gap: Option<Open>,
+    /// The ask for the lines written since. Once made, none is made
+    /// again.
+    since: Option<Open>,
+    /// The gaps that every peer asked left as they were: where each ends,
+    /// and where it begins.
+    passed: BTreeSet<(RoomKey, Option<RoomKey>)>,
+    /// The ids that were asked for and that no peer asked brought.
+    failed: BTreeSet<Id>,
 }
 
 /// A line as a page reads it.
@@ -606,14 +697,12 @@ pub struct HeldRoom {
     asking: Asking,
     /// None: the round of asking for notes is to begin.
     round: Option<Round>,
-    /// The lines written since were asked for, since a peer last came.
-    newer: bool,
     /// How many lines were taken from each peer since it came, by its
     /// number.
     taken: BTreeMap<u32, u32>,
-    /// The place each peer was asked down to, below the floor: where its
-    /// own ask for what lies below ends.
-    down: BTreeMap<u32, RoomKey>,
+    /// Each peer's own ask for what lies below the place it was asked
+    /// down to, while it is open.
+    down: BTreeMap<u32, RoomAsk>,
 }
 
 /// Under every line's place.
@@ -652,7 +741,6 @@ impl HeldRoom {
             rights: BTreeMap::new(),
             asking: Asking::default(),
             round: None,
-            newer: false,
             taken: BTreeMap::new(),
             down: BTreeMap::new(),
         };
@@ -1096,9 +1184,47 @@ impl HeldRoom {
         self.close(head, writes)
     }
 
-    /// A line of the room reached this device. `by`: what the caller read
-    /// of its author for its time.
-    pub fn take_line(
+    /// A line of the room reached this device AS IT WAS WRITTEN. `by`:
+    /// what the caller read of its author for its time. (What was written
+    /// before comes in an answer to an ask of this value, and by no other
+    /// door: [`HeldRoom::take_answer`]. A line dated in the past that
+    /// comes by itself is out of its time, by the judge.)
+    pub fn take_line(&mut self, line: &RoomLine, by: &Writer, now_ms: u64) -> Took {
+        self.line_taken(line, by, Arrival::Live, now_ms)
+    }
+
+    /// A note on a message of the room reached this device as it was
+    /// written.
+    pub fn take_note(&mut self, note: &RoomNote, by: &Writer, now_ms: u64) -> Took {
+        self.note_taken(note, by, Arrival::Live, now_ms)
+    }
+
+    /// FOR THE CHECKS ALONE: a line that a device is to hold as one it
+    /// took before, with no ask and no answer.
+    #[cfg(test)]
+    pub fn take_line_as(
+        &mut self,
+        line: &RoomLine,
+        by: &Writer,
+        arrival: Arrival,
+        now_ms: u64,
+    ) -> Took {
+        self.line_taken(line, by, arrival, now_ms)
+    }
+
+    /// For the checks alone: the same of a note.
+    #[cfg(test)]
+    pub fn take_note_as(
+        &mut self,
+        note: &RoomNote,
+        by: &Writer,
+        arrival: Arrival,
+        now_ms: u64,
+    ) -> Took {
+        self.note_taken(note, by, arrival, now_ms)
+    }
+
+    fn line_taken(
         &mut self,
         line: &RoomLine,
         by: &Writer,
@@ -1109,7 +1235,8 @@ impl HeldRoom {
         let mut writes = Writes::default();
         self.end_lines(now_ms, &mut writes);
         let what = self.line_in(line, by, arrival, None, now_ms, &mut writes);
-        // (A line handed in by itself is in its order, by the caller's word.)
+        // (A line handed in by itself is in its order: it came as it was
+        // written.)
         if let Some(id) = room_line_id(&line.line)
             .ok()
             .filter(|_| what == Outcome::Kept)
@@ -1123,8 +1250,7 @@ impl HeldRoom {
         }
     }
 
-    /// A note on a message of the room reached this device.
-    pub fn take_note(
+    fn note_taken(
         &mut self,
         note: &RoomNote,
         by: &Writer,
@@ -1465,13 +1591,11 @@ impl HeldRoom {
     /// What lies below the floor (`crate::room::earlier`).
     /// `peers`: the peers there are to ask.
     pub fn earlier(&self, peers: u32, now_ms: u64, wait_ms: u64) -> Earlier {
-        let missing = self.missing(now_ms);
-        let noted = self.asking(&missing);
         let known = Before {
-            missing: !missing.is_empty(),
+            missing: !self.missing(now_ms).is_empty(),
             made_here: self.made_here,
             peers,
-            asked: noted.and_then(|noted| Some(noted.request?.0)),
+            asked: self.request().map(|(_, asked)| *asked),
             not_kept: self.edge.is_some(),
         };
         earlier(&known, now_ms, wait_ms)
@@ -1492,128 +1616,232 @@ impl HeldRoom {
         ids.into_iter().collect()
     }
 
-    /// What is remembered of asking, while the value holds what it held
-    /// when that was noted.
-    fn asking(&self, missing: &[Id]) -> Option<&Asking> {
-        let noted = &self.asking;
-        let stands = noted.floor == self.floor && noted.missing == missing;
-        stands.then_some(noted)
+    /// The request for what lies below the floor, while the floor is
+    /// where its ask ends: one made for another floor counts no more.
+    fn request(&self) -> Option<&(Open, Asked)> {
+        let floor = self.floor.unwrap_or(RoomKey::LAST);
+        let stands = |open: &Open| open.ask.range.is_some_and(|range| range.before == floor);
+        self.asking.below.as_ref().filter(|(open, _)| stands(open))
     }
 
-    /// The same, to note something in. What was noted while the value
-    /// held otherwise is forgotten first.
-    fn noting(&mut self, missing: Vec<Id>) -> &mut Asking {
-        if self.asking(&missing).is_none() {
-            self.asking = Asking {
-                floor: self.floor,
-                missing,
-                ..Asking::default()
-            };
-        }
-        &mut self.asking
-    }
-
-    /// The newest gap under `passed` (none: of all): from the slot below
-    /// the lowest of the lines in a row that name unknown messages, up to
-    /// that line. None among what stands apart, nor between that and the
-    /// floor.
-    fn gap(&self, now_ms: u64, passed: Option<RoomKey>) -> Option<RoomRange> {
+    /// Every gap, the oldest first: from the slot below the lowest of the
+    /// lines in a row that name unknown messages, up to that line. None
+    /// among what stands apart, nor between that and the floor.
+    fn gaps(&self, now_ms: u64) -> Vec<RoomRange> {
         let mut below: Option<(RoomKey, bool)> = None;
-        let mut newest = None;
+        let mut gaps = vec![];
         for (key, _, names) in self.in_order(now_ms) {
-            if passed.is_some_and(|passed| *key >= passed) {
-                break;
-            }
             if let Some((after, false)) = below.filter(|_| names) {
-                newest = Some(RoomRange {
+                gaps.push(RoomRange {
                     after: Some(after),
                     before: *key,
                 });
             }
             below = Some((*key, names));
         }
-        newest
+        gaps
+    }
+
+    /// Which of the asks that are open `ask` is for peer `from`; none: no
+    /// answer of that peer to it is waited for.
+    fn opened(&self, ask: &RoomAsk, from: u32) -> Option<Kind> {
+        let waits = |open: Option<&Open>| open.is_some_and(|open| open.waits(ask, from));
+        if waits(self.asking.below.as_ref().map(|(open, _)| open)) {
+            return Some(Kind::Below);
+        }
+        if waits(self.asking.gap.as_ref()) {
+            return Some(Kind::Gap);
+        }
+        if waits(self.asking.since.as_ref()) {
+            return Some(Kind::Since);
+        }
+        if self.down.get(&from) == Some(ask) {
+            return Some(Kind::Lower);
+        }
+        let round = self.round.as_ref()?;
+        let before = round.gave.get(&from)?.open?;
+        (*ask == self.notes_ask(round.after, before)).then_some(Kind::Notes)
+    }
+
+    /// WHAT AN ASK THAT IS OVER CAME TO (every peer it went to answered,
+    /// or left). A gap that it asked and that is as it was: passed over.
+    /// An id that it asked for and the value still does not know: asked
+    /// for in vain (of the ask for what lies below the floor too,
+    /// wherever the floor is now).
+    fn settle(&mut self, now_ms: u64) {
+        let over = |open: &Open| open.over().then(|| open.ask.clone());
+        let gap = self.asking.gap.as_ref().and_then(over);
+        let below = self.asking.below.as_ref().and_then(|(open, _)| over(open));
+        if let Some(range) = gap.as_ref().and_then(|ask| ask.range) {
+            if self.gaps(now_ms).contains(&range) {
+                self.asking.passed.insert((range.before, range.after));
+            }
+        }
+        let wanted = gap.iter().chain(&below).flat_map(|ask| &ask.wanted);
+        let failed: Vec<Id> = wanted.filter(|id| !self.known(id)).copied().collect();
+        self.asking.failed.extend(failed);
     }
 
     /// What to ask of the `peers` peers there are, at `now_ms`, for at
     /// most `most` lines: the caller sends it to each of them, and hands
     /// it back with each answer ([`HeldRoom::take_answer`]). None: there
-    /// is nothing to ask now. See the module.
+    /// is nothing new to ask now (what was asked and is still open is
+    /// not said again). See the module.
     pub fn ask(&mut self, peers: u32, now_ms: u64, most: u32) -> Option<RoomAsk> {
-        if peers == 0 {
+        if peers == 0 || most == 0 {
             return None;
         }
-        let missing = self.missing(now_ms);
-        let noted = self.asking(&missing);
-        let passed = noted.and_then(|noted| noted.passed);
-        let request = noted.and_then(|noted| noted.request);
-        let pin_asked = noted.and_then(|noted| noted.pin);
-        // THE RANGE: the newest gap; with none left, below the floor, unless
-        // that was asked and no peer gave.
-        let mut range = self.gap(now_ms, passed);
-        let asked_below = request.is_some_and(|(asked, _)| asked.gave == 0);
-        let below = range.is_none() && self.edge.is_none() && !asked_below;
-        if below {
-            range = Some(RoomRange {
-                after: None,
-                before: self.floor.unwrap_or(RoomKey::LAST),
-            });
+        // (What is remembered of gaps that are gaps no more, and of ids
+        // that nothing names now, is let go.)
+        let gaps = self.gaps(now_ms);
+        let missing: BTreeSet<Id> = self.missing(now_ms).into_iter().collect();
+        let pinned = self.pinned.message.filter(|id| !self.known(id));
+        let is_gap = |(before, after): &(RoomKey, Option<RoomKey>)| {
+            gaps.contains(&RoomRange {
+                after: *after,
+                before: *before,
+            })
+        };
+        self.asking.passed.retain(is_gap);
+        self.asking
+            .failed
+            .retain(|id| missing.contains(id) || pinned == Some(*id));
+        // THE RANGE: the newest gap that was not passed over; with none,
+        // below the floor, unless that was asked of this floor.
+        let passed = &self.asking.passed;
+        let unpassed = |gap: &&RoomRange| !passed.contains(&(gap.before, gap.after));
+        let gap = gaps.iter().rev().find(unpassed).copied();
+        let request = self.request().map(|(open, _)| open);
+        let below = gap.is_none() && self.edge.is_none() && request.is_none();
+        // The ask for a gap or by ids that is open is waited for, while
+        // the gap it asked is a gap: until then no other is made. And so
+        // the request, while it stands.
+        fn waits<'a>(open: Option<&'a Open>, gaps: &[RoomRange]) -> Option<&'a Open> {
+            let gone = |range: RoomRange| range.after.is_some() && !gaps.contains(&range);
+            open.filter(|open| !open.over() && !open.ask.range.is_some_and(gone))
         }
-        // THE WANTED: the pinned message; and with a range, what the lines
-        // under `passed` name, the newest line's first.
-        let pinned = self.pinned.message;
-        let mut wanted: Vec<Id> = pinned
-            .filter(|id| !self.known(id) && pin_asked != Some(*id))
-            .into_iter()
-            .collect();
-        if range.is_some() {
-            let lines: Vec<_> = self.in_order(now_ms).collect();
-            for (key, line, names) in lines.into_iter().rev() {
-                if passed.is_some_and(|passed| *key >= passed) {
-                    continue;
-                }
-                let Some(line) = line.filter(|_| names) else {
-                    continue;
-                };
-                for id in line.line.parents.iter().filter(|id| !self.known(id)) {
-                    if wanted.len() < MAX_ROOM_WANTED && !wanted.contains(id) {
-                        wanted.push(*id);
-                    }
+        let gap_waits = waits(self.asking.gap.as_ref(), &gaps);
+        let below_waits = waits(request, &gaps);
+        if !below && gap_waits.is_some() {
+            return None;
+        }
+        let range = gap.or(below.then(|| RoomRange {
+            after: None,
+            before: self.floor.unwrap_or(RoomKey::LAST),
+        }));
+        // THE WANTED: the pinned message; and what the lines name, the
+        // newest line's first. Not what was asked for in vain, and not
+        // what an ask that is waited for asks.
+        let asked = |id: &Id| {
+            let open = |open: Option<&Open>| open.is_some_and(|open| open.ask.wanted.contains(id));
+            self.asking.failed.contains(id) || open(gap_waits) || open(below_waits)
+        };
+        let mut wanted: Vec<Id> = pinned.filter(|id| !asked(id)).into_iter().collect();
+        let lines: Vec<_> = self.in_order(now_ms).collect();
+        for (_, line, names) in lines.into_iter().rev() {
+            let Some(line) = line.filter(|_| names) else {
+                continue;
+            };
+            for id in line.line.parents.iter().filter(|id| !self.known(id)) {
+                if wanted.len() < MAX_ROOM_WANTED && !wanted.contains(id) && !asked(id) {
+                    wanted.push(*id);
                 }
             }
         }
         if range.is_none() && wanted.is_empty() {
             return None;
         }
-        if below {
-            let asked = Asked {
-                at_ms: now_ms,
-                peers: peers.min(ROOM_ASK_PEERS),
-                gave: 0,
-                empty: 0,
-                start: 0,
-            };
-            self.noting(missing).request = Some((asked, 0));
-        }
-        Some(RoomAsk {
+        let ask = RoomAsk {
             room: self.name.clone(),
             wanted,
             range,
             most,
-        })
+        };
+        let open = Open::of(&ask, peers);
+        if below {
+            let asked = Asked {
+                at_ms: now_ms,
+                peers: open.peers,
+                gave: 0,
+                empty: 0,
+                start: 0,
+            };
+            self.asking.below = Some((open, asked));
+        } else {
+            self.asking.gap = Some(open);
+        }
+        Some(ask)
     }
 
     /// A peer came that was not asked, and the caller numbers it `from`:
     /// what was asked in vain may be asked again, a round of asking for
     /// notes is to begin, and the lines written since are to be asked
-    /// for. Of that peer, lines are taken again, as many as the value
-    /// keeps.
+    /// for. No ask made before is open. Of that peer, lines are taken
+    /// again, as many as the value keeps.
     pub fn peer_came(&mut self, from: u32) {
         self.asking = Asking::default();
         self.round = None;
-        self.newer = false;
         self.taken.remove(&from);
         self.down.clear();
+    }
+
+    /// FOR THE CHECKS ALONE: the value is to have made this ask of `peers`
+    /// peers, whatever it holds.
+    #[cfg(test)]
+    pub fn ask_as(&mut self, ask: &RoomAsk, peers: u32, now_ms: u64) {
+        let open = Open::of(ask, peers);
+        match ask.range {
+            Some(RoomRange {
+                after: Some(after),
+                before,
+            }) if ask.most == 0 => {
+                let asked = Gave {
+                    open: Some(before),
+                    pages: 0,
+                    newest: None,
+                };
+                self.round = Some(Round {
+                    after,
+                    gave: (0..open.peers).map(|from| (from, asked)).collect(),
+                });
+            }
+            Some(RoomRange { after: None, .. }) => {
+                let asked = Asked {
+                    at_ms: now_ms,
+                    peers: open.peers,
+                    gave: 0,
+                    empty: 0,
+                    start: 0,
+                };
+                self.asking.below = Some((open, asked));
+            }
+            _ => self.asking.gap = Some(open),
+        }
+    }
+
+    /// PEER `from` WILL ANSWER NOTHING: it left, or the caller's request
+    /// to it came to nothing. No ask waits for it, and no answer of its
+    /// to an ask made before is taken. An ask that it alone had not
+    /// answered is over, with all that follows ([`HeldRoom::ask`] says
+    /// what to ask then).
+    pub fn peer_left(&mut self, from: u32, now_ms: u64) {
+        if from >= ROOM_ASK_PEERS {
+            return;
+        }
+        if let Some((open, asked)) = self.asking.below.as_mut() {
+            if open.answered(from) {
+                asked.empty += 1;
+            }
+        }
+        let others = [self.asking.gap.as_mut(), self.asking.since.as_mut()];
+        for open in others.into_iter().flatten() {
+            open.answered(from);
+        }
+        self.down.remove(&from);
+        if let Some(gave) = self.round.as_mut().and_then(|round| round.gave.get_mut(&from)) {
+            gave.open = None;
+        }
+        self.settle(now_ms);
     }
 
     /// Whether peer `from` gave, since it came, as many lines as the value
@@ -1637,12 +1865,11 @@ impl HeldRoom {
     /// its lowest line, [`HeldRoom::ask`] asks. It is handed no time. See
     /// the module.
     pub fn ask_newer(&mut self, peers: u32, most: u32) -> Option<RoomAsk> {
-        if peers == 0 || most == 0 || self.newer {
+        if peers == 0 || most == 0 || self.asking.since.is_some() {
             return None;
         }
         let newest = *self.slots.keys().next_back()?;
-        self.newer = true;
-        Some(RoomAsk {
+        let ask = RoomAsk {
             room: self.name.clone(),
             wanted: vec![],
             range: Some(RoomRange {
@@ -1650,7 +1877,9 @@ impl HeldRoom {
                 before: RoomKey::LAST,
             }),
             most,
-        })
+        };
+        self.asking.since = Some(Open::of(&ask, peers));
+        Some(ask)
     }
 
     // ------------------------------------------------ the notes made since
@@ -1686,18 +1915,24 @@ impl HeldRoom {
             at_ms: self.ceiling.unwrap_or(0),
             ..FIRST
         };
+        // The first ask is open for each peer it goes to.
+        let asked = Gave {
+            open: Some(RoomKey::LAST),
+            pages: 0,
+            newest: None,
+        };
+        let peers = 0..peers.min(ROOM_ASK_PEERS);
         self.round = Some(Round {
             after,
-            peers: peers.min(ROOM_ASK_PEERS),
-            gave: BTreeMap::new(),
+            gave: peers.map(|from| (from, asked)).collect(),
         });
         Some(self.notes_ask(after, RoomKey::LAST))
     }
 
-    /// An answer was taken at `now_ms`, and nothing of it is by a writer
-    /// the caller does not know: what it is to the round. `took`: what
-    /// became of its notes. If it answers an ask of the round, by a peer
-    /// asked, it is counted for that peer; the ceiling rises if the peer
+    /// An answer to the ask of the round that was open for peer `from`
+    /// was taken at `now_ms`, and nothing of it is by a writer the caller
+    /// does not know: what it is to the round. `took`: what became of its
+    /// notes. It is counted for that peer; the ceiling rises if the peer
     /// is done; and what is answered here is the next ask for that peer,
     /// if it may hold more.
     fn round_took(
@@ -1709,11 +1944,6 @@ impl HeldRoom {
         now_ms: u64,
     ) -> Option<RoomAsk> {
         let range = ask.range?;
-        let round = self.round.as_mut()?;
-        let of_round = ask.most == 0 && range.after == Some(round.after) && from < round.peers;
-        if !of_round {
-            return None;
-        }
         // Of the notes it gave that stand inside what was asked: the
         // lowest place, and the time of the newest that is believed. (No
         // other note was judged, and no other counts for anything.)
@@ -1728,15 +1958,22 @@ impl HeldRoom {
                 newest = newest.max(Some(at.at_ms));
             }
         }
+        let round = self.round.as_mut()?;
         let after = round.after;
-        let gave = round.gave.entry(from).or_default();
-        if !gave.before.is_some_and(|counted| counted <= range.before) {
-            gave.pages += 1;
-            gave.before = Some(range.before);
-        }
+        let gave = round.gave.get_mut(&from)?;
+        gave.pages += 1;
         gave.newest = gave.newest.max(newest);
+        // A FULL ANSWER: the peer is asked on under the lowest note it
+        // gave that was asked for (which stands under where this ask
+        // ended), unless it was asked as often as a round asks one peer.
+        let full = answer.notes.len() >= MAX_ANSWER_NOTES;
+        let on = full && gave.pages < ROOM_NOTE_PAGES;
+        gave.open = lowest.filter(|_| on);
         let gave = *gave;
-        if answer.notes.len() < MAX_ANSWER_NOTES {
+        if let Some(lowest) = gave.open {
+            return Some(self.notes_ask(after, lowest));
+        }
+        if !full {
             // THE PEER IS DONE: the ceiling rises to the newest believed
             // note it gave, or to the time this answer is taken at if
             // that is earlier, less the judge's window. (A note that had
@@ -1748,16 +1985,8 @@ impl HeldRoom {
             if !self.ceiling.is_some_and(|ceiling| ceiling >= to) {
                 self.ceiling = Some(to);
             }
-            return None;
         }
-        // A FULL ANSWER: the peer is asked on under the lowest note it
-        // gave that was asked for (which stands under where this ask
-        // ended), unless it was asked as often as a round asks one peer.
-        let lowest = lowest?;
-        if gave.pages >= ROOM_NOTE_PAGES {
-            return None;
-        }
-        Some(self.notes_ask(after, lowest))
+        None
     }
 
     // ------------------------------------------------------- answering
@@ -1885,12 +2114,14 @@ impl HeldRoom {
 
     /// The answer of peer number `from` (of the peers the ask went to) to
     /// an ask this value made: the caller hands the ask back with it.
+    /// ONLY AN ANSWER TO AN ASK THAT IS OPEN IS TAKEN, of a peer the ask
+    /// went to, once: of any other, nothing ([`Why::NotAsked`]).
     /// `writer`: what the caller read of an author, by its account and
     /// key version, for a record's date, and of the block a line names
     /// as what its work starts from (the last number; 0 for a note)
-    /// ([`Reads`]; none: it knows nothing of it yet). Of an
-    /// answer to an ask for notes alone, what became of it says the next
-    /// ask for that same peer ([`AnswerTook::more`]). See the module.
+    /// ([`Reads`]; none: it knows nothing of it yet). What became of it
+    /// may say the next ask for that same peer ([`AnswerTook::more`]).
+    /// See the module.
     pub fn take_answer<W: Into<Reads>>(
         &mut self,
         ask: &RoomAsk,
@@ -1902,35 +2133,31 @@ impl HeldRoom {
         let head = self.head();
         let mut writes = Writes::default();
         self.end_lines(now_ms, &mut writes);
-        let ours = ask.room == self.name && answer.room == self.name;
-        let wanted = |id: &Id| ours && ask.wanted.contains(id);
-        let range = ask.range.filter(|_| ours);
+        let kind = self.opened(ask, from).filter(|_| answer.room == self.name);
+        let Some(kind) = kind else {
+            let left = |records: usize| vec![Outcome::Left(Why::NotAsked); records];
+            return AnswerTook {
+                notes: left(answer.notes.len()),
+                lines: left(answer.lines.len()),
+                writes: self.close(head, writes),
+                more: None,
+            };
+        };
+        let wanted = |id: &Id| ask.wanted.contains(id);
+        let range = ask.range;
         // An ask for notes alone: its stretch is of the notes, by their
         // places, and no line is asked for by it.
-        let notes_alone = ask.most == 0;
-        // Whether it answers the request that stands: the ask below the
-        // floor, by a peer asked that was not counted yet.
-        let missing = self.missing(now_ms);
-        let below = RoomRange {
-            after: None,
-            before: self.floor.unwrap_or(RoomKey::LAST),
-        };
+        let notes_alone = kind == Kind::Notes;
+        // This peer's own ask for what lies below the place it was asked
+        // down to: nothing of it is in the floor's order. And whether it
+        // is an ask for what lies below at all.
+        let own = kind == Kind::Lower;
+        let lower = range.filter(|_| matches!(kind, Kind::Below | Kind::Lower));
         // Whether its range begins at the floor or above it: what it gives
         // from its newest end then comes down to the floor in order.
         let down = |range: &RoomRange| !self.floor.is_some_and(|floor| range.before < floor);
-        // Whether it answers this peer's own ask for what lies below the
-        // place it was asked down to: nothing of it is in the floor's
-        // order. And whether it is an ask for what lies below at all.
-        let lower = range.filter(|range| range.after.is_none() && !notes_alone);
-        let own = lower.is_some_and(|range| {
-            range != below && self.down.get(&from) == Some(&range.before)
-        });
-        let lower = lower.filter(|range| own || *range == below);
         let from_floor = range.filter(down).filter(|_| !notes_alone && !own);
-        let request = self.asking(&missing).and_then(|noted| noted.request);
-        let counts = range == Some(below)
-            && request
-                .is_some_and(|(asked, counted)| from < asked.peers && counted & (1 << from) == 0);
+        let floor = self.floor;
         let mut unknown = false;
         let mut notes = vec![];
         for note in &answer.notes {
@@ -1984,23 +2211,6 @@ impl HeldRoom {
                 }
             });
         }
-        // Counted: as one that gave, or said where the room starts, or
-        // had nothing.
-        let kept = notes
-            .iter()
-            .chain(&lines)
-            .any(|what| *what == Outcome::Kept);
-        if let Some((asked, counted)) = self.asking.request.as_mut().filter(|_| counts && !unknown)
-        {
-            *counted |= 1 << from;
-            if kept {
-                asked.gave += 1;
-            } else if answer.start {
-                asked.start += 1;
-            } else {
-                asked.empty += 1;
-            }
-        }
         // IN THEIR TURN: the lines inside such a range that were not asked
         // for by their ids, and of a first answer not the one its pin note
         // names. The floor comes down to the lowest of them that is held.
@@ -2028,22 +2238,53 @@ impl HeldRoom {
                 }
             }
         }
+        // COUNTED, once the caller knows of every writer in it: its peer
+        // has answered this ask. For the request: as one that brought the
+        // floor down, or said where the room starts, or had nothing below
+        // (whatever else it brought).
+        if !unknown {
+            match kind {
+                Kind::Below => {
+                    let came_down = self.floor != floor;
+                    if let Some((open, asked)) = self.asking.below.as_mut() {
+                        open.answered(from);
+                        if came_down {
+                            asked.gave += 1;
+                        } else if answer.start {
+                            asked.start += 1;
+                        } else {
+                            asked.empty += 1;
+                        }
+                    }
+                }
+                Kind::Gap | Kind::Since => {
+                    let open = match kind {
+                        Kind::Gap => self.asking.gap.as_mut(),
+                        _ => self.asking.since.as_mut(),
+                    };
+                    if let Some(open) = open {
+                        open.answered(from);
+                    }
+                }
+                Kind::Lower | Kind::Notes => {}
+            }
+        }
         // ASKED DOWN TO: the lowest line that an answer to an ask for what
         // lies below gave in its turn is not held (the floor did not reach
         // it), or the ask was this peer's own. What lies below that line
         // is asked of this peer, and of no other.
         let mut lower_ask = None;
         if let Some(range) = lower.filter(|_| !unknown) {
+            let asked_to = self.down.get(&from).and_then(|ask| ask.range);
             let lowest = in_turn(range).into_iter().min();
             let on = lowest.filter(|lowest| {
                 let held = self.ids.get(&lowest.id) == Some(lowest);
-                let further = !self.down.get(&from).is_some_and(|asked| asked <= lowest);
+                let further = !asked_to.is_some_and(|asked| asked.before <= *lowest);
                 (own || !held) && further && self.edge.is_none() && !self.spent(from)
             });
             match on {
                 Some(lowest) => {
-                    self.down.insert(from, lowest);
-                    lower_ask = Some(RoomAsk {
+                    let next = RoomAsk {
                         room: self.name.clone(),
                         wanted: vec![],
                         range: Some(RoomRange {
@@ -2051,7 +2292,9 @@ impl HeldRoom {
                             before: lowest,
                         }),
                         most: ask.most,
-                    });
+                    };
+                    self.down.insert(from, next.clone());
+                    lower_ask = Some(next);
                 }
                 // (This peer's own ask brought nothing more: it is over.)
                 None if own => {
@@ -2060,26 +2303,16 @@ impl HeldRoom {
                 None => {}
             }
         }
-        // A gap's ask that left the newest gap as it was: it is passed
-        // over. And the pinned message was asked for by its id.
-        let missing = self.missing(now_ms);
-        let passed = self.asking(&missing).and_then(|noted| noted.passed);
-        if let Some(asked) = range.filter(|_| !unknown) {
-            if self.gap(now_ms, passed) == Some(asked) {
-                self.noting(missing.clone()).passed = Some(asked.before);
+        let mut more = lower_ask;
+        if !unknown {
+            // What an ask that is over came to: a gap passed over, ids
+            // asked for in vain.
+            self.settle(now_ms);
+            // The round of asking for notes.
+            if notes_alone {
+                more = self.round_took(ask, answer, from, &notes, now_ms);
             }
         }
-        if let Some(id) = self.pinned.message.filter(|id| wanted(id) && !unknown) {
-            self.noting(missing).pin = Some(id);
-        }
-        // The round of asking for notes: counted, like everything above,
-        // only once the caller knows of every writer in the answer.
-        let more = if ours && !unknown {
-            self.round_took(ask, answer, from, &notes, now_ms)
-        } else {
-            None
-        };
-        let more = more.or(lower_ask);
         AnswerTook {
             notes,
             lines,

@@ -9,9 +9,7 @@ mod common;
 use chat_client_plugin::talk::{self, Answered, Read, Said};
 use chat_core::clear::{make_room_line, room_line_id, sign_room_line};
 use chat_core::held::{Outcome, Reads, Why, Writer};
-use chat_core::room::{
-    Arrival, Dropped, Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN,
-};
+use chat_core::room::{Dropped, Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
 use chat_core::{Id, Identity};
@@ -96,15 +94,17 @@ fn id(line: &RoomLine) -> Id {
     room_line_id(&line.line).unwrap()
 }
 
-/// A device takes a line as history, long after it was written.
+/// A device takes a line as it is written: at the line's own time.
 fn takes(device: &Peer, line: &RoomLine) -> (Outcome, bool) {
     let (line, by) = (line.clone(), anybody(line.line.author, 1, 0, 0).unwrap());
+    let now = line.line.at_ms;
     device
-        .on(move |host| host.run(async move { talk::take_line(&line, &by, Arrival::History, LATER).await }))
+        .on(move |host| host.run(async move { talk::take_line(&line, &by, now).await }))
         .unwrap()
 }
 
-/// When history is read in these tests: an hour after the lines.
+/// When pages are read and peers are asked in these tests: an hour after
+/// the lines.
 const LATER: u64 = NOW + 3_600_000;
 
 fn opens(device: &Peer, name: &RoomName, keep: u32, made_here: bool) -> bool {
@@ -162,7 +162,7 @@ fn what_a_device_keeps_of_a_room_is_sealed_and_is_the_room_again_when_the_plugin
         let (taking, by) = (next.clone(), reads("bob"));
         let took = alice.on(move |host| {
             let now = NOW + n as u64 * 1000;
-            host.run(async move { talk::take_line(&taking, &by, Arrival::Live, now).await })
+            host.run(async move { talk::take_line(&taking, &by, now).await })
         });
         assert_eq!(took, Ok((Outcome::Kept, true)), "{n}");
         made.push(next);
@@ -211,7 +211,7 @@ fn what_a_device_keeps_of_a_room_is_sealed_and_is_the_room_again_when_the_plugin
     for n in 7..=10u16 {
         assert_eq!(
             takes(&alice, &line("carol", &lobby, n, &[])),
-            (Outcome::Kept, false)
+            (Outcome::Kept, true)
         );
     }
     let read = page(&alice, &lobby, 0);
@@ -243,13 +243,13 @@ fn a_room_over_its_bound_pushes_nothing_out_of_another_room() {
     let (lobby, other) = (room("lobby"), room("other"));
     assert!(opens(&alice, &lobby, 4, false) && opens(&alice, &other, 4, false));
     for n in 1..=4u16 {
-        assert_eq!(takes(&alice, &line("bob", &lobby, n, &[])), (Outcome::Kept, false));
+        assert_eq!(takes(&alice, &line("bob", &lobby, n, &[])), (Outcome::Kept, true));
     }
     let before = page(&alice, &lobby, 0);
     assert_eq!(before.lines.len(), 4);
     // Forty lines in the other room, each claiming the largest image: 10 MiB claimed against a bound of 4.
     for n in 1..=40u16 {
-        assert_eq!(takes(&alice, &pictured("carol", &other, n)), (Outcome::Kept, false));
+        assert_eq!(takes(&alice, &pictured("carol", &other, n)), (Outcome::Kept, true));
     }
     assert_eq!(
         texts(&page(&alice, &other, 0)),
@@ -284,7 +284,7 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
         let parents: Vec<Id> = last.into_iter().collect();
         let next = line("carol", &lobby, n, &parents);
         last = Some(id(&next));
-        assert_eq!(takes(&alice, &next), (Outcome::Kept, false));
+        assert_eq!(takes(&alice, &next), (Outcome::Kept, true));
     }
     // Bob comes with nothing. What his device asks goes to alice's, her answer comes back, and he asks on
     // until there is nothing to ask: no more than an answer's worth of lines at a time.
@@ -346,6 +346,55 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     assert_eq!(page(&bob, &lobby, 0).lines, hers.lines);
 }
 
+/// What was written before reaches a device in an answer to an ask the
+/// device made, and by no other door. A line dated in the past that comes
+/// by itself is out of its time; an answer to an ask the device did not
+/// make brings nothing in; and the answer to its own ask is taken once.
+#[test]
+fn a_line_dated_in_the_past_comes_only_in_an_answer_to_an_ask_of_this_device() {
+    let world = World::new();
+    let bob = world.member("bob");
+    let lobby = room("lobby");
+    assert!(opens(&bob, &lobby, 16, false));
+    let old = line("carol", &lobby, 1, &[]);
+    // By itself, an hour after its date.
+    let (taking, by) = (old.clone(), reads("carol"));
+    let alone = bob.on(move |host| host.run(async move { talk::take_line(&taking, &by, LATER).await }));
+    assert_eq!(alone, Ok((Outcome::Dropped(Dropped::OutOfTime), false)));
+    // In an answer to an ask that the device did not make: a peer chose "everything" for itself.
+    let everything = RoomAsk {
+        room: lobby.clone(),
+        wanted: vec![],
+        range: Some(RoomRange::ALL),
+        most: 64,
+    };
+    let answer = RoomAnswer {
+        room: lobby.clone(),
+        notes: vec![],
+        lines: vec![old.clone()],
+        whole: true,
+        start: true,
+    };
+    let take = |ask: &RoomAsk| {
+        let (ask, answer) = (ask.clone(), answer.clone());
+        bob.on(move |host| {
+            host.run(async move { Ok(talk::take_answer(&ask, &answer, 0, LATER, anybody).await?.lines) })
+        })
+    };
+    assert_eq!(take(&everything), Ok(vec![Outcome::Left(Why::NotAsked)]));
+    assert_eq!(page(&bob, &lobby, 1).lines.len(), 0);
+    // A peer comes and the device asks: a device that holds nothing asks for everything. The answer to
+    // that ask is taken, and a second answer to it is not.
+    let name = lobby.clone();
+    let asks = bob
+        .on(move |host| host.run(async move { talk::peer_came(&name, 0, 1, LATER, 64).await }))
+        .unwrap();
+    assert!(asks.contains(&everything));
+    assert_eq!(take(&everything), Ok(vec![Outcome::Kept]));
+    assert_eq!(take(&everything), Ok(vec![Outcome::Left(Why::NotAsked)]));
+    assert_eq!(texts(&page(&bob, &lobby, 1)), ["line 1"]);
+}
+
 /// The room is judged, changed and written by one call at a time, so a
 /// writer's rate is read and written between any two of its lines: eleven
 /// lines of one writer that reach a device at once are ten taken and one
@@ -368,13 +417,13 @@ fn calls_that_change_a_room_take_their_turns() {
             for line in &lines[..10] {
                 let (line, by) = (line.clone(), reads("bob"));
                 psibase_client_plugin::spawn(async move {
-                    let took = talk::take_line(&line, &by, Arrival::Live, now).await?;
+                    let took = talk::take_line(&line, &by, now).await?;
                     assert_eq!(took, (Outcome::Kept, true));
                     Ok(())
                 });
             }
             let (line, by) = (lines[10].clone(), reads("bob"));
-            host.run(async move { talk::take_line(&line, &by, Arrival::Live, now).await })
+            host.run(async move { talk::take_line(&line, &by, now).await })
         }
     });
     assert_eq!(last, Ok((Outcome::Dropped(Dropped::TooFast), false)));
@@ -456,7 +505,8 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     let banned = talk::Chain { banned: true, member: false, ..chain };
     assert_eq!(now(&banned), Some((false, true, 1_700_000_000_000)));
     // THE HELD ROOM, handed that: alice's delete of another's line, dated into her time in the seat, is
-    // taken by a device that comes after the seat was taken away; one dated after it is refused.
+    // taken by a device that comes after the seat was taken away; one dated after it is refused. (The
+    // device comes and asks for the notes made since: the two are a peer's answer to that ask.)
     let world = World::new();
     let device = world.member("bob");
     let lobby = room("lobby");
@@ -478,7 +528,7 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     };
     let (kept, refused) = (note(in_seat, 1), note(after, 2));
     let took = device.on({
-        let policy = policy.clone();
+        let (policy, name) = (policy.clone(), lobby.clone());
         move |host| {
             host.run(async move {
                 let chain = talk::Chain {
@@ -489,14 +539,17 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
                     banned: false,
                     start: None,
                 };
-                let mut took = vec![];
-                for note in [kept, refused] {
-                    let Reads::Writer(by) = talk::reads(&chain, alice, note.note.at_ms) else {
-                        panic!("the log reaches both");
-                    };
-                    took.push(talk::take_note(&note, &by, Arrival::History, LATER).await?.0);
-                }
-                Ok(took)
+                let asks = talk::peer_came(&name, 0, 1, LATER, 64).await?;
+                let since = asks.iter().find(|ask| ask.most == 0).expect("the notes are asked for");
+                let answer = RoomAnswer {
+                    room: name.clone(),
+                    notes: vec![kept, refused],
+                    lines: vec![],
+                    whole: true,
+                    start: false,
+                };
+                let read = |author, _version, at_ms, _block| talk::reads(&chain, author, at_ms);
+                Ok(talk::take_answer(since, &answer, 0, LATER, read).await?.notes)
             })
         }
     });
@@ -567,7 +620,7 @@ fn a_line_written_where_the_room_asks_for_work_carries_it() {
     // Another device: handed no block it takes nothing; handed the block the line names, it takes the line.
     let take = |line: &RoomLine, by: Writer| {
         let line = line.clone();
-        bob.on(move |host| host.run(async move { talk::take_line(&line, &by, Arrival::Live, NOW).await }))
+        bob.on(move |host| host.run(async move { talk::take_line(&line, &by, NOW).await }))
             .unwrap()
     };
     assert_eq!(take(&own, asked(None)), (Outcome::Dropped(Dropped::NoWork), false));
