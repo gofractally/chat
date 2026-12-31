@@ -1121,3 +1121,45 @@ fn a_room_read_for_one_account_is_no_room_of_the_account_that_signs_in() {
     assert_eq!(hers.unwrap(), ["line 1", "line 2"]);
     assert_eq!((opened, his), (Ok(true), Ok(vec![])));
 }
+
+// ------------------------------------------------------- a room is closed
+
+/// THE DEVICE STOPS KEEPING A ROOM: its rows are removed, every one, and
+/// nothing of it stays in memory. Another room's rows stay. Opened again
+/// the room is new here, and holds nothing.
+#[test]
+fn a_room_that_is_closed_leaves_no_row_and_another_rooms_rows_stay() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let (lobby, other) = (room("lobby"), room("other"));
+    assert!(opens(&alice, &lobby, 8, true));
+    assert!(opens(&alice, &other, 8, false));
+    for n in 1..=3u16 {
+        assert_eq!(takes(&alice, &line("bob", &lobby, n, &[])), (Outcome::Kept, true));
+        assert_eq!(takes(&alice, &line("carol", &other, n, &[])), (Outcome::Kept, true));
+    }
+    // A head and three lines a room.
+    assert_eq!(kept(&alice, b"lobby").0, 8);
+    let before = page(&alice, &other, 0);
+    let closes = |device: &Peer, name: &RoomName| {
+        let name = name.clone();
+        device.on(move |host| host.run(async move { talk::close(&name).await }))
+    };
+    let reads = |device: &Peer, name: &RoomName| {
+        let name = name.clone();
+        device.on(move |host| host.run(async move { talk::page(&name, 0, LATER, WAIT).await }))
+    };
+    assert_eq!(closes(&alice, &lobby), Ok(true));
+    // Its four rows are gone, and nothing of it is read. Closed again: it was not kept.
+    assert_eq!(kept(&alice, b"lobby").0, 4);
+    assert!(reads(&alice, &lobby).is_err());
+    assert_eq!(closes(&alice, &lobby), Ok(false));
+    assert_eq!(page(&alice, &other, 0), before);
+    // The same after the plugin starts again. Opened again, the room is new and holds nothing.
+    let alice = world.restart(alice);
+    assert!(reads(&alice, &lobby).is_err());
+    assert_eq!(page(&alice, &other, 0), before);
+    assert!(opens(&alice, &lobby, 8, false));
+    assert!(page(&alice, &lobby, 0).lines.is_empty());
+    assert_eq!(kept(&alice, b"lobby").0, 5);
+}

@@ -21,7 +21,7 @@
 //! past that comes by itself is out of its time, by the judge.
 //!
 //! WHAT IS KEPT. SLOTS, in one order, by ([`RoomKey`]) the line's time
-//! (its milliseconds, then its counter) and then its id; at most `keep` of them (handed in at making, at least 2).
+//! (its milliseconds, then its counter) and then its id; at most `keep` of them (handed in at making, and held to at least 2 and at most `ROOM_KEEP`).
 //! A slot is a LINE; or GONE, a line that was taken back: its text is not
 //! in the value from that call on, the slot keeps its place and holds the
 //! delete note; or ENDED, a line whose end has come: its place and its id
@@ -399,8 +399,8 @@ use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomImage, RoomKept,
     RoomKey, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow,
     RoomRowWhat,
-    MAX_ANSWER_NOTES, MAX_ROOM_PARENTS, MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_LIVE_WINDOW_MS,
-    ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
+    MAX_ANSWER_NOTES, MAX_ROOM_PARENTS, MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_KEEP,
+    ROOM_LIVE_WINDOW_MS, ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
 use std::cmp::Reverse;
@@ -810,12 +810,14 @@ const FIRST: RoomKey = RoomKey {
 
 impl HeldRoom {
     /// A room of which nothing is held yet, and its first row. `keep`: the
-    /// most slots, and the most marks; at least 2 (`ROOM_KEEP` is the
-    /// caller's default). `made_here`: this device made the room.
+    /// most slots, and the most marks of each set. IT IS HELD TO AT LEAST
+    /// 2 AND AT MOST `ROOM_KEEP`, whatever the caller says: every bound
+    /// of the value is a number of `keep`, and that is what makes each
+    /// of them a constant. `made_here`: this device made the room.
     pub fn new(name: RoomName, keep: u32, made_here: bool) -> (HeldRoom, Writes) {
         let room = HeldRoom {
             name,
-            keep: keep.max(2),
+            keep: keep.clamp(2, ROOM_KEEP),
             made_here,
             slots: BTreeMap::new(),
             marks: BTreeMap::new(),
@@ -853,13 +855,31 @@ impl HeldRoom {
     }
 
     /// The value again, from the rows written for the room `name`; rows of
-    /// other rooms are passed over. None: the room has no head among them.
+    /// other rooms are passed over. None: the room has no head among them,
+    /// or THE ROWS ARE NOT ROWS THIS VALUE WROTE: a head that says more
+    /// than a room keeps or uses; a row numbered above what the head
+    /// says; two rows of one number, or of one place; a head that is not
+    /// row 0, or another row that is; more slots, or more marks of a
+    /// set, than the room keeps. (They are the device's own sealed rows.
+    /// What is read of them is held to the value's bounds all the same:
+    /// no count here is taken on a row's word.)
     pub fn from_rows(name: &RoomName, rows: impl IntoIterator<Item = RoomRow>) -> Option<HeldRoom> {
         let rows: Vec<RoomRow> = rows.into_iter().filter(|row| row.room == *name).collect();
         let head = rows.iter().find_map(|row| match &row.what {
             RoomRowWhat::Head(head) => Some(head.clone()),
             _ => None,
         })?;
+        let keeps = head.keep == head.keep.clamp(2, ROOM_KEEP);
+        if !keeps || head.top > head.keep.saturating_mul(3).saturating_add(2) {
+            return None;
+        }
+        let mut numbers = BTreeSet::new();
+        for row in &rows {
+            let is_head = matches!(row.what, RoomRowWhat::Head(_));
+            if is_head != (row.n == 0) || row.n > head.top || !numbers.insert(row.n) {
+                return None;
+            }
+        }
         let (mut room, _) = HeldRoom::new(name.clone(), head.keep, head.made_here);
         room.edge = head.edge;
         room.floor = head.floor;
@@ -886,30 +906,47 @@ impl HeldRoom {
             room.free.remove(&row.n);
             match row.what {
                 RoomRowWhat::Head(_) => {}
+                // (One slot a line's id, and so one a place.)
                 RoomRowWhat::Line(kept) => {
+                    if room.ids.insert(kept.key.id, kept.key).is_some() {
+                        return None;
+                    }
                     room.ends.extend(kept.end.map(|end| (end, kept.key)));
-                    room.ids.insert(kept.key.id, kept.key);
                     room.line_stands(kept.key, &kept.line.line);
                     room.slots
                         .insert(kept.key, (row.n, Slot::Line(kept.line, kept.end)));
                 }
                 RoomRowWhat::Gone(gone) => {
-                    room.ids.insert(gone.key.id, gone.key);
+                    if room.ids.insert(gone.key.id, gone.key).is_some() {
+                        return None;
+                    }
                     room.notes.insert(gone.note_id);
                     room.slots
                         .insert(gone.key, (row.n, Slot::Gone(gone.note_id, gone.note)));
                 }
                 RoomRowWhat::Ended(key) => {
-                    room.ids.insert(key.id, key);
+                    if room.ids.insert(key.id, key).is_some() {
+                        return None;
+                    }
                     room.slots.insert(key, (row.n, Slot::Ended));
                 }
+                // (One mark of a line in each set.)
                 RoomRowWhat::Mark(mark) => {
+                    let set = (mark.key.id, own_delete(&mark.note));
+                    if room.marked.contains_key(&set) || room.marks.contains_key(&mark.key) {
+                        return None;
+                    }
                     room.notes.insert(mark.note_id);
                     room.mark_stands(mark.key, &mark.note);
                     room.marks
                         .insert(mark.key, (row.n, mark.note_id, mark.note));
                 }
             }
+        }
+        let keep = room.keep as usize;
+        let marks = room.righted.len().max(room.owned.len());
+        if room.slots.len() > keep || marks > keep {
+            return None;
         }
         Some(room)
     }

@@ -51,9 +51,14 @@ pub const MAX_ROOM_WANTED: usize = 64;
 pub const MAX_ANSWER_LINES: usize = 64;
 pub const MAX_ANSWER_NOTES: usize = 65;
 pub const MAX_ROOM_ANSWER: usize = MAX_FRAME - 64;
-/// The slots a device keeps of a room, and as many marks, unless its
-/// caller says another number (`crate::held`).
+/// The slots a device keeps of a room, and as many marks of each of
+/// their two sets, unless its caller says a smaller number: NO ROOM IS
+/// KEPT LARGER (`crate::held`, which holds what it is handed to this).
 pub const ROOM_KEEP: u32 = 2000;
+/// The highest number a row of a kept room can have: a row a slot, a
+/// row a mark of each of the two sets, and the two that a call puts
+/// before it drops others.
+pub const ROOM_ROWS: u32 = 3 * ROOM_KEEP + 2;
 /// The writers of a room a device keeps a rate for at once.
 pub const ROOM_RATES: usize = 4096;
 /// The peers whose answers a held room counts for one asking

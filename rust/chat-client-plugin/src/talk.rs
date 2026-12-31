@@ -12,7 +12,12 @@
 //!   highest in use, which is never more than three times what the room
 //!   keeps and two. What one call says to write is written together, or
 //!   not at all ([`Batch`]).
-//! - MEMORY. A room that was read stays in memory; the store is what is
+//! - HOW MUCH. A room keeps at most `chat_core::wire::ROOM_KEEP` slots,
+//!   whatever its caller asks for ([`open`]): the value holds what it
+//!   is handed to that. The device stops keeping a room by [`close`],
+//!   which removes its rows and takes it out of memory.
+//! - MEMORY. A room that was read stays in memory until it is closed,
+//!   another account signs in or the device is locked; the store is what is
 //!   true. IT IS KEPT THERE BY WHOSE IT IS AND ITS NAME ([`Place`]): the
 //!   rows of a room are one account's, sealed under its seed, and a
 //!   room read for one account is never found by a call of another.
@@ -88,7 +93,7 @@ use chat_core::keys::{Key, PinnedKey};
 use chat_core::room::{Earlier, Standing, Start, WorkAsked};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
-    RoomRow, RoomRowWhat, RoomWork,
+    RoomRow, RoomRowWhat, RoomWork, ROOM_ROWS,
 };
 use chat_core::work::Work;
 use chat_core::{Id, Identity};
@@ -310,8 +315,9 @@ async fn change<R>(room: &RoomName, call: impl FnOnce(&mut HeldRoom) -> (R, Writ
 
 // -------------------------------------------------------------- the calls
 
-/// The device keeps the room from now on, at most `keep` slots of it
-/// (`chat_core::wire::ROOM_KEEP` is the default). `made_here`: this device
+/// The device keeps the room from now on, at most `keep` slots of it:
+/// AT MOST `chat_core::wire::ROOM_KEEP`, and at least 2, whatever the
+/// caller says (`HeldRoom::new` holds it there). `made_here`: this device
 /// made the room. Whether it is new here: of a room that is kept already
 /// nothing changes.
 pub async fn open(room: &RoomName, keep: u32, made_here: bool) -> Result<bool> {
@@ -328,6 +334,40 @@ pub async fn open(room: &RoomName, keep: u32, made_here: bool) -> Result<bool> {
     write(&identity, room, writes).await?;
     ROOMS.with(|rooms| rooms.borrow_mut().insert(place_of(&identity, room), held));
     Ok(true)
+}
+
+/// THE DEVICE KEEPS THE ROOM NO LONGER: every row of it is removed, in
+/// one write, and nothing of it stays in memory. Whether it was kept.
+/// (The rows are removed by their numbers, up to the highest that the
+/// room's head says and never beyond what a room can use; of a head that
+/// cannot be read, every number a room can use. So a room whose rows are
+/// not what was written is closed like any other, and can be opened
+/// anew.)
+pub async fn close(room: &RoomName) -> Result<bool> {
+    identity()?;
+    let _turn = Wait.await;
+    let identity = identity()?;
+    let name = room.as_str();
+    let Some(head) = store::get::<Talk>(&identity, &store::key_talk(name, 0)).await? else {
+        return Ok(false);
+    };
+    let said = match wire::unpack_exact::<RoomRow>(&head).map(|row| row.what) {
+        Ok(RoomRowWhat::Head(head)) => head.top,
+        _ => ROOM_ROWS,
+    };
+    // (Out of memory first: if the write does not come back, the room is
+    // read again from its rows.)
+    let place = place_of(&identity, room);
+    ROOMS.with(|rooms| rooms.borrow_mut().remove(&place));
+    let mut batch = Batch::new();
+    for n in 0..=said.min(ROOM_ROWS) {
+        batch = batch.erase::<Talk>(&store::place::<Talk>(&identity, &store::key_talk(name, n)));
+    }
+    if batch.commit().await? {
+        Ok(true)
+    } else {
+        Err(broken())
+    }
 }
 
 /// A line reached this device AS IT WAS WRITTEN. `room`: THE ROOM IT

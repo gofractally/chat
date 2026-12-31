@@ -1064,6 +1064,128 @@ fn a_line_that_was_held_and_taken_back_never_returns_whatever_comes_after() {
     }
 }
 
+/// `keep` IS HELD TO A CONSTANT, whatever the caller says: every bound of
+/// the value is a number of it. And ROWS THAT THE VALUE DID NOT WRITE make
+/// no room: what is read of a store is held to the value's own bounds,
+/// and no count is taken on a row's word.
+#[test]
+fn the_most_a_room_keeps_is_a_constant_and_rows_the_value_did_not_write_make_no_room() {
+    let kept = |keep: u32| match &HeldRoom::new(lobby().clone(), keep, false).0.rows()[0].what {
+        RoomRowWhat::Head(head) => head.keep,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        [kept(0), kept(2), kept(512), kept(ROOM_KEEP), kept(ROOM_KEEP + 1), kept(u32::MAX)],
+        [2, 2, 512, ROOM_KEEP, ROOM_KEEP, ROOM_KEEP]
+    );
+    assert_eq!(ROOM_ROWS, 3 * ROOM_KEEP + 2);
+    // A DEVICE THAT KEEPS FOUR SLOTS, full: four lines, a mark by a right and a member's own mark.
+    let (alice, carol) = (who(1), who(3));
+    let mut device = Device::new(4, false);
+    let lines: Vec<RoomLine> = (1..=4).map(|n| line(&alice, n, THEN + n as u64 * S, &[])).collect();
+    for line in &lines {
+        device.line(line, &reads(&alice, 0), History, NOW);
+    }
+    let never = line(&alice, 9, THEN + 9 * S, &[]);
+    device.note(&delete(&carol, NOW, [7; 16]), &reads(&carol, RIGHT_DELETE), Live, NOW);
+    device.note(&own_delete(&alice, NOW, &never), &reads(&alice, 0), Live, NOW);
+    assert_eq!((device.kinds(), device.marks()), ("head line line line line mark mark".into(), (1, 1)));
+    let rows = device.stored();
+    let made = |rows: &[RoomRow]| HeldRoom::from_rows(lobby(), rows.to_vec()).map(|room| room.rows());
+    assert_eq!(made(&rows), Some(rows.clone()));
+    // What each row is, to write rows that are not the value's.
+    let head = |change: &dyn Fn(&mut RoomHead)| {
+        let mut rows = rows.clone();
+        match &mut rows[0].what {
+            RoomRowWhat::Head(head) => change(head),
+            other => panic!("{other:?}"),
+        }
+        rows
+    };
+    let with = |n: u32, row: &RoomRow| {
+        let mut rows = rows.clone();
+        rows.push(RoomRow { n, ..row.clone() });
+        rows
+    };
+    let top = device.head().top;
+    assert_eq!(top, 6);
+    // A fifth line, of a place of its own, as a row; and a mark of each set more than the room keeps.
+    let fifth = line(&alice, 5, THEN + 5 * S, &[]);
+    let slot = RoomRow {
+        room: lobby().clone(),
+        n: top + 1,
+        what: RoomRowWhat::Line(RoomKept {
+            key: key(&fifth),
+            line: fifth.clone(),
+            end: None,
+        }),
+    };
+    let mark = |n: u32, note: RoomNote, of: Id| RoomRow {
+        room: lobby().clone(),
+        n,
+        what: RoomRowWhat::Mark(RoomGone {
+            key: RoomKey {
+                at_ms: note.note.at_ms,
+                tick: note.note.tick,
+                id: of,
+            },
+            note_id: note_id(&note),
+            note,
+        }),
+    };
+    let more_marks = |own: bool| {
+        let mut rows = head(&|head| head.top = 12);
+        for n in 1..=4u8 {
+            let other = line(&alice, 20 + n as u16, THEN + (20 + n as u64) * S, &[]);
+            let note = match own {
+                true => own_delete(&alice, NOW + n as u64, &other),
+                false => delete(&carol, NOW + n as u64, id(&other)),
+            };
+            rows.push(mark(top + n as u32, note, id(&other)));
+        }
+        rows
+    };
+    for (what, rows) in [
+        // THE HEAD SAYS MORE THAN A ROOM KEEPS OR USES, or less than two.
+        ("keeps more than the most", head(&|head| head.keep = ROOM_KEEP + 1)),
+        ("keeps one", head(&|head| head.keep = 1)),
+        ("a top above what its keep can use", head(&|head| head.top = 3 * 4 + 3)),
+        ("a top as of the largest number", head(&|head| head.top = u32::MAX)),
+        // A `top` UNDER A ROW'S NUMBER: the head says 5, and a row is numbered 6.
+        ("a top under a row's number", head(&|head| head.top = top - 1)),
+        // TWO ROWS OF ONE NUMBER, and a second head; a head that is not row 0.
+        ("two rows of one number", with(2, &rows[3])),
+        ("two heads", with(0, &rows[0])),
+        ("a head that is not row 0", with(top + 1, &rows[0])),
+        ("a slot as row 0", with(0, &slot)),
+        // MORE SLOTS THAN IT KEEPS, and more marks of either set.
+        ("five slots of four", {
+            let mut rows = head(&|head| head.top = top + 1);
+            rows.push(slot.clone());
+            rows
+        }),
+        ("five marks by a right", more_marks(false)),
+        ("five marks of members' own", more_marks(true)),
+        // TWO ROWS OF ONE PLACE: the same line twice, under two numbers; and so a mark.
+        ("one line as two rows", {
+            let mut rows = head(&|head| head.top = top + 1);
+            rows.push(RoomRow { n: top + 1, ..rows[1].clone() });
+            rows
+        }),
+        ("one mark as two rows", {
+            let mut rows = head(&|head| head.top = top + 1);
+            rows.push(RoomRow { n: top + 1, ..rows[5].clone() });
+            rows
+        }),
+    ] {
+        assert_eq!(made(&rows), None, "{what}");
+    }
+    // (What the rows say within those bounds is taken: a head that says a top above the rows in use, as
+    // the value's own head does after rows were dropped under it.)
+    let roomy = head(&|head| head.top = 3 * 4 + 2);
+    assert!(made(&roomy).is_some());
+}
+
 #[test]
 fn the_value_made_again_from_the_rows_written_is_the_value() {
     let people = [who(1), who(2), who(3)];
@@ -1230,18 +1352,26 @@ fn a_rate_is_kept_for_4096_writers_at_once_and_history_takes_no_place_there() {
             id: Identity::from_seed(&seed, CHAIN),
         }
     };
-    // (It keeps every line of this test: nothing here is dropped for the bound.)
+    // (The room keeps as many slots as any room does, which is fewer than the writers here. Every record of
+    // this test is dated a millisecond after the one before it: each is the newest when it comes, so none is
+    // left for the bound, and the oldest slots leave, which is nothing to a writer's rate.)
     let many: u16 = 4096;
-    let mut device = Device::new(3 * many as u32, false);
+    let mut device = Device::new(ROOM_KEEP, false);
+    let mut records = 0u64;
+    let mut after = |from: u64| {
+        records += 1;
+        from + records
+    };
     // HISTORY HAS NO RATE and takes no place: a line each of 4096 writers, and one more writes live.
     let mut took = vec![];
     for n in 1..=many {
         let who = by_seed(n);
-        took.push(device.line(&line(&who, n, NOW - S, &[]), &reads(&who, 0), History, NOW));
+        let old = line(&who, n, after(NOW - 60 * S), &[]);
+        took.push(device.line(&old, &reads(&who, 0), History, NOW));
     }
     let places = device.room.on_account();
     let last = by_seed(many + 1);
-    took.push(device.line(&line(&last, 1, NOW, &[]), &reads(&last, 0), Live, NOW));
+    took.push(device.line(&line(&last, 1, after(NOW), &[]), &reads(&last, 0), Live, NOW));
     assert!(
         took.iter().rev().skip(1).all(|took| *took == (KEPT, false))
             && took[many as usize] == (KEPT, true),
@@ -1253,14 +1383,16 @@ fn a_rate_is_kept_for_4096_writers_at_once_and_history_takes_no_place_there() {
     // are not taken and not passed on. As history its line is taken.
     for n in 1..many {
         let who = by_seed(n);
-        device.line(&line(&who, 9000, NOW, &[]), &reads(&who, 0), Live, NOW);
+        let live = line(&who, 9000, after(NOW), &[]);
+        assert_eq!(device.line(&live, &reads(&who, 0), Live, NOW), (KEPT, true), "{n}");
     }
     let late = by_seed(many);
     let by = reads(&late, 0);
-    let (x, y) = (line(&late, 9001, NOW, &[]), line(&late, 9002, NOW, &[]));
+    // (`y` is dated after every record of this test: it comes last.)
+    let (x, y) = (line(&late, 9001, after(NOW), &[]), line(&late, 9002, NOW + 30 * S, &[]));
     let full = [
         device.line(&x, &by, Live, NOW),
-        device.note(&own_delete(&late, NOW, &y), &by, Live, NOW),
+        device.note(&own_delete(&late, after(NOW), &y), &by, Live, NOW),
         device.line(&x, &by, History, NOW),
     ];
     // THE BOUND: 4096 writers are on account, and the history line took no place there.
@@ -1270,8 +1402,8 @@ fn a_rate_is_kept_for_4096_writers_at_once_and_history_takes_no_place_there() {
     // eleventh is too fast.
     let mut more = vec![];
     for n in 2..=11 {
-        more.push(device.line(&line(&last, n, NOW, &[]), &reads(&last, 0), Live, NOW));
-        more.push(device.line(&line(&late, 9100 + n, NOW, &[]), &by, Live, NOW));
+        more.push(device.line(&line(&last, n, after(NOW), &[]), &reads(&last, 0), Live, NOW));
+        more.push(device.line(&line(&late, 9100 + n, after(NOW), &[]), &by, Live, NOW));
     }
     let as_said: Vec<(Outcome, bool)> = (2..=11)
         .flat_map(|n| {
