@@ -327,6 +327,15 @@ impl Policy {
         })
     }
 
+    /// THE TIME OF THE NEWEST CHANGE THIS LOG HOLDS, in milliseconds;
+    /// with none, the time the log reaches back to. From it on, what is
+    /// read for a date ([`Policy::at`]) is what stands now
+    /// ([`Policy::now`]): a record that its writer made by what stands
+    /// now is read so where it is dated no earlier.
+    pub fn changed_ms(&self) -> u64 {
+        self.log.last().map_or(self.since_ms, |entry| entry.at_ms)
+    }
+
     /// The packed record, for the chain's row.
     pub fn pack(&self) -> Vec<u8> {
         psio::to_pssz(self)
@@ -509,6 +518,36 @@ mod tests {
     /// the entry holds the seats after it. (Once each seat given or taken
     /// was an entry: one call that changed sixteen took a quarter of the
     /// log, and four of them cut off everything written before.)
+    #[test]
+    fn from_the_newest_change_on_what_is_read_for_a_date_is_what_stands_now() {
+        const PIN: u32 = 16;
+        let mut policy = Policy::new(MADE, OWNER);
+        // No change yet: the room's making.
+        assert_eq!(policy.changed_ms(), MADE);
+        assert_eq!(seat(&mut policy, MADE + H3, ALICE, PIN), Ok(true));
+        assert_eq!(policy.changed_ms(), MADE + H3);
+        // A change that changes nothing is none, and the interval of the rate is in no log.
+        assert_eq!(seat(&mut policy, MADE + 2 * H3, ALICE, PIN), Ok(false));
+        assert_eq!(policy.set_every(5000), Ok(true));
+        assert_eq!(policy.changed_ms(), MADE + H3);
+        let waits = settings(true, 600, 0, 0);
+        assert_eq!(policy.set(MADE + 3 * H3, waits, Creator), Ok(true));
+        let newest = policy.changed_ms();
+        assert_eq!(newest, MADE + 3 * H3);
+        // IT IS WHERE THE READING OF A DATE TURNS INTO THE READING OF NOW: a record dated then is read by what
+        // stands now, and one dated a millisecond before by what stood before.
+        assert_eq!(policy.now().0, waits);
+        assert_eq!(policy.at(ALICE, newest), stood(waits, PIN));
+        assert_eq!(policy.at(ALICE, newest - 1), stood(settings(false, 0, 0, 0), PIN));
+        // A full log folds its oldest changes into the base: the newest change is the newest still.
+        for n in 0..POLICY_LOG as u64 + 3 {
+            let at = MADE + (4 + n) * H3;
+            assert_eq!(policy.set(at, settings(false, n as u32, 0, 0), Creator), Ok(true));
+            assert_eq!(policy.changed_ms(), at);
+        }
+        assert!(policy.since_ms > MADE);
+    }
+
     #[test]
     fn one_change_of_the_seats_is_one_place_however_many_seats_it_changes() {
         let mut policy = Policy::new(MADE, OWNER);

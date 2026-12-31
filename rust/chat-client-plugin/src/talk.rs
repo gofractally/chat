@@ -81,6 +81,19 @@
 //! refuses an effort other than 0 until the chain's read of a final
 //! block's id is built.
 //!
+//! AN OWN LINE IS DATED NO EARLIER THAN THE CHAIN LETS IT STAND
+//! ([`write_line`]). The judge reads a record by what stood at its own
+//! date, and a device's clock may be behind the chain's: a line dated
+//! five seconds before its writer joined is the line of one who had not
+//! joined, on every device and for good. So the writer keeps the judge's
+//! rule on its own records ([`own_floor`]): no earlier than the room's
+//! making; no earlier than the newest change of the room's policy, from
+//! which on what is read for a date is what stands now; and no earlier
+//! than the writer's joining and the wait the room asks. WHERE THAT DATE
+//! LIES FURTHER AHEAD OF THE CLOCK THAN THE JUDGE'S WINDOW, NOTHING IS
+//! WRITTEN. Within the window the line is dated ahead of the device's
+//! clock, as the judge lets any writer date one.
+//!
 //! No clock runs here either: every call is handed the time, and a room
 //! asks its peers when one comes ([`peer_came`]), never by a timer.
 
@@ -93,7 +106,7 @@ use chat_core::keys::{Key, PinnedKey};
 use chat_core::room::{Earlier, Standing, Start, WorkAsked};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
-    RoomRow, RoomRowWhat, RoomWork, ROOM_ROWS,
+    RoomRow, RoomRowWhat, RoomWork, ROOM_LIVE_WINDOW_MS, ROOM_ROWS,
 };
 use chat_core::work::Work;
 use chat_core::{Id, Identity};
@@ -427,6 +440,35 @@ pub async fn take_note(
     .await
 }
 
+/// THE EARLIEST DATE AN OWN LINE OF AN ACCOUNT MAY CARRY, by what the
+/// chain says now, in milliseconds. The judge reads a line by what stood
+/// at the line's date, and its writer makes it by what stands now. So:
+/// NO EARLIER THAN THE ROOM'S MAKING, AND THAN THE NEWEST CHANGE OF THE
+/// ROOM'S POLICY (a wait or admins-only set or lifted, work asked, a
+/// seat given), from which on what is read for a date is what stands
+/// now; AND NO EARLIER THAN THE ACCOUNT'S JOINING AND THE WAIT the room
+/// asks for now. In the network's own room there is neither joining nor
+/// wait ([`membership`]).
+fn own_floor(chain: &Chain) -> u64 {
+    let made_ms = u64::from(chain.made_s) * 1000;
+    let floor = made_ms.max(chain.policy.changed_ms());
+    let (_, joined_s, wait_s) = membership(chain, chain.policy.now().0.wait_s);
+    floor.max(u64::from(joined_s) * 1000 + u64::from(wait_s) * 1000)
+}
+
+/// The date an own record is given at `now_ms`: the clock's, and no
+/// earlier than `floor` ([`own_floor`]). WHERE THE FLOOR LIES FURTHER
+/// AHEAD OF THE CLOCK THAN THE JUDGE'S WINDOW, NOTHING IS WRITTEN: every
+/// device would refuse the record, as one out of its time.
+fn dated(floor: u64, now_ms: u64) -> Result<u64> {
+    if floor > now_ms.saturating_add(ROOM_LIVE_WINDOW_MS) {
+        return Err(Error::new(
+            "this account writes nothing in that room yet: its wait there is not over",
+        ));
+    }
+    Ok(now_ms.max(floor))
+}
+
 /// A line of the user's own, written now: dated and naming as the room
 /// says (`HeldRoom::to_write`), signed with the chat key, and taken as any
 /// other line is. `author_version`: the version of the user's key row
@@ -434,6 +476,11 @@ pub async fn take_note(
 /// in it now, from which what the judge is handed is made FOR THE DATE
 /// THE LINE IS GIVEN ([`reads`]). The line, to be handed to the
 /// neighbours if it was kept and passed on.
+///
+/// ITS DATE is the clock handed in, AND NO EARLIER THAN WHAT THE CHAIN
+/// SAYS LETS A LINE OF THIS ACCOUNT STAND ([`own_floor`]): a device's
+/// clock may be behind the chain's. Where that lies further ahead than
+/// the judge's window, nothing is written.
 ///
 /// WHERE THE ROOM ASKS FOR WORK (the effort in force at the line's
 /// date), the work is done here, over the line as it will be signed and
@@ -452,7 +499,8 @@ pub async fn write_line(
 ) -> Result<(RoomLine, Outcome, bool)> {
     let identity = identity()?;
     let nonce = rand::bytes::<16>()?;
-    let write = look(room, |held| held.to_write(now_ms)).await?;
+    let at_ms = dated(own_floor(chain), now_ms)?;
+    let write = look(room, |held| held.to_write(at_ms)).await?;
     let Reads::Writer(by) = reads(chain, author, author_version, write.at_ms) else {
         return Err(Error::new(
             "the chain does not say what holds for a line of this account written now",
@@ -715,6 +763,18 @@ fn pinned(account: Account, row: &KeyRow) -> Option<PinnedKey> {
     })
 }
 
+/// Whether the account is a member of the room, the time it joined in
+/// seconds, and the wait that applies to it, where the room's settings
+/// say a wait of `wait_s`. As the chain's rows say; and OF THE NETWORK'S
+/// OWN ROOM, which has no member rows: a member from the room's making,
+/// with no wait ([`reads`]).
+fn membership(chain: &Chain, wait_s: u32) -> (bool, u32, u32) {
+    match chain.room.as_str() == chat_wire::DEFAULT_ROOM {
+        true => (true, chain.made_s, 0),
+        false => (chain.member, chain.joined_s, wait_s),
+    }
+}
+
 /// WHAT THE JUDGE IS HANDED for a record of `account` dated `at_ms`
 /// that names `version` of its author's keys: THE KEYS OF THAT VERSION,
 /// in force or earlier, and for an earlier one the time it was replaced
@@ -749,11 +809,7 @@ pub fn reads(chain: &Chain, account: Account, version: u32, at_ms: u64) -> Reads
     let Stood::Stood(stood) = chain.policy.at(account, at_ms) else {
         return Reads::BeyondReach;
     };
-    let everyone = chain.room.as_str() == chat_wire::DEFAULT_ROOM;
-    let (member, joined_s, wait_s) = match everyone {
-        true => (true, chain.made_s, 0),
-        false => (chain.member, chain.joined_s, stood.settings.wait_s),
-    };
+    let (member, joined_s, wait_s) = membership(chain, stood.settings.wait_s);
     Reads::Writer(Writer {
         room: chain.room.clone(),
         at_ms,

@@ -1230,3 +1230,195 @@ fn a_room_that_is_closed_leaves_no_row_and_another_rooms_rows_stay() {
     assert!(page(&alice, &lobby, 0).lines.is_empty());
     assert_eq!(kept(&alice, b"lobby").0, 5);
 }
+
+// ------------------------------------------- the date of an own record
+
+/// What the chain says of a room of these tests, and of whoever writes
+/// in it: when the room was made, and when each of them joined.
+#[derive(Clone)]
+struct Rows {
+    room: RoomName,
+    policy: Policy,
+    made_s: u32,
+    joined_s: u32,
+}
+
+impl Rows {
+    fn of(&self, user: &str) -> talk::Chain<'_> {
+        talk::Chain {
+            made_s: self.made_s,
+            joined_s: self.joined_s,
+            ..chain(&self.policy, &self.room, user)
+        }
+    }
+}
+
+/// Each of these devices keeps the room as the chain says it was made.
+fn open_as_made(devices: [&Peer; 2], rows: &Rows) {
+    for device in devices {
+        let (name, made_s) = (rows.room.clone(), rows.made_s);
+        let open = move |host: &mut common::Host| {
+            host.run(async move { talk::open(&name, 16, false, made_s).await })
+        };
+        assert_eq!(device.on(open), Ok(true));
+    }
+}
+
+/// `user` writes a line on its device, whose clock says `now`.
+fn writes(
+    device: &Peer,
+    user: &'static str,
+    rows: &Rows,
+    now: u64,
+) -> Result<(RoomLine, Outcome, bool), String> {
+    let rows = rows.clone();
+    device.on(move |host| {
+        host.run(async move {
+            let said = Said {
+                text: "mine".into(),
+                ..Said::default()
+            };
+            talk::write_line(&rows.room, account(user), 1, &rows.of(user), now, said).await
+        })
+    })
+}
+
+/// A device whose clock says `now` is handed a line of `user` as it is
+/// written, with what the chain says for the line's own date.
+fn judges(device: &Peer, rows: &Rows, line: &RoomLine, user: &'static str, now: u64) -> (Outcome, bool) {
+    let (rows, line) = (rows.clone(), line.clone());
+    let took = device.on(move |host| {
+        host.run(async move {
+            let read = talk::reads(&rows.of(user), account(user), 1, line.line.at_ms);
+            let Reads::Writer(by) = read else {
+                panic!("{read:?}")
+            };
+            talk::take_line(&rows.room, &line, &by, now).await
+        })
+    });
+    took.unwrap()
+}
+
+/// A line of `user` dated `at_ms`, whatever any clock says: its text is
+/// "by hand" and the number.
+fn by_hand(user: &str, room: &RoomName, n: u8, at_ms: u64) -> RoomLine {
+    let text = format!("by hand {n}");
+    make_room_line(&identity(user), room, [n; 16], account(user), 1, at_ms, 0, &text, None, &[]).unwrap()
+}
+
+/// AN OWN LINE IS DATED NO EARLIER THAN THE CHAIN LETS IT STAND. A
+/// device's clock may be behind the chain's, and the judge reads a line
+/// by what stood at the line's own date: dated by a clock that is five
+/// seconds slow, the first line of one who has just joined is the line of
+/// one who had not joined, on every device and for good. So a line of
+/// the user's own is dated no earlier than the writer's joining and the
+/// room's wait, than the room's making, and than the newest change of
+/// the room's policy. Where that lies further ahead than the judge's
+/// window, nothing is written.
+#[test]
+fn an_own_line_is_dated_no_earlier_than_the_chain_lets_it_stand() {
+    const MADE_S: u32 = ((NOW - 3_600_000) / 1000) as u32;
+    const NOW_S: u32 = (NOW / 1000) as u32;
+    let made = u64::from(MADE_S) * 1000;
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let dropped = |why: Dropped| (Outcome::Dropped(why), false);
+
+    // THE JOINING. She joined in the block of NOW, and her clock is five seconds behind the chain's.
+    let joined = Rows {
+        room: room("joined"),
+        policy: Policy::new(made, account("dave")),
+        made_s: MADE_S,
+        joined_s: NOW_S,
+    };
+    open_as_made([&alice, &bob], &joined);
+    let (own, what, pass_on) = writes(&alice, "alice", &joined, NOW - 5000).unwrap();
+    assert_eq!((own.line.at_ms, own.line.tick, what, pass_on), (NOW, 0, Outcome::Kept, true));
+    // Dated by her clock, the line is one of somebody who had not joined; as it was written, it is taken.
+    let slow = by_hand("alice", &joined.room, 1, NOW - 5000);
+    assert_eq!(judges(&bob, &joined, &slow, "alice", NOW + 100), dropped(Dropped::Waiting));
+    assert_eq!(judges(&bob, &joined, &own, "alice", NOW + 100), (Outcome::Kept, true));
+    // Her next line, a second later by her clock, stands after the first.
+    let (next, what, _) = writes(&alice, "alice", &joined, NOW - 4000).unwrap();
+    assert_eq!((next.line.at_ms, next.line.tick, what), (NOW, 1, Outcome::Kept));
+    assert_eq!(next.line.parents, [id(&own)]);
+    // And when her clock has passed her joining, a line is dated by her clock.
+    let (later, ..) = writes(&alice, "alice", &joined, NOW + 7000).unwrap();
+    assert_eq!((later.line.at_ms, later.line.tick), (NOW + 7000, 0));
+
+    // THE WAIT. The room asks whoever joins to wait ten minutes, and she joined nine and a half minutes ago:
+    // the wait ends in thirty seconds, which is within the judge's window.
+    let mut asks = Policy::new(made, account("dave"));
+    let ten_minutes = Settings {
+        wait_s: 600,
+        ..Settings::default()
+    };
+    asks.set(made + 1000, ten_minutes, By::Creator).unwrap();
+    let waits = Rows {
+        room: room("waits"),
+        policy: asks,
+        made_s: MADE_S,
+        joined_s: NOW_S - 570,
+    };
+    open_as_made([&alice, &bob], &waits);
+    let (own, what, _) = writes(&alice, "alice", &waits, NOW).unwrap();
+    assert_eq!((own.line.at_ms, what), (NOW + 30_000, Outcome::Kept));
+    let early = by_hand("alice", &waits.room, 2, NOW);
+    assert_eq!(judges(&bob, &waits, &early, "alice", NOW), dropped(Dropped::Waiting));
+    assert_eq!(judges(&bob, &waits, &own, "alice", NOW), (Outcome::Kept, true));
+    // FURTHER AHEAD THAN THE JUDGE'S WINDOW, NOTHING IS WRITTEN. She joined five minutes ago: the wait ends
+    // in five minutes. To the millisecond: two minutes before its end she writes, dated at its end.
+    let far = Rows {
+        room: room("far"),
+        joined_s: NOW_S - 300,
+        ..waits.clone()
+    };
+    open_as_made([&alice, &bob], &far);
+    let ends = NOW + 300_000;
+    let rows_before = kept(&alice, b"far").0;
+    for clock in [NOW, ends - ROOM_LIVE_WINDOW_MS - 1] {
+        assert!(writes(&alice, "alice", &far, clock).is_err());
+    }
+    assert!(page(&alice, &far.room, 0).lines.is_empty());
+    assert_eq!(kept(&alice, b"far").0, rows_before);
+    let (own, what, _) = writes(&alice, "alice", &far, ends - ROOM_LIVE_WINDOW_MS).unwrap();
+    assert_eq!((own.line.at_ms, what), (ends, Outcome::Kept));
+
+    // THE ROOM'S MAKING. The network's own room, where nobody joins, was made in the block of NOW, and her
+    // clock is three seconds behind. Dated by her clock the line would be older than the room: nothing the
+    // chain says reaches that date.
+    let own_room = Rows {
+        room: room(chat_wire::DEFAULT_ROOM),
+        policy: Policy::new(NOW, account("dave")),
+        made_s: NOW_S,
+        joined_s: 0,
+    };
+    open_as_made([&alice, &bob], &own_room);
+    let (own, what, _) = writes(&alice, "alice", &own_room, NOW - 3000).unwrap();
+    assert_eq!((own.line.at_ms, what), (NOW, Outcome::Kept));
+    assert_eq!(judges(&bob, &own_room, &own, "alice", NOW), (Outcome::Kept, true));
+    let before = talk::reads(&own_room.of("alice"), account("alice"), 1, NOW - 3000);
+    assert!(matches!(before, Reads::BeyondReach), "{before:?}");
+
+    // THE NEWEST CHANGE OF THE POLICY. The room was for its administrators alone until the block of NOW; her
+    // clock is two seconds behind. Dated by her clock, her line is one written while only they wrote.
+    let mut lifted = Policy::new(made, account("dave"));
+    let admins_only = Settings {
+        admins_only: true,
+        ..Settings::default()
+    };
+    lifted.set(made + 1000, admins_only, By::Creator).unwrap();
+    lifted.set(NOW, Settings::default(), By::Creator).unwrap();
+    let lifted = Rows {
+        room: room("lifted"),
+        policy: lifted,
+        made_s: MADE_S,
+        joined_s: MADE_S + 60,
+    };
+    open_as_made([&alice, &bob], &lifted);
+    let (own, what, _) = writes(&alice, "alice", &lifted, NOW - 2000).unwrap();
+    assert_eq!((own.line.at_ms, what), (NOW, Outcome::Kept));
+    let slow = by_hand("alice", &lifted.room, 3, NOW - 2000);
+    assert_eq!(judges(&bob, &lifted, &slow, "alice", NOW), dropped(Dropped::AdminsOnly));
+    assert_eq!(judges(&bob, &lifted, &own, "alice", NOW), (Outcome::Kept, true));
+}
