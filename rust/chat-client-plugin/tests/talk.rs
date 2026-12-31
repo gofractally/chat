@@ -13,7 +13,7 @@ use chat_core::room::{Dropped, Earlier, Start, WorkAsked, RIGHT_DELETE, RIGHT_PI
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
 use chat_core::{Id, Identity};
-use chat_wire::policy::{Policy, Settings};
+use chat_wire::policy::{By, Policy, Seat, Settings, POLICY_DAY_MS};
 use common::{account, seed, Peer, World, Writing, CHAIN_ID};
 use std::future::Future;
 use std::task::{Context, Waker};
@@ -484,9 +484,13 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         timer_s: 3600,
         effort: 0,
     };
-    policy.set(made + 60_000, closed).unwrap();
-    policy.seat(made + 120_000, alice, EVERY_RIGHT).unwrap();
-    policy.seat(made + 180_000, alice, 0).unwrap();
+    let seat = |account: Account| Seat {
+        account,
+        rights: EVERY_RIGHT,
+    };
+    policy.set(made + 60_000, closed, By::Creator).unwrap();
+    policy.set_seats(made + 120_000, &[seat(owner), seat(alice)], By::Creator).unwrap();
+    policy.set_seats(made + 180_000, &[seat(owner)], By::Creator).unwrap();
     policy.set_every(5000).unwrap();
     let chain = talk::Chain {
         room: &lobby,
@@ -595,10 +599,12 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         }
     });
     assert_eq!(took, Ok(vec![Outcome::Kept, Outcome::Dropped(Dropped::NoRight)]));
-    // AFTER 64 MORE CHANGES the log reaches her time in the seat no longer: her delete could not be checked.
+    // AFTER 64 MORE CHANGES (three hours apart, from a day later on: a room is changed no faster) the log
+    // reaches her time in the seat no longer: her delete could not be checked.
     let mut later = policy.clone();
     for n in 1..=POLICY_LOG as u32 {
-        later.set(made + 180_000 + n as u64, Settings { timer_s: n, ..closed }).unwrap();
+        let at = made + POLICY_DAY_MS + u64::from(n) * 3 * 3_600_000;
+        later.set(at, Settings { timer_s: n, ..closed }, By::Creator).unwrap();
     }
     let chain = talk::Chain { policy: &later, ..chain };
     assert!(matches!(talk::reads(&chain, alice, in_seat), Reads::BeyondReach));
@@ -606,7 +612,7 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     // THE EFFORT OF THE WORK is read for the record's date as the other settings are, and the block the
     // caller read for the line is handed on as it is.
     let mut asks = policy.clone();
-    asks.set(made + 240_000, Settings { effort: 9, ..closed }).unwrap();
+    asks.set(made + 240_000, Settings { effort: 9, ..closed }, By::Creator).unwrap();
     let block = Start {
         block: 7,
         id: [1; 32],
@@ -677,7 +683,7 @@ fn a_line_written_where_the_room_asks_for_work_carries_it() {
         effort: 5,
         ..Settings::default()
     };
-    asking.set(1, effort).unwrap();
+    asking.set(1, effort, By::Creator).unwrap();
     // What the chain says of alice there, with the block the caller read for the line.
     fn asked<'a>(policy: &'a Policy, name: &'a RoomName, start: Option<Start>) -> talk::Chain<'a> {
         talk::Chain {

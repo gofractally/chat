@@ -19,6 +19,23 @@
 //! devices that come later off from older history: an act of the room's
 //! government.
 //!
+//! THE LOG ALWAYS REACHES BACK AT LEAST EIGHT DAYS before its newest
+//! change, or to the room's making. Two rules hold it there:
+//! - ONE CALL TAKES ONE PLACE. A change of the seats is one entry that
+//!   holds THE SEATS AFTER IT, all of them ([`Change::Seats`]), however
+//!   many it gives and takes: sixteen seats changed at once are one
+//!   place, not sixteen.
+//! - A CHANGE THAT WOULD TAKE A PLACE IS REFUSED WHERE
+//!   [`POLICY_PLACES_A_DAY`] PLACES WERE TAKEN IN THE 24 HOURS BEFORE IT
+//!   ([`Refused::TooOften`]). So any nine changes lie more than a day
+//!   apart, and the 64 of a full log more than eight days.
+//!
+//! OF THOSE PLACES, AN ADMINISTRATOR THAT IS NOT THE ROOM'S CREATOR TAKES
+//! ONE ONLY WHERE FEWER THAN [`POLICY_PLACES_OF_OTHERS`] WERE TAKEN: the
+//! rest are the creator's alone ([`By`]). Without that, one administrator
+//! could take every place of every day, and the creator could never take
+//! its seat away: the creator always has a place left to do it.
+//!
 //! ONE LOG, ONE REACH, for the settings and for the seats together. A
 //! note is never dated before the line it speaks of (the held room
 //! refuses one that is), so a delete that the log does not reach never
@@ -28,8 +45,9 @@
 //! THE LOG HOLDS ONLY WHAT HISTORY READS: admins-only, the wait, the
 //! timer, the effort of the work, and the seats (who held which rights).
 //! THE INTERVAL OF THE WRITERS' RATE IS IN NO LOG: no history is ever
-//! judged by it, and it is the setting turned most often. A change that
-//! changes nothing takes no place either.
+//! judged by it, and it is the setting turned most often. It takes no
+//! place and is never refused as too often. A change that changes
+//! nothing takes no place either.
 //!
 //! The rule is here once, as pure functions: the service applies a change
 //! with them and a device reads with them. Nothing here reads a chain or
@@ -41,6 +59,14 @@ use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 
 /// The changes a room's log holds: the newest this many.
 pub const POLICY_LOG: usize = 64;
+/// The places of the log that are taken in any 24 hours, at most.
+pub const POLICY_PLACES_A_DAY: usize = 8;
+/// Of them, the places taken by administrators that are not the room's
+/// creator: such a one takes a place only where fewer than this were
+/// taken in the 24 hours before.
+pub const POLICY_PLACES_OF_OTHERS: usize = 4;
+/// Those 24 hours, in milliseconds.
+pub const POLICY_DAY_MS: u64 = 24 * 3600 * 1000;
 /// Every right there is: what an administrator holds. (The chain keeps a
 /// room's administrators and no separate rights.)
 pub const EVERY_RIGHT: u32 = u32::MAX;
@@ -52,8 +78,9 @@ pub const MAX_EVERY_MS: u32 = 3_600_000;
 /// The most effort a room asks of a line's work: so many leading zero
 /// bits of the work's digest. 0: no work is asked.
 pub const MAX_EFFORT: u32 = 40;
-/// The most bytes of a packed [`Policy`].
-pub const MAX_POLICY: usize = 4096;
+/// The most bytes of a packed [`Policy`]: sixteen seats, and 64 changes
+/// that may each hold sixteen seats (15,554 bytes as it is packed now).
+pub const MAX_POLICY: usize = 16 * 1024;
 
 /// What a line is judged by, beside its writer's standing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
@@ -77,20 +104,38 @@ pub struct Seat {
     pub rights: u32,
 }
 
+/// The seats of a room, all of them: at most `MAX_ADMINS`, each account
+/// once, none with no rights, in the order of the accounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub struct Seats {
+    #[psio(max = 16)]
+    pub seats: Vec<Seat>,
+}
+
 /// What one entry of the log changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
 pub enum Change {
     /// The settings in force from then on.
     Settings(Settings),
-    /// A seat given, changed, or taken away.
-    Seat(Seat),
+    /// THE SEATS FROM THEN ON, all of them: one call that gives and takes
+    /// many seats is one change.
+    Seats(Seats),
 }
 
 /// One change, and the time from which it holds, in milliseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
 pub struct Entry {
     pub at_ms: u64,
     pub what: Change,
+}
+
+/// Who asks for a change that takes a place in the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// The room's creator.
+    Creator,
+    /// Another of its administrators.
+    Admin,
 }
 
 /// A room's policy as the chain keeps it.
@@ -134,8 +179,12 @@ pub enum Refused {
     /// A wait over `MAX_WAIT_S`, an effort over `MAX_EFFORT` or an
     /// interval over `MAX_EVERY_MS`.
     OverBound,
-    /// One seat more than a room has (`MAX_ADMINS`).
+    /// More seats than a room has (`MAX_ADMINS`).
     Full,
+    /// It would take a place in the log, and as many places were taken
+    /// in the 24 hours before it as may be: `POLICY_PLACES_A_DAY`, or
+    /// `POLICY_PLACES_OF_OTHERS` for one that is not the room's creator.
+    TooOften,
 }
 
 impl Policy {
@@ -154,14 +203,9 @@ impl Policy {
     }
 
     fn apply(settings: &mut Settings, seats: &mut Vec<Seat>, what: &Change) {
-        match *what {
-            Change::Settings(next) => *settings = next,
-            Change::Seat(seat) => {
-                seats.retain(|held| held.account != seat.account);
-                if seat.rights != 0 {
-                    seats.push(seat);
-                }
-            }
+        match what {
+            Change::Settings(next) => *settings = *next,
+            Change::Seats(next) => seats.clone_from(&next.seats),
         }
     }
 
@@ -190,15 +234,32 @@ impl Policy {
         }
     }
 
-    /// The settings are these from `at_ms` on. Whether anything changed:
-    /// settings that are in force already take no place in the log.
-    pub fn set(&mut self, at_ms: u64, settings: Settings) -> Result<bool, Refused> {
+    /// Whether `by` may take one more place at `at_ms`: fewer were taken
+    /// in the 24 hours before it than `by` may take there.
+    fn place(&self, at_ms: u64, by: By) -> Result<(), Refused> {
+        let recent = |entry: &&Entry| entry.at_ms.saturating_add(POLICY_DAY_MS) > at_ms;
+        let taken = self.log.iter().filter(recent).count();
+        let most = match by {
+            By::Creator => POLICY_PLACES_A_DAY,
+            By::Admin => POLICY_PLACES_OF_OTHERS,
+        };
+        match taken < most {
+            true => Ok(()),
+            false => Err(Refused::TooOften),
+        }
+    }
+
+    /// The settings are these from `at_ms` on, by `by`'s wish. Whether
+    /// anything changed: settings that are in force already take no place
+    /// in the log, and are never refused as too often.
+    pub fn set(&mut self, at_ms: u64, settings: Settings, by: By) -> Result<bool, Refused> {
         if settings.wait_s > MAX_WAIT_S || settings.effort > MAX_EFFORT {
             return Err(Refused::OverBound);
         }
         if self.now().0 == settings {
             return Ok(false);
         }
+        self.place(at_ms, by)?;
         self.log(at_ms, Change::Settings(settings));
         Ok(true)
     }
@@ -214,18 +275,30 @@ impl Policy {
         Ok(changed)
     }
 
-    /// `account` holds these rights from `at_ms` on (0: its seat is taken
-    /// away). Whether anything changed.
-    pub fn seat(&mut self, at_ms: u64, account: Account, rights: u32) -> Result<bool, Refused> {
-        let seats = self.now().1;
-        let held = seats.iter().find(|seat| seat.account == account);
-        if held.map_or(0, |seat| seat.rights) == rights {
-            return Ok(false);
+    /// THE SEATS ARE THESE from `at_ms` on, by `by`'s wish: all of them,
+    /// each account's rights (one named with no rights holds no seat; of
+    /// an account named twice the first naming holds). ONE CHANGE, however
+    /// many seats it gives and takes: its entry holds the seats after it.
+    /// Whether anything changed: seats that are held already take no
+    /// place, and are never refused as too often.
+    pub fn set_seats(&mut self, at_ms: u64, seats: &[Seat], by: By) -> Result<bool, Refused> {
+        let mut next: Vec<Seat> = vec![];
+        for seat in seats {
+            if seat.rights != 0 && !next.iter().any(|named| named.account == seat.account) {
+                next.push(*seat);
+            }
         }
-        if held.is_none() && seats.len() >= MAX_ADMINS {
+        next.sort_by_key(|seat| seat.account);
+        if next.len() > MAX_ADMINS {
             return Err(Refused::Full);
         }
-        self.log(at_ms, Change::Seat(Seat { account, rights }));
+        let mut held = self.now().1;
+        held.sort_by_key(|seat| seat.account);
+        if held == next {
+            return Ok(false);
+        }
+        self.place(at_ms, by)?;
+        self.log(at_ms, Change::Seats(Seats { seats: next }));
         Ok(true)
     }
 
@@ -268,9 +341,12 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use By::{Admin, Creator};
 
     const MADE: u64 = 1_700_000_000_000;
     const S: u64 = 1000;
+    /// Three hours: changes this far apart are never too often.
+    const H3: u64 = 3 * 3600 * S;
     const OWNER: Account = 1;
     const ALICE: Account = 2;
 
@@ -287,13 +363,32 @@ mod tests {
         Read::Stood(Stood { settings, rights })
     }
 
+    /// The creator gives `account` these rights at `at_ms` (0: takes its
+    /// seat away): the seats as they are, but for that one.
+    fn seat(policy: &mut Policy, at_ms: u64, account: Account, rights: u32) -> Result<bool, Refused> {
+        let mut seats = policy.now().1;
+        seats.retain(|seat| seat.account != account);
+        seats.push(Seat { account, rights });
+        policy.set_seats(at_ms, &seats, Creator)
+    }
+
+    /// The owner and these accounts, each with every right.
+    fn seated(accounts: std::ops::Range<Account>) -> Vec<Seat> {
+        let all = std::iter::once(OWNER).chain(accounts);
+        all.map(|account| Seat {
+            account,
+            rights: EVERY_RIGHT,
+        })
+        .collect()
+    }
+
     #[test]
     fn a_change_holds_from_its_own_time_on_and_what_was_before_it_is_still_read() {
         let mut policy = Policy::new(MADE, OWNER);
         let open = Settings::default();
         let closed = settings(true, 60, 3600, 0);
-        assert_eq!(policy.set(MADE + 10 * S, closed), Ok(true));
-        assert_eq!(policy.set(MADE + 20 * S, open), Ok(true));
+        assert_eq!(policy.set(MADE + 10 * S, closed, Creator), Ok(true));
+        assert_eq!(policy.set(MADE + 20 * S, open, Creator), Ok(true));
         assert_eq!(
             [
                 policy.at(ALICE, MADE),
@@ -317,15 +412,16 @@ mod tests {
         assert_eq!(policy.at(ALICE, MADE - 1), Read::BeyondReach);
         // Settings that are in force already take no place; nor does a time that runs back move anything
         // before the change before it.
-        assert_eq!((policy.set(MADE + 30 * S, open), policy.log.len()), (Ok(false), 2));
-        assert_eq!(policy.set(MADE + 5 * S, closed), Ok(true));
+        assert_eq!((policy.set(MADE + 30 * S, open, Creator), policy.log.len()), (Ok(false), 2));
+        assert_eq!(policy.set(MADE + 5 * S, closed, Creator), Ok(true));
         assert_eq!(policy.log[2].at_ms, MADE + 20 * S);
         // What a room may not ask.
         let over = [settings(false, MAX_WAIT_S + 1, 0, 0), settings(false, 0, 0, MAX_EFFORT + 1)];
         for settings in over {
-            assert_eq!(policy.set(MADE + 40 * S, settings), Err(Refused::OverBound));
+            assert_eq!(policy.set(MADE + 40 * S, settings, Creator), Err(Refused::OverBound));
         }
-        assert_eq!(policy.set(MADE + 40 * S, settings(false, MAX_WAIT_S, u32::MAX, MAX_EFFORT)), Ok(true));
+        let most = settings(false, MAX_WAIT_S, u32::MAX, MAX_EFFORT);
+        assert_eq!(policy.set(MADE + 40 * S, most, Creator), Ok(true));
     }
 
     /// The interval is the setting turned most often, and no history is
@@ -336,7 +432,7 @@ mod tests {
     fn the_interval_alone_takes_no_place_in_the_log_and_the_effort_takes_one() {
         let mut policy = Policy::new(MADE, OWNER);
         let timed = settings(false, 0, 3600, 0);
-        assert_eq!(policy.set(MADE + S, timed), Ok(true));
+        assert_eq!(policy.set(MADE + S, timed, Creator), Ok(true));
         let before = policy.clone();
         // A HUNDRED CHANGES of the interval alone: the log is as it was, and a line dated before them is
         // still judged, by the settings of its own date.
@@ -351,7 +447,7 @@ mod tests {
         );
         // ONE CHANGE of the effort takes one place.
         let worked = Settings { effort: 12, ..timed };
-        assert_eq!(policy.set(MADE + 200 * S, worked), Ok(true));
+        assert_eq!(policy.set(MADE + 200 * S, worked, Creator), Ok(true));
         assert_eq!(policy.log.len(), before.log.len() + 1);
         assert_eq!(
             [policy.at(ALICE, MADE + 200 * S - 1), policy.at(ALICE, MADE + 200 * S)],
@@ -370,8 +466,8 @@ mod tests {
     #[test]
     fn a_seat_is_read_at_the_records_own_date() {
         let mut policy = Policy::new(MADE, OWNER);
-        assert_eq!(policy.seat(MADE + 10 * S, ALICE, EVERY_RIGHT), Ok(true));
-        assert_eq!(policy.seat(MADE + 20 * S, ALICE, 0), Ok(true));
+        assert_eq!(seat(&mut policy, MADE + 10 * S, ALICE, EVERY_RIGHT), Ok(true));
+        assert_eq!(seat(&mut policy, MADE + 20 * S, ALICE, 0), Ok(true));
         let open = Settings::default();
         assert_eq!(
             [
@@ -392,16 +488,148 @@ mod tests {
                 stood(open, EVERY_RIGHT),
             ]
         );
-        // A seat as it is takes no place; a seventeenth seat is refused; rights that change take one.
-        assert_eq!((policy.seat(MADE + 30 * S, ALICE, 0), policy.log.len()), (Ok(false), 2));
-        assert_eq!(policy.seat(MADE + 30 * S, OWNER, EVERY_RIGHT), Ok(false));
-        for account in 100..115 {
-            assert_eq!(policy.seat(MADE + 30 * S, account, EVERY_RIGHT), Ok(true));
+        // A seat as it is takes no place; rights that change take one.
+        assert_eq!((seat(&mut policy, MADE + 30 * S, ALICE, 0), policy.log.len()), (Ok(false), 2));
+        assert_eq!(seat(&mut policy, MADE + 30 * S, OWNER, EVERY_RIGHT), Ok(false));
+        assert_eq!(seat(&mut policy, MADE + 31 * S, ALICE, 2), Ok(true));
+        assert_eq!(
+            [policy.at(ALICE, MADE + 31 * S - 1), policy.at(ALICE, MADE + 31 * S)],
+            [stood(open, 0), stood(open, 2)]
+        );
+    }
+
+    /// ONE CALL TAKES ONE PLACE. Fifteen seats given at once are one
+    /// change, and so are fifteen taken away and fifteen others given:
+    /// the entry holds the seats after it. (Once each seat given or taken
+    /// was an entry: one call that changed sixteen took a quarter of the
+    /// log, and four of them cut off everything written before.)
+    #[test]
+    fn one_change_of_the_seats_is_one_place_however_many_seats_it_changes() {
+        let mut policy = Policy::new(MADE, OWNER);
+        assert_eq!(policy.set_seats(MADE + S, &seated(100..115), Creator), Ok(true));
+        assert_eq!(policy.set_seats(MADE + 2 * S, &seated(200..215), Creator), Ok(true));
+        assert_eq!((policy.log.len(), policy.now().1.len()), (2, MAX_ADMINS));
+        let open = Settings::default();
+        assert_eq!(
+            [
+                policy.at(100, MADE + S - 1),
+                policy.at(100, MADE + S),
+                policy.at(100, MADE + 2 * S),
+                policy.at(214, MADE + 2 * S - 1),
+                policy.at(214, MADE + 2 * S),
+                policy.at(OWNER, MADE + 2 * S),
+            ],
+            [
+                stood(open, 0),
+                stood(open, EVERY_RIGHT),
+                stood(open, 0),
+                stood(open, 0),
+                stood(open, EVERY_RIGHT),
+                stood(open, EVERY_RIGHT),
+            ]
+        );
+        // The same seats in another order, with one named a second time and one named with no rights:
+        // nothing changes, and no place is taken.
+        let mut again = seated(200..215);
+        again.reverse();
+        again.push(Seat {
+            account: 200,
+            rights: 2,
+        });
+        again.push(Seat {
+            account: 999,
+            rights: 0,
+        });
+        assert_eq!((policy.set_seats(MADE + 3 * S, &again, Creator), policy.log.len()), (Ok(false), 2));
+        // A seventeenth seat is refused.
+        assert_eq!(policy.set_seats(MADE + 3 * S, &seated(200..216), Creator), Err(Refused::Full));
+        assert_eq!(policy.log.len(), 2);
+    }
+
+    /// A NINTH CHANGE IN 24 HOURS IS REFUSED, of the settings and of the
+    /// seats alike, until the first of the eight is 24 hours old. What
+    /// changes nothing is no change, and the interval takes no place and
+    /// is never refused.
+    #[test]
+    fn a_change_is_refused_where_eight_places_were_taken_in_the_24_hours_before() {
+        let mut policy = Policy::new(MADE, OWNER);
+        let timed = |n: u32| settings(false, 0, n, 0);
+        let hour = 3600 * S;
+        for n in 1..=8u32 {
+            assert_eq!(policy.set(MADE + n as u64 * hour, timed(n), Creator), Ok(true), "{n}");
         }
-        assert_eq!(policy.now().1.len(), MAX_ADMINS);
-        assert_eq!(policy.seat(MADE + 30 * S, ALICE, EVERY_RIGHT), Err(Refused::Full));
-        assert_eq!(policy.seat(MADE + 31 * S, 100, 2), Ok(true));
-        assert_eq!(policy.at(100, MADE + 31 * S), stood(open, 2));
+        let before = policy.clone();
+        let at = MADE + 9 * hour;
+        assert_eq!(policy.set(at, timed(9), Creator), Err(Refused::TooOften));
+        assert_eq!(seat(&mut policy, at, ALICE, EVERY_RIGHT), Err(Refused::TooOften));
+        assert_eq!(policy, before);
+        assert_eq!(policy.set(at, timed(8), Creator), Ok(false));
+        assert_eq!(seat(&mut policy, at, OWNER, EVERY_RIGHT), Ok(false));
+        assert_eq!((policy.set_every(5000), policy.log.len()), (Ok(true), 8));
+        // The first of the eight was made an hour after the room. 24 hours after it, to the millisecond,
+        // one place is free, and one only.
+        let free = MADE + hour + POLICY_DAY_MS;
+        assert_eq!(policy.set(free - 1, timed(9), Creator), Err(Refused::TooOften));
+        assert_eq!(policy.set(free, timed(9), Creator), Ok(true));
+        assert_eq!(policy.set(free, timed(10), Creator), Err(Refused::TooOften));
+    }
+
+    /// HALF THE PLACES ARE THE CREATOR'S ALONE. An administrator that is
+    /// not the creator takes a place only where fewer than four were
+    /// taken in the 24 hours before; the creator where fewer than eight.
+    /// So an administrator that changes the room as often as it is let
+    /// cannot keep the creator from taking its seat away. (With one
+    /// count for all, it could take every place of every day, and stay.)
+    #[test]
+    fn an_administrator_that_is_not_the_creator_leaves_the_creator_its_places() {
+        let mut policy = Policy::new(MADE, OWNER);
+        assert_eq!(seat(&mut policy, MADE, ALICE, EVERY_RIGHT), Ok(true));
+        let timed = |n: u32| settings(false, 0, n, 0);
+        // Alice changes the settings as often as she is let: the three places that are left of the four.
+        let took: Vec<Result<bool, Refused>> = (1..=8u32)
+            .map(|n| policy.set(MADE + n as u64 * S, timed(n), Admin))
+            .collect();
+        assert_eq!(took[..3], [Ok(true); 3]);
+        assert_eq!(took[3..], [Err(Refused::TooOften); 5]);
+        // Her seats changes are refused the same.
+        let more = seated(100..101);
+        assert_eq!(policy.set_seats(MADE + 9 * S, &more, Admin), Err(Refused::TooOften));
+        // THE CREATOR takes her seat away all the same, and has three places left after that.
+        assert_eq!(seat(&mut policy, MADE + 10 * S, ALICE, 0), Ok(true));
+        assert_eq!(policy.at(ALICE, MADE + 10 * S), stood(timed(3), 0));
+        let took: Vec<Result<bool, Refused>> = (11..=14u32)
+            .map(|n| policy.set(MADE + n as u64 * S, timed(n), Creator))
+            .collect();
+        assert_eq!(took, [Ok(true), Ok(true), Ok(true), Err(Refused::TooOften)]);
+    }
+
+    /// THE LOG REACHES BACK AT LEAST EIGHT DAYS BEFORE ITS NEWEST CHANGE,
+    /// however fast a room is changed: for forty days its creator and
+    /// another administrator each try a change every ten minutes.
+    #[test]
+    fn however_fast_a_room_is_changed_its_log_reaches_back_eight_days() {
+        let mut policy = Policy::new(MADE, OWNER);
+        let mut n = 0u32;
+        let (mut made, mut refused) = (0, 0);
+        for step in 0..40 * 24 * 6u64 {
+            let at = MADE + step * 600 * S;
+            for by in [Admin, Creator] {
+                n += 1;
+                match policy.set(at, settings(false, 0, n, 0), by) {
+                    Ok(true) => made += 1,
+                    Err(Refused::TooOften) => refused += 1,
+                    other => panic!("{other:?}"),
+                }
+            }
+            let newest = policy.log.last().map_or(MADE, |entry| entry.at_ms);
+            let reach = newest - policy.since_ms;
+            assert!(policy.since_ms == MADE || reach >= 8 * POLICY_DAY_MS, "{step}: {reach}");
+            let day = |entry: &&Entry| entry.at_ms + POLICY_DAY_MS > at;
+            assert!(policy.log.iter().filter(day).count() <= POLICY_PLACES_A_DAY, "{step}");
+        }
+        // (Eight a day were made, and the log filled and folded: the bound was tried.)
+        assert_eq!((made, policy.log.len()), (40 * POLICY_PLACES_A_DAY, POLICY_LOG));
+        assert!(refused > made && policy.since_ms > MADE);
     }
 
     /// The log is bounded, and what it no longer reaches could not be
@@ -411,16 +639,16 @@ mod tests {
         let mut policy = Policy::new(MADE, OWNER);
         // Alice holds a seat for a while, in a room where only administrators write.
         let closed = settings(true, 0, 0, 0);
-        policy.set(MADE + S, closed).unwrap();
-        policy.seat(MADE + 2 * S, ALICE, EVERY_RIGHT).unwrap();
-        policy.seat(MADE + 3 * S, ALICE, 0).unwrap();
+        policy.set(MADE + S, closed, Creator).unwrap();
+        seat(&mut policy, MADE + 2 * S, ALICE, EVERY_RIGHT).unwrap();
+        seat(&mut policy, MADE + 3 * S, ALICE, 0).unwrap();
         // While the log reaches her time, a note of hers dated into it is read with her rights, and so is a
         // line where only administrators write.
         assert_eq!(policy.at(ALICE, MADE + 2 * S), stood(closed, EVERY_RIGHT));
-        // 64 MORE CHANGES: the timer, turned up a second each.
+        // 64 MORE CHANGES, from a day later on and three hours apart: the timer, turned up a second each.
         for n in 1..=POLICY_LOG as u64 {
             let next = Settings { timer_s: n as u32, ..closed };
-            assert_eq!(policy.set(MADE + (3 + n) * S, next), Ok(true));
+            assert_eq!(policy.set(MADE + POLICY_DAY_MS + n * H3, next, Creator), Ok(true));
         }
         // THE LOG HOLDS 64 and reaches back to the last change it folded: the taking away of her seat.
         assert_eq!((policy.log.len(), policy.since_ms), (POLICY_LOG, MADE + 3 * S));
@@ -460,18 +688,19 @@ mod tests {
         };
         let mut at = MADE;
         for _ in 0..400 {
-            at += next(3) * S;
-            let before = policy.log.last().copied();
+            // (Three hours apart or more: never too often.)
+            at += H3 + next(3) * 3600 * S;
+            let before = policy.log.last().cloned();
             let changed = if next(2) == 0 {
                 let settings = settings(next(2) == 0, next(3) as u32, next(3) as u32, next(2) as u32);
-                policy.set(at, settings)
+                policy.set(at, settings, Creator)
             } else {
-                policy.seat(at, 10 + next(20), [0, 2, EVERY_RIGHT][next(3) as usize])
+                seat(&mut policy, at, 10 + next(20), [0, 2, EVERY_RIGHT][next(3) as usize])
             };
             if changed == Ok(true) {
-                whole.push(*policy.log.last().unwrap());
+                whole.push(policy.log.last().unwrap().clone());
             } else {
-                assert_eq!(policy.log.last().copied(), before);
+                assert_eq!(policy.log.last().cloned(), before);
             }
             assert!(policy.log.len() <= POLICY_LOG && policy.seats.len() <= MAX_ADMINS);
             assert!(policy.pack().len() <= MAX_POLICY);
@@ -486,7 +715,7 @@ mod tests {
             let rights = seats.iter().find(|seat| seat.account == account).map_or(0, |seat| seat.rights);
             stood(settings, rights)
         };
-        for at_ms in (MADE..=at + S).step_by(500) {
+        for at_ms in (MADE..=at + S).step_by(1_800_000) {
             for account in [OWNER, 10, 17, 29] {
                 let read = policy.at(account, at_ms);
                 if at_ms < policy.since_ms {
@@ -498,20 +727,25 @@ mod tests {
         }
     }
 
+    /// The largest policy there is: sixteen seats, and a full log of
+    /// changes that each hold sixteen seats.
     #[test]
     fn a_full_policy_packs_within_its_bound_and_bytes_that_are_none_are_refused() {
-        let mut policy = Policy::new(MADE, OWNER);
-        for account in 100..115 {
-            policy.seat(MADE, account, EVERY_RIGHT).unwrap();
-        }
+        let all = |rights: u32| -> Vec<Seat> {
+            (100..116).map(|account| Seat { account, rights }).collect()
+        };
+        let mut policy = Policy::new(MADE, 100);
         for n in 0..2 * POLICY_LOG as u64 {
-            policy.set(u64::MAX - n, settings(n % 2 == 0, MAX_WAIT_S, u32::MAX, MAX_EFFORT)).unwrap();
+            let seats = all(u32::MAX - (n % 2) as u32);
+            policy.set_seats(u64::MAX / 2 + n * H3, &seats, Creator).unwrap();
         }
         policy.set_every(MAX_EVERY_MS).unwrap();
+        policy.base = settings(true, MAX_WAIT_S, u32::MAX, MAX_EFFORT);
         assert_eq!((policy.seats.len(), policy.log.len()), (MAX_ADMINS, POLICY_LOG));
         let packed = policy.pack();
-        println!("POLICY-BYTES {}", packed.len());
-        assert!(packed.len() <= MAX_POLICY, "{}", packed.len());
+        // (The size is said exactly, so that a change of the record's form shows here.)
+        assert_eq!(packed.len(), 15_554);
+        assert!(packed.len() <= MAX_POLICY);
         assert_eq!(Policy::unpack(&packed), Some(policy.clone()));
         // Bytes that are no policy; and a log out of order is none either.
         assert_eq!(Policy::unpack(&packed[..packed.len() - 1]), None);

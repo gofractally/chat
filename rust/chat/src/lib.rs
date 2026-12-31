@@ -572,7 +572,7 @@ pub mod service {
     use crate::tables::*;
     use chat_wire::events::{self, Event};
     use chat_wire::limits::*;
-    use chat_wire::policy::{Policy, Settings, EVERY_RIGHT};
+    use chat_wire::policy::{By, Policy, Seat, Settings, EVERY_RIGHT};
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;
 
@@ -639,25 +639,39 @@ pub mod service {
                 abort_message("a wait of at most 30 days, an effort of at most 40, an interval of at most an hour")
             }
             Err(chat_wire::policy::Refused::Full) => abort_message("a room has 1 to 16 admins"),
+            Err(chat_wire::policy::Refused::TooOften) => abort_message(TOO_OFTEN),
+        }
+    }
+
+    /// Why a change of a room's settings or seats is refused where the
+    /// room's log has no place for it (`chat_wire::policy`).
+    const TOO_OFTEN: &str =
+        "this room was changed as often as it may be in 24 hours: 8 times, or 4 by an admin that is not its creator";
+
+    /// Who asks for a change of a room's policy: its creator, or another
+    /// of its admins.
+    fn asks(room: &Room) -> By {
+        match get_sender() == room.creator {
+            true => By::Creator,
+            false => By::Admin,
         }
     }
 
     /// The seats of a room's policy are the room's admins' from now on:
-    /// a seat taken away for each that is one no longer, then a seat
-    /// given to each that is new. Each is a change of the policy's log.
+    /// ONE CHANGE of the policy's log, however many seats it gives and
+    /// takes, and none where the seats are those already. Refused where
+    /// the log has no place for it.
     fn seat_admins(room: &Room) {
         let table = TalkPolicyTable::new();
         let mut policy = policy_of(&table, room);
-        let at = policy_time(now());
-        for seat in policy.now().1 {
-            if !room.admins.iter().any(|admin| admin.value == seat.account) {
-                changed(policy.seat(at, seat.account, 0));
-            }
+        let seat = |admin: &AccountNumber| Seat {
+            account: admin.value,
+            rights: EVERY_RIGHT,
+        };
+        let seats: Vec<Seat> = room.admins.iter().map(seat).collect();
+        if changed(policy.set_seats(policy_time(now()), &seats, asks(room))) {
+            put_policy(&table, &room.name, &policy);
         }
-        for admin in &room.admins {
-            changed(policy.seat(at, admin.value, EVERY_RIGHT));
-        }
-        put_policy(&table, &room.name, &policy);
     }
 
     fn a_key(key: &[u8]) -> bool {
@@ -1349,6 +1363,12 @@ pub mod service {
     /// of the room, the creator among them (the creator stops being an
     /// admin only by handing the room over). An admin. (The network's own
     /// room has no member rows: any account can be made an admin of it.)
+    ///
+    /// The seats of the room's policy are these admins' from this block's
+    /// time on. ONE CALL IS ONE CHANGE of the room's log, however many
+    /// seats it gives and takes; admins that are the admins already are
+    /// no change. Refused where the log has no place for it (see
+    /// `setTalkPolicy`).
     #[action]
     fn setAdmins(name: String, admins: Vec<AccountNumber>) {
         if admins.is_empty() || admins.len() > MAX_ADMINS {
@@ -1461,6 +1481,14 @@ pub mod service {
     /// change of the interval alone takes no place. What changes nothing
     /// takes none and tells nobody.
     ///
+    /// A CHANGE THAT WOULD TAKE A PLACE IS REFUSED WHERE 8 PLACES WERE
+    /// TAKEN IN THE 24 HOURS BEFORE IT (of the settings and of the seats
+    /// together: `setAdmins`, and an admin that leaves). So the log
+    /// reaches back at least eight days before its newest change. For an
+    /// admin that is not the room's creator it is refused where 4 were
+    /// taken: the other places are the creator's alone, who can so always
+    /// take a seat away. The interval is never refused by this.
+    ///
     /// WORK IS NOT SWITCHED ON: an effort other than 0 is refused until
     /// the chain gives a value that nobody knows before a window starts.
     #[action]
@@ -1478,7 +1506,7 @@ pub mod service {
             timer_s: timer,
             effort,
         };
-        let set = changed(policy.set(policy_time(now()), settings));
+        let set = changed(policy.set(policy_time(now()), settings, asks(&room)));
         let turned = changed(policy.set_every(every));
         if set || turned {
             put_policy(&table, &name, &policy);
@@ -1522,7 +1550,10 @@ pub mod service {
         told_membership(&name, account, true);
     }
 
-    /// The sender leaves the room; if it was an admin it is one no longer.
+    /// The sender leaves the room; if it was an admin it is one no longer,
+    /// and its seat is taken away: one change of the room's log, refused
+    /// where the log has no place for it (see `setTalkPolicy`; the admin
+    /// leaves later, or the creator takes its seat away first).
     /// The creator cannot leave: it hands the room over or closes it.
     /// Nobody leaves the network's own room (not showing it is a setting
     /// of the client's).
