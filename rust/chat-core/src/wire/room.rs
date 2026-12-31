@@ -67,15 +67,22 @@ pub const ROOM_RATES: usize = 4096;
 /// is a bit each of one number; and a device has few neighbours in a
 /// room's mesh, so the bound holds no honest device back.
 pub const ROOM_ASK_PEERS: u32 = 64;
+/// THE NOTES A DEVICE THAT KEEPS `keep` CAN HOLD AT ONCE: the delete
+/// note of each slot whose line was taken back, a mark of each of the
+/// two sets a slot, and the one pin note. (With the head these are the
+/// rows that `ROOM_ROWS` counts, less the two a call puts before it
+/// drops others.)
+pub const fn room_notes(keep: u32) -> u32 {
+    3 * keep + 1
+}
 /// The answers ONE peer is asked for in one round of asking for the notes
 /// made since (`crate::held`): as many as give every note that a device
-/// keeping `ROOM_KEEP` can hold, and no more. Such a device holds at most
-/// `ROOM_KEEP` delete notes with its slots, `ROOM_KEEP` marks and the one
-/// pin note, and an answer gives `MAX_ANSWER_NOTES` of them: 62 answers.
-/// A peer that still gives a full answer after those is making work, and
-/// is asked no more.
-pub const ROOM_NOTE_PAGES: u32 =
-    (2 * ROOM_KEEP + MAX_ANSWER_NOTES as u32) / MAX_ANSWER_NOTES as u32;
+/// keeping `ROOM_KEEP` can hold ([`room_notes`]: 6,001), and no more. An
+/// answer gives `MAX_ANSWER_NOTES` of them, and the last one is not full,
+/// by which the asker knows that the peer is done: 93 answers. A peer
+/// that still gives a full answer after those is making work, and is
+/// asked no more.
+pub const ROOM_NOTE_PAGES: u32 = room_notes(ROOM_KEEP) / MAX_ANSWER_NOTES as u32 + 1;
 /// The fewest lines a full answer holds: lines of the largest size
 /// (`MAX_ROOM_LINE`). 7, where an answer of short lines holds
 /// `MAX_ANSWER_LINES`.

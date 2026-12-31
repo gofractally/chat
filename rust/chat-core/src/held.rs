@@ -306,7 +306,9 @@
 //! it says the next ask FOR THAT PEER ([`AnswerTook::more`]): the same
 //! stretch, up to the place of the lowest note it gave. An answer of
 //! fewer: that peer is DONE. A peer is asked at most `ROOM_NOTE_PAGES`
-//! times in a round, which is every note an honest peer can hold; one
+//! times in a round: as often as gives every note that a device keeping
+//! `ROOM_KEEP` can hold, which are the delete notes of its slots, the
+//! marks of both sets and the pin note (`crate::wire::room_notes`). One
 //! that still gives a full answer then is left. A peer that was not
 //! asked is not followed and not counted.
 //! WHAT A PEER BROUGHT, once it is done: the time of the newest note it

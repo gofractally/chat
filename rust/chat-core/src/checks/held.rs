@@ -3111,7 +3111,7 @@ fn an_answer_that_is_cut_passes_by_no_delete_of_a_line_that_its_giver_never_held
 }
 
 #[test]
-fn a_peer_that_gives_a_full_answer_every_time_is_asked_62_times_in_a_round_and_then_left() {
+fn a_peer_that_gives_a_full_answer_every_time_is_asked_93_times_in_a_round_and_then_left() {
     let mallory = who(2);
     let mut device = Device::new(8, false);
     // MADE-UP WORK. The peer answers every ask with 65 deletes of lines nobody wrote, a millisecond apart, the
@@ -3138,11 +3138,66 @@ fn a_peer_that_gives_a_full_answer_every_time_is_asked_62_times_in_a_round_and_t
         }
         answers += 1;
     }
-    // THE BOUND: as many answers as give every note that a device can hold, and after them the peer is left.
+    // THE BOUND: 93 answers, and after them the peer is left. (That 93 give every note a device can hold, and
+    // one fewer do not, is the next check.)
     assert_eq!(
         (answers, ROOM_NOTE_PAGES, device.count("mark")),
-        (62, 62, 8)
+        (93, 93, 8)
     );
+}
+
+/// THE BOUND OF A ROUND IS WHAT A DEVICE CAN HOLD. A peer that keeps as
+/// much as any device keeps holds the most notes there can be: the
+/// delete note of each of its 2,000 slots, 2,000 marks of each of the
+/// two sets, and the pin note: 6,001. A device that comes is given them
+/// ALL IN ONE ROUND, in 93 answers, the last of them not full: the peer
+/// is done, and THE CEILING RISES. (Once a round asked one peer 62
+/// times, which is one set of marks: of this peer 1,971 notes were not
+/// asked for, the round counted for nothing, the ceiling stayed, and
+/// every later round asked the same 62 pages.)
+#[test]
+fn a_peer_that_holds_the_most_notes_a_device_can_hold_gives_them_all_in_one_round() {
+    let (alice, mallory, carol) = (who(1), who(2), who(3));
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    assert_eq!((room_notes(ROOM_KEEP), ROOM_ROWS), (6001, 6002));
+    let mut peer = Device::new(ROOM_KEEP, false);
+    let slots = ROOM_KEEP as u64;
+    // (A member's lines and its own deletes are a second apart, as its rate asks of what comes as history. A
+    // note by a right is held to no rate: those are a millisecond apart.)
+    let first = NOW - 3500 * S;
+    for n in 1..=slots {
+        // A SLOT A DELETE NOTE: a line of alice, taken back by the administrator.
+        let line = line(&alice, n as u16, first + n * S, &[]);
+        assert_eq!(peer.line(&line, &reads(&alice, 0), History, NOW), (KEPT, false));
+        let gone = delete(&carol, NOW - 1400 * S + n, id(&line));
+        assert_eq!(peer.note(&gone, &admin, History, NOW), (KEPT, false));
+        // A MARK OF EACH SET: a member's own delete, and one by the right, of lines the peer never held.
+        let own = made_up(&mallory, first + n * S, 0, true);
+        assert_eq!(peer.note(&own, &reads(&mallory, 0), History, NOW), (KEPT, false));
+        let mut never = [0xee; 16];
+        never[..8].copy_from_slice(&n.to_le_bytes());
+        let by_right = delete(&carol, NOW - 1300 * S + n, never);
+        assert_eq!(peer.note(&by_right, &admin, History, NOW), (KEPT, false));
+    }
+    // THE PIN NOTE, the newest of them all.
+    let pinning = pin(&carol, NOW - S, Some([0xdd; 16]));
+    assert_eq!(peer.note(&pinning, &admin, History, NOW), (KEPT, false));
+    assert_eq!((peer.count("gone"), peer.marks(), peer.count("line")), (2000, (2000, 2000), 0));
+    // A DEVICE THAT COMES asks that peer for the notes alone, and on for as long as its answers are full.
+    let mut device = Device::new(8, false);
+    let mut next = device.room.ask_notes(1);
+    let (mut answers, mut notes, mut last) = (0, 0, 0);
+    while let Some(ask) = next.take().filter(|_| answers < 200) {
+        let answer = peer.room.answer(&ask, 1, NOW, WAIT).unwrap();
+        assert!(answer.lines.is_empty());
+        (notes, last) = (notes + answer.notes.len(), answer.notes.len());
+        next = device.noted(&ask, &answer, 0).1;
+        answers += 1;
+    }
+    // EVERY NOTE WAS GIVEN, ONCE, IN ONE ROUND: 92 full answers and one of 21.
+    assert_eq!((answers, notes, last), (ROOM_NOTE_PAGES, 6001, 21));
+    // The peer was done, so the round counts: the ceiling is the pin note's time, less the judge's window.
+    assert_eq!(device.head().ceiling, Some(NOW - S - ROOM_LIVE_WINDOW_MS));
 }
 
 #[test]
@@ -4754,8 +4809,8 @@ fn no_members_note_puts_out_a_mark_made_by_a_right_and_a_member_puts_out_its_own
 /// THE CASE THAT WAS FOUND. An administrator took back thirty lines, and
 /// a device that came later holds those deletes as marks. A member that
 /// is asked in a round answers every ask with 65 deletes of its own, of
-/// lines that never were, for as long as the round asks it: 62 answers,
-/// 4,030 notes. They fill the members' set and put out one another.
+/// lines that never were, for as long as the round asks it: 93 answers,
+/// 6,045 notes. They fill the members' set and put out one another.
 /// Every mark of the administrator stands, and each line it took back
 /// is still refused. (Once the marks were one set, and such answers put
 /// every other mark out: the lines came back from any peer that still
@@ -4789,7 +4844,7 @@ fn a_member_that_answers_a_round_with_made_up_deletes_puts_out_no_administrators
         next = device.noted(&ask, &answer, 0).1;
         answers += 1;
     }
-    assert_eq!((answers, device.count("mark")), (62, 64 + 30));
+    assert_eq!((answers, device.count("mark")), (93, 64 + 30));
     for line in &removed {
         assert_eq!(device.line(line, &reads(&alice, 0), History, NOW), left(Why::TakenBack));
     }
@@ -5773,10 +5828,11 @@ fn a_peer_is_answered_no_more_often_between_two_comings_than_gives_it_all_the_de
 /// ARE AS LONG AS LINES CAN BE. An answer holds 64 short lines, and seven
 /// of a text as long as a text can be. A device keeps 560 such lines. One
 /// that comes with nothing asks it until there is nothing to ask, through
-/// the door that counts, and holds what its peer holds. THAT TOOK MORE
-/// ANSWERS THAN 560 LINES AT 64 AN ANSWER AND A ROUND OF NOTES COME TO:
-/// counted by the 64, the asker would have been refused with a part of
-/// the room.
+/// the door that counts, and holds what its peer holds. THAT TOOK 81
+/// ANSWERS: eighty of seven lines, and one that brought nothing. (560
+/// lines at 64 an answer come to nine: counted by the 64, the asker
+/// would be refused with a part of the room wherever the notes do not
+/// take a round's worth.)
 #[test]
 fn the_answers_a_peer_is_given_bring_it_a_room_of_the_longest_lines_whole() {
     const LINES: u16 = 560;
@@ -5799,8 +5855,7 @@ fn the_answers_a_peer_is_given_bring_it_a_room_of_the_longest_lines_whole() {
     let ids = |device: &Device| -> Vec<Id> { device.room.lines(NOW).iter().map(|line| line.id).collect() };
     assert_eq!(ids(&asker).len(), LINES as usize);
     assert_eq!(ids(&asker), ids(&peer));
-    let by_the_64 = (LINES as u32).div_ceil(MAX_ANSWER_LINES as u32) + ROOM_NOTE_PAGES;
-    assert!(answers > by_the_64, "{answers} answers, {by_the_64}");
+    assert_eq!(answers, LINES as u32 / MIN_ANSWER_LINES + 1);
     assert!(answers <= room_answers(LINES as u32), "{answers}");
 }
 
@@ -5815,7 +5870,7 @@ fn the_answers_a_peer_is_given_bring_it_a_room_of_the_longest_lines_whole() {
 fn a_peer_that_gives_a_refused_line_lower_in_every_answer_is_followed_no_further_than_a_device_answers() {
     let mallory = who(2);
     let most = room_answers(ROOM_KEEP);
-    assert_eq!(most, 348);
+    assert_eq!(most, 379);
     let mut nick = Device::new(256, false);
     // One line of an account that is no member, `n` seconds before everything.
     let junk = |n: u32| RoomAnswer {
