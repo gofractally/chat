@@ -1824,6 +1824,25 @@ fn an_own_line_is_dated_no_earlier_than_the_chain_lets_it_stand() {
     let before = talk::reads(&own_room.of("alice"), account("alice"), 1, NOW - 3000);
     assert!(matches!(before, Reads::BeyondReach), "{before:?}");
 
+    // THE MAKING, IN A ROOM WITH MEMBERS. An account joins a room at its making or after, so on a chain
+    // that says so the joining holds the date wherever the making would. The date is held all the same
+    // against rows that say a joining before the making: no earlier than the making, whatever the member's
+    // row says; and the making further ahead than the judge's window is refused in the word for it.
+    let fresh = Rows {
+        room: room("fresh"),
+        policy: Policy::new(NOW, account("dave")),
+        made_s: NOW_S,
+        joined_s: NOW_S - 60,
+    };
+    open_as_made([&alice, &bob], &fresh);
+    let refused = writes(&alice, "alice", &fresh, NOW - ROOM_LIVE_WINDOW_MS - 1).unwrap_err();
+    assert!(refused.contains(NotYet::Changed.text()), "{refused}");
+    let (own, what, _) = writes(&alice, "alice", &fresh, NOW - 3000).unwrap();
+    assert_eq!((own.line.at_ms, what), (NOW, Outcome::Kept));
+    assert_eq!(judges(&bob, &fresh, &own, "alice", NOW), (Outcome::Kept, true));
+    let before = talk::reads(&fresh.of("alice"), account("alice"), 1, NOW - 3000);
+    assert!(matches!(before, Reads::BeyondReach), "{before:?}");
+
     // THE NEWEST CHANGE OF THE POLICY. The room was for its administrators alone until the block of NOW; her
     // clock is two seconds behind. Dated by her clock, her line is one written while only they wrote.
     let mut lifted = Policy::new(made, account("dave"));
