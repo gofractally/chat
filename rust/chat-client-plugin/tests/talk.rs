@@ -336,9 +336,12 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     // until there is nothing to ask: no more than an answer's worth of lines at a time.
     assert!(opens(&bob, &lobby, 512, false));
     let name = lobby.clone();
-    let mut asks: Vec<RoomAsk> = bob
+    let came = bob
         .on(move |host| host.run(async move { talk::peer_came(&name, 0, 1, LATER, 64).await }))
         .unwrap();
+    // (Every ask goes to the one peer there is, number 0.)
+    assert!(came.iter().all(|to| to.peers == 1));
+    let mut asks: Vec<RoomAsk> = came.into_iter().map(|to| to.ask).collect();
     let mut answers = 0;
     while let Some(ask) = asks.pop() {
         let ChatWire::RoomAsk(asked) = carried(ChatWire::RoomAsk(ask.clone())) else {
@@ -359,7 +362,8 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
                     let read = anybody(&ask.room);
                     let took = talk::take_answer(&ask, &answer, 0, LATER, read).await?;
                     let next = talk::next_ask(&name, 1, LATER, 64).await?;
-                    Ok((took, next))
+                    assert!(next.iter().all(|to| to.peers == 1));
+                    Ok((took, next.map(|to| to.ask)))
                 })
             })
             .unwrap();
@@ -452,7 +456,7 @@ fn a_line_dated_in_the_past_comes_only_in_an_answer_to_an_ask_of_this_device() {
     let asks = bob
         .on(move |host| host.run(async move { talk::peer_came(&name, 0, 1, LATER, 64).await }))
         .unwrap();
-    assert!(asks.contains(&everything));
+    assert!(asks.iter().any(|to| to.ask == everything && to.peers == 1));
     assert_eq!(take(&everything), Ok(vec![Outcome::Kept]));
     assert_eq!(take(&everything), Ok(vec![Outcome::Left(Why::NotAsked)]));
     assert_eq!(texts(&page(&bob, &lobby, 1)), ["line 1"]);
@@ -733,7 +737,8 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
                     start: None,
                 });
                 let asks = talk::peer_came(&name, 0, 1, LATER, 64).await?;
-                let since = asks.iter().find(|ask| ask.most == 0).expect("the notes are asked for");
+                let since = asks.iter().find(|to| to.ask.most == 0).expect("the notes are asked for");
+                let since = &since.ask;
                 let answer = RoomAnswer {
                     room: name.clone(),
                     notes,
