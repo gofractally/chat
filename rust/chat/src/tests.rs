@@ -1729,7 +1729,9 @@ fn an_inbox_and_its_events_give_the_inbox_again(chain: psibase::Chain) -> Outcom
 /// read each answer with the plugin's readers; the test below holds the
 /// real query service's answers to the same files. So what the service
 /// answers is what the plugin reads, and neither side's tests are built
-/// from the other's code: the service is built from no reader of JSON.
+/// from the other's code. (`serde_json` reads the files here: the
+/// service's manifest names it for these tests alone, and those of the
+/// query service, `chat-wire` and `chat-core` name it nowhere.)
 fn vector(file: &str) -> (String, serde_json::Value) {
     step(&serde_json::from_str(file).expect("a vector file is JSON"))
 }

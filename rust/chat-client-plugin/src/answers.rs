@@ -7,9 +7,12 @@
 //! the plugin's HOST compiles the text and writes the pssz answer as the
 //! JSON of a GraphQL response. No compiler is linked here.
 //!
-//! IT IS THE CLIENT'S ALONE. JSON is read here and nowhere on the
-//! service's side: neither the service nor the query service is built
-//! from this module, or from a reader of JSON. THAT THE SERVICE ANSWERS
+//! IT IS THE CLIENT'S ALONE. The JSON of an answer is read here, with
+//! `serde_json`, and nowhere on the service's side: neither the service
+//! nor the query service is built from this module, and `serde_json`
+//! is among the dependencies of neither, nor of `chat-wire` and
+//! `chat-core` (their manifests name it nowhere but for the service's
+//! tests). THAT THE SERVICE ANSWERS
 //! WHAT IS READ HERE IS HELD BY FILES (`rust/chat-wire/vectors`, test
 //! data and no code): each holds one text of this module and the answer
 //! that the query service gives to it for a small state the file names.
