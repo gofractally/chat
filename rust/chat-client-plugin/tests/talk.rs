@@ -1530,6 +1530,62 @@ fn a_room_that_is_closed_leaves_no_row_and_another_rooms_rows_stay() {
     assert_eq!(kept(&alice, b"lobby").0, 5);
 }
 
+/// A ROOM WHOSE HEAD DOES NOT OPEN IS CLOSED LIKE ANY OTHER. The row
+/// that holds a room's head was changed on the device: it opens no more,
+/// and nothing of the room is read. Closed, every row the room could
+/// have is removed, whatever the head would have said; another room's
+/// rows stay; and opened again the room is new here and holds nothing.
+/// (Once a close read the head first and failed where the head did: a
+/// room with one bad row could be neither read, nor closed, nor opened
+/// again.)
+#[test]
+fn a_room_whose_head_does_not_open_is_closed_and_can_be_opened_anew() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let (lobby, other) = (room("lobby"), room("other"));
+    let row_keys = |device: &Peer| -> std::collections::BTreeSet<Vec<u8>> {
+        device.on(|host| host.store.tables.get("Talk").map(|rows| rows.keys().cloned().collect()).unwrap_or_default())
+    };
+    assert!(opens(&alice, &other, 8, false));
+    let before = row_keys(&alice);
+    assert!(opens(&alice, &lobby, 8, true));
+    // (The one row that the opening wrote is the lobby's head.)
+    let heads: Vec<Vec<u8>> = row_keys(&alice).difference(&before).cloned().collect();
+    assert_eq!(heads.len(), 1);
+    for n in 1..=3u16 {
+        assert_eq!(takes(&alice, &line("bob", &lobby, n, &[])), (Outcome::Kept, true));
+        assert_eq!(takes(&alice, &line("carol", &other, n, &[])), (Outcome::Kept, true));
+    }
+    assert_eq!(kept(&alice, b"lobby").0, 8);
+    let others = page(&alice, &other, 0);
+    // ONE BIT OF THE HEAD'S ROW IS CHANGED ON THE DEVICE, and the plugin starts again.
+    let head = heads[0].clone();
+    alice.on(move |host| {
+        let row = host.store.tables.get_mut("Talk").unwrap().get_mut(&head).unwrap();
+        let last = row.len() - 1;
+        row[last] ^= 1;
+    });
+    let alice = world.restart(alice);
+    let closes = |device: &Peer, name: &RoomName| {
+        let name = name.clone();
+        device.on(move |host| host.run(async move { talk::close(&name).await }))
+    };
+    let reads = |device: &Peer, name: &RoomName| {
+        let name = name.clone();
+        device.on(move |host| host.run(async move { talk::page(&name, 0, LATER, WAIT).await }))
+    };
+    assert!(reads(&alice, &lobby).is_err());
+    // IT IS CLOSED: its four rows are gone, and the other room's four stay and read as before.
+    assert_eq!(closes(&alice, &lobby), Ok(true));
+    assert_eq!(kept(&alice, b"lobby").0, 4);
+    assert_eq!(closes(&alice, &lobby), Ok(false));
+    assert_eq!(page(&alice, &other, 0), others);
+    // Opened again, the room is new and holds nothing.
+    assert!(opens(&alice, &lobby, 8, false));
+    assert!(page(&alice, &lobby, 0).lines.is_empty());
+    assert_eq!(kept(&alice, b"lobby").0, 5);
+}
+
 // ------------------------------------- what is held of one author is wiped
 
 /// WHAT A DEVICE HOLDS OF ONE AUTHOR LEAVES WHEN THE CALLER SAYS SO

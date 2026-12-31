@@ -220,8 +220,10 @@ async fn read(identity: &Identity, room: &RoomName) -> Result<Option<HeldRoom>> 
     };
     // (As many slots as it keeps, as many marks of each of their two
     // sets, and the row a call puts before it drops another.)
+    // NEVER MORE ROWS THAN ANY ROOM HAS, whatever the head says it keeps:
+    // the bound of this reading is a constant, not the row's own word.
     let top = said.top;
-    if top > said.keep.saturating_mul(3).saturating_add(2) {
+    if top > ROOM_ROWS || top > said.keep.saturating_mul(3).saturating_add(2) {
         return Err(broken());
     }
     let mut rows = vec![head];
@@ -399,21 +401,24 @@ pub async fn open(room: &RoomName, keep: u32, made_here: bool, made_s: u32) -> R
 /// THE DEVICE KEEPS THE ROOM NO LONGER: every row of it is removed, in
 /// one write, and nothing of it stays in memory. Whether it was kept.
 /// (The rows are removed by their numbers, up to the highest that the
-/// room's head says and never beyond what a room can use; of a head that
-/// cannot be read, every number a room can use. So a room whose rows are
-/// not what was written is closed like any other, and can be opened
-/// anew.)
+/// room's head says and never beyond what a room can use; OF A HEAD THAT
+/// CANNOT BE READ, every number a room can use: a head whose row does
+/// not open, or opens and is no head. So a room whose rows are not what
+/// was written is closed like any other, and can be opened anew. Where
+/// the head's row could not be read at all, the answer is that the room
+/// was kept.)
 pub async fn close(room: &RoomName) -> Result<bool> {
     identity()?;
     let _turn = Wait.await;
     let identity = identity()?;
     let name = room.as_str();
-    let Some(head) = store::get::<Talk>(&identity, &store::key_talk(name, 0)).await? else {
-        return Ok(false);
-    };
-    let said = match wire::unpack_exact::<RoomRow>(&head).map(|row| row.what) {
-        Ok(RoomRowWhat::Head(head)) => head.top,
-        _ => ROOM_ROWS,
+    let said = match store::get::<Talk>(&identity, &store::key_talk(name, 0)).await {
+        Ok(None) => return Ok(false),
+        Ok(Some(head)) => match wire::unpack_exact::<RoomRow>(&head).map(|row| row.what) {
+            Ok(RoomRowWhat::Head(head)) => head.top,
+            _ => ROOM_ROWS,
+        },
+        Err(_) => ROOM_ROWS,
     };
     // (Out of memory first: if the write does not come back, the room is
     // read again from its rows.)
