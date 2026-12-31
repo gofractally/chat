@@ -1519,7 +1519,7 @@ fn a_page_walks_a_bounded_number_of_expired_rows(chain: psibase::Chain) -> Outco
 
 /// The query service has two doors and no other, `POST /pql` and
 /// `GET /pql-schema`, and serves the site from Files.
-#[psibase::test_case(packages("Chat"))]
+#[psibase::test_case(packages("ChatPages"))]
 fn the_query_service_answers_pql_and_serves_the_site_from_files(chain: psibase::Chain) -> Outcome {
     let [alice, bob, ..] = people(&chain)?;
     send(&chain, alice, &[bob], 0, b"sealed")?;
