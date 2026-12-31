@@ -23,6 +23,7 @@ pub mod order;
 pub mod parts;
 pub mod receive;
 pub mod recon;
+pub mod room;
 pub mod schema;
 pub mod seal;
 pub mod state;

@@ -5,6 +5,7 @@ mod group;
 mod label;
 mod line;
 mod receive;
+mod room;
 mod schema;
 mod seal;
 mod state_store;

@@ -35,6 +35,8 @@ pub const ROOM_LIVE_WINDOW_MS: u64 = 120_000;
 /// (`crate::room::Room::every_ms`); this one holds where the room says none.
 pub const ROOM_RATE_BURST: u64 = 10;
 pub const ROOM_RATE_EVERY_MS: u64 = 1000;
+/// The longest interval a room may set: an hour.
+pub const MAX_ROOM_RATE_EVERY_MS: u64 = 3_600_000;
 /// The ids an ask for a room's earlier messages names (`RoomAsk::wanted`).
 pub const MAX_ROOM_WANTED: usize = 64;
 /// The lines and the notes of one answer to such an ask, and the most

@@ -2,7 +2,13 @@
 use chat_core::group::Group;
 use chat_core::keys::{Identity, Key, PinnedKey};
 use chat_core::receive::{Lookup, Membership};
-use chat_core::wire::{Account, Body, Message, RoomName, Text};
+use chat_core::clear::ClearError;
+use chat_core::room::{
+    judge_line, judge_note, Arrival, Dropped, Judged, Rate, Reception, Room, Standing,
+};
+use chat_core::wire::{
+    Account, Body, Message, RoomLine, RoomName, RoomNote, Text, ROOM_RATE_EVERY_MS,
+};
 use chat_core::Id;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -58,6 +64,61 @@ pub fn named(text: &str) -> &'static RoomName {
     Box::leak(Box::new(RoomName(psio::pssz::BoundedString(
         text.to_string(),
     ))))
+}
+
+/// What a device knows when nothing but the signature can be wrong: the
+/// room is the one named, the writer a member with every right, the time
+/// the line's own, and it comes as history, not seen before.
+fn willing<'a>(room: &'a RoomName, key: &'a PinnedKey, now_ms: u64) -> Reception<'a> {
+    Reception {
+        room: Room {
+            name: room,
+            admins_only: false,
+            wait_ms: 0,
+            timer: 0,
+            every_ms: ROOM_RATE_EVERY_MS,
+        },
+        key,
+        standing: Standing {
+            member: true,
+            joined_ms: 0,
+            removed: false,
+            rights: u32::MAX,
+        },
+        arrival: Arrival::History,
+        now_ms,
+        seen: false,
+        rate: Rate::default(),
+    }
+}
+
+fn believed(judged: Judged) -> Result<(), Dropped> {
+    match judged {
+        Judged::Accepted(_) => Ok(()),
+        Judged::Dropped(why) => Err(why),
+    }
+}
+
+/// What the judge, the one door to a room line's signature, says of a line
+/// where nothing but its signature can be wrong.
+pub fn line_believed(line: &RoomLine, key: &PinnedKey) -> Result<(), Dropped> {
+    believed(judge_line(
+        line,
+        &willing(&line.line.room, key, line.line.at_ms),
+    ))
+}
+
+/// The same of a note.
+pub fn note_believed(note: &RoomNote, key: &PinnedKey) -> Result<(), Dropped> {
+    believed(judge_note(
+        note,
+        &willing(&note.note.room, key, note.note.at_ms),
+    ))
+}
+
+/// The judge's word for what is not its author's.
+pub fn unsigned(why: ClearError) -> Result<(), Dropped> {
+    Err(Dropped::Unsigned(why))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
