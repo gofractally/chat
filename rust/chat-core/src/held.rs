@@ -173,7 +173,9 @@
 //! writer the caller knows nothing of ([`Why::UnknownWriter`]): it reads
 //! of the writer and hands the answer in again (the ask stays open for
 //! that peer until then), and only then is the answer counted and does
-//! the floor come down. IN THEIR TURN are the lines inside
+//! the floor come down. (A writer THE CHAIN DOES NOT HAVE is another
+//! matter: its record is refused and the answer is counted,
+//! [`Why::NoKey`].) IN THEIR TURN are the lines inside
 //! a range that does not begin under the floor (an answer gives a range
 //! from its newest end) that were not asked for by their ids, and of a
 //! first answer not the line its pin note names: the floor comes down to
@@ -398,6 +400,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// (`crate::room::Room`; which of them is read for the record's own date
 /// and which now: `crate::room`).
 ///
+/// IT SAYS WHAT IT WAS READ FOR: the room, and the record's own date. The
+/// settings and the writer's rights are those of that date in that room,
+/// so one reading serves the records of one date in one room. Handed in
+/// with a record of another date, or to the value of another room, it
+/// judges nothing: the record is refused ([`Why::ReadForAnother`]). A
+/// caller that read "for now", or for the room a record names and not
+/// the one it came in for, is told so and is not believed.
+///
 /// THE KEY ROW IS THE CHAIN'S CURRENT ONE. For a line that comes live the
 /// caller hands in the row the chain has now, never one it kept from
 /// before: a key that was replaced because it leaked then signs nothing
@@ -413,8 +423,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// inside one call of [`HeldRoom::take_line`] or [`HeldRoom::take_note`],
 /// and an answer is taken record by record through the same door: two
 /// lines of one writer are never judged against one reading.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Writer {
+    /// The room it was read for, and the date of the record it was read
+    /// for.
+    pub room: RoomName,
+    pub at_ms: u64,
     pub key: PinnedKey,
     pub standing: Standing,
     pub admins_only: bool,
@@ -468,11 +482,20 @@ pub enum Why {
     /// changes reaches: it could not be checked, and is refused as
     /// history ([`Reads::BeyondReach`]).
     Unchecked,
+    /// In an answer, by a writer the chain does not have: there is no key
+    /// row of the version the record names ([`Reads::NoKey`]). Refused,
+    /// and done with.
+    NoKey,
+    /// What the caller read of the writer was read for another room or
+    /// for another date than the record's ([`Writer`]): nothing was
+    /// judged by it.
+    ReadForAnother,
 }
 
 /// What the caller read of a writer FOR A RECORD'S OWN DATE, for a record
-/// of an answer.
-#[derive(Debug, Clone, Copy)]
+/// of an answer. One of these four words, and no other: a reader that
+/// has nothing to hand in says which of the three it is.
+#[derive(Debug, Clone)]
 pub enum Reads {
     /// What the chain says of it for that date.
     Writer(Writer),
@@ -484,18 +507,10 @@ pub enum Reads {
     /// could not be checked. The record is refused as history, for good:
     /// never a guess, and never "unknown means held".
     BeyondReach,
-}
-
-impl From<Option<Writer>> for Reads {
-    fn from(read: Option<Writer>) -> Reads {
-        read.map_or(Reads::NotYet, Reads::Writer)
-    }
-}
-
-impl From<Writer> for Reads {
-    fn from(read: Writer) -> Reads {
-        Reads::Writer(read)
-    }
+    /// THE CHAIN HAS NO SUCH WRITER: no key row of the version the record
+    /// names. The caller read, and there is nothing to read again: the
+    /// record is refused and the answer is counted ([`Why::NoKey`]).
+    NoKey,
 }
 
 /// What became of a line or a note that was handed in.
@@ -585,11 +600,13 @@ struct Gave {
 /// Whether the judge accepted a note: now, or when the device first took
 /// it. What the holder left for a reason of its own, the judge had
 /// accepted; but NOT what no judge saw: a note that was not asked for,
-/// one of a writer the caller knows nothing of, and one dated where the
-/// chain's log does not reach.
+/// one of a writer the caller knows nothing of or the chain does not
+/// have, one dated where the chain's log does not reach, and one handed
+/// in with what was read for another room or date.
 fn believed(what: &Outcome) -> bool {
     match what {
         Outcome::Left(Why::NotAsked | Why::UnknownWriter | Why::Unchecked) => false,
+        Outcome::Left(Why::NoKey | Why::ReadForAnother) => false,
         Outcome::Kept | Outcome::Left(_) | Outcome::Dropped(Dropped::Seen) => true,
         Outcome::Dropped(_) => false,
     }
@@ -1156,6 +1173,16 @@ impl HeldRoom {
 
     // ---------------------------------------------------------- taking in
 
+    /// The room this value is of.
+    pub fn name(&self) -> &RoomName {
+        &self.name
+    }
+
+    /// Whether `by` was read for this room and for a record dated `at_ms`.
+    fn read_for(&self, by: &Writer, at_ms: u64) -> bool {
+        by.room == self.name && by.at_ms == at_ms
+    }
+
     fn judged<R>(
         &self,
         by: &Writer,
@@ -1278,17 +1305,20 @@ impl HeldRoom {
         self.close(head, writes)
     }
 
-    /// A line of the room reached this device AS IT WAS WRITTEN. `by`:
-    /// what the caller read of its author for its time. (What was written
-    /// before comes in an answer to an ask of this value, and by no other
-    /// door: [`HeldRoom::take_answer`]. A line dated in the past that
-    /// comes by itself is out of its time, by the judge.)
+    /// A line reached this device AS IT WAS WRITTEN, FOR THIS ROOM: over
+    /// this room's link, whatever room the line itself names (one signed
+    /// for another room is dropped by the judge). `by`: what the caller
+    /// read of its author in this room for the line's own date
+    /// ([`Writer`]). (What was written before comes in an answer to an
+    /// ask of this value, and by no other door:
+    /// [`HeldRoom::take_answer`]. A line dated in the past that comes by
+    /// itself is out of its time, by the judge.)
     pub fn take_line(&mut self, line: &RoomLine, by: &Writer, now_ms: u64) -> Took {
         self.line_taken(line, by, Arrival::Live, now_ms)
     }
 
-    /// A note on a message of the room reached this device as it was
-    /// written.
+    /// A note on a message reached this device as it was written, for
+    /// this room: the same.
     pub fn take_note(&mut self, note: &RoomNote, by: &Writer, now_ms: u64) -> Took {
         self.note_taken(note, by, Arrival::Live, now_ms)
     }
@@ -1374,6 +1404,9 @@ impl HeldRoom {
         writes: &mut Writes,
     ) -> Outcome {
         let author = line.line.author;
+        if !self.read_for(by, line.line.at_ms) {
+            return Outcome::Left(Why::ReadForAnother);
+        }
         let id = room_line_id(&line.line);
         let held = id
             .as_ref()
@@ -1450,6 +1483,9 @@ impl HeldRoom {
         writes: &mut Writes,
     ) -> Outcome {
         let author = note.note.author;
+        if !self.read_for(by, note.note.at_ms) {
+            return Outcome::Left(Why::ReadForAnother);
+        }
         let id = room_note_id(&note.note);
         let is_pin = |id: &Id| self.pin.is_some() && self.pinned.note == *id;
         let seen = id
@@ -2262,19 +2298,19 @@ impl HeldRoom {
     /// an ask this value made: the caller hands the ask back with it.
     /// ONLY AN ANSWER TO AN ASK THAT IS OPEN IS TAKEN, of a peer the ask
     /// went to, once: of any other, nothing ([`Why::NotAsked`]).
-    /// `writer`: what the caller read of an author, by its account and
-    /// key version, for a record's date, and of the block a line names
-    /// as what its work starts from (the last number; 0 for a note)
-    /// ([`Reads`]; none: it knows nothing of it yet). What became of it
-    /// may say the next ask for that same peer ([`AnswerTook::more`]).
-    /// See the module.
-    pub fn take_answer<W: Into<Reads>>(
+    /// `writer`: what the caller read of an author IN THIS ROOM, by its
+    /// account and key version, for a record's date, and of the block a
+    /// line names as what its work starts from (the last number; 0 for a
+    /// note): one of the four words of [`Reads`], and nothing else is
+    /// taken for one. What became of it may say the next ask for that
+    /// same peer ([`AnswerTook::more`]). See the module.
+    pub fn take_answer(
         &mut self,
         ask: &RoomAsk,
         answer: &RoomAnswer,
         from: u32,
         now_ms: u64,
-        writer: impl Fn(Account, u32, u64, u32) -> W,
+        writer: impl Fn(Account, u32, u64, u32) -> Reads,
     ) -> AnswerTook {
         let head = self.head();
         let mut writes = Writes::default();
@@ -2321,7 +2357,7 @@ impl HeldRoom {
             notes.push(if !asked {
                 Outcome::Left(Why::NotAsked)
             } else {
-                match writer(signed.author, signed.author_version, signed.at_ms, 0).into() {
+                match writer(signed.author, signed.author_version, signed.at_ms, 0) {
                     Reads::Writer(by) => {
                         self.note_in(note, &by, Arrival::History, now_ms, &mut writes)
                     }
@@ -2330,6 +2366,7 @@ impl HeldRoom {
                         Outcome::Left(Why::UnknownWriter)
                     }
                     Reads::BeyondReach => Outcome::Left(Why::Unchecked),
+                    Reads::NoKey => Outcome::Left(Why::NoKey),
                 }
             });
         }
@@ -2344,7 +2381,7 @@ impl HeldRoom {
                 Outcome::Left(Why::NotAsked)
             } else {
                 let block = signed.work.block;
-                match writer(signed.author, signed.author_version, signed.at_ms, block).into() {
+                match writer(signed.author, signed.author_version, signed.at_ms, block) {
                     Reads::Writer(by) => {
                         let history = Arrival::History;
                         self.line_in(line, &by, history, Some(from), now_ms, &mut writes)
@@ -2354,6 +2391,7 @@ impl HeldRoom {
                         Outcome::Left(Why::UnknownWriter)
                     }
                     Reads::BeyondReach => Outcome::Left(Why::Unchecked),
+                    Reads::NoKey => Outcome::Left(Why::NoKey),
                 }
             });
         }

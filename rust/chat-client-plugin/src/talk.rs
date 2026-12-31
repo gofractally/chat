@@ -24,13 +24,22 @@
 //! reads the chain, and nothing here is a method of the plugin's
 //! interface: a page hands in nothing that is believed.
 //!
+//! THE ROOM IS THE ONE A RECORD CAME IN FOR, said by the caller with
+//! each record ([`take_line`], [`take_note`]): the room of the link it
+//! came over, never the room the record itself names. What is read of
+//! the writer is read for that room, and says so; a record signed for
+//! another room is dropped by the judge, and a reading made for another
+//! room or another date than the record's judges nothing
+//! (`chat_core::held::Why::ReadForAnother`).
+//!
 //! WHAT IS HANDED IN FOR A RECORD IS MADE BY [`reads`], from the rows of
 //! the chain as the caller read them: the room's policy (the service's
 //! table 13, `chat_wire::policy`), the writer's key row, and whether it
 //! is a member, since when, and whether it is banned. Membership as it
 //! is now; the settings and the writer's rights as they stood at the
 //! record's own date; a record dated before the policy's log reaches
-//! could not be checked and is refused.
+//! could not be checked and is refused; and so is one of a writer of
+//! which the chain has no key row.
 //!
 //! THE KEY ROW HANDED IN IS THE CHAIN'S CURRENT ONE, read anew when a
 //! line names a newer version than the one a caller holds, and never an
@@ -241,23 +250,37 @@ pub async fn open(room: &RoomName, keep: u32, made_here: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// A line of a room reached this device AS IT WAS WRITTEN. `by`: what
-/// the chain says of its author for its time. What became of it, and
-/// whether it is handed on to the neighbours. (What was written before
-/// comes in an answer to an ask of this device, [`take_answer`], and by
-/// no other door: a line dated in the past that comes by itself is out
-/// of its time.)
-pub async fn take_line(line: &RoomLine, by: &Writer, now_ms: u64) -> Result<(Outcome, bool)> {
-    change(&line.line.room, |held| {
+/// A line reached this device AS IT WAS WRITTEN. `room`: THE ROOM IT
+/// CAME IN FOR, the room of the link it came over; what the line itself
+/// names is checked against it and chooses nothing (a line signed for
+/// another room is dropped: `Dropped::OtherRoom`). `by`: what the chain
+/// says of its author in that room for the line's own date ([`reads`]).
+/// What became of it, and whether it is handed on to the neighbours.
+/// (What was written before comes in an answer to an ask of this
+/// device, [`take_answer`], and by no other door: a line dated in the
+/// past that comes by itself is out of its time.)
+pub async fn take_line(
+    room: &RoomName,
+    line: &RoomLine,
+    by: &Writer,
+    now_ms: u64,
+) -> Result<(Outcome, bool)> {
+    change(room, |held| {
         let took = held.take_line(line, by, now_ms);
         ((took.what, took.pass_on), took.writes)
     })
     .await
 }
 
-/// A note on a message of a room reached this device as it was written.
-pub async fn take_note(note: &RoomNote, by: &Writer, now_ms: u64) -> Result<(Outcome, bool)> {
-    change(&note.note.room, |held| {
+/// A note on a message reached this device as it was written. `room`:
+/// the room it came in for, as of a line.
+pub async fn take_note(
+    room: &RoomName,
+    note: &RoomNote,
+    by: &Writer,
+    now_ms: u64,
+) -> Result<(Outcome, bool)> {
+    change(room, |held| {
         let took = held.take_note(note, by, now_ms);
         ((took.what, took.pass_on), took.writes)
     })
@@ -267,26 +290,35 @@ pub async fn take_note(note: &RoomNote, by: &Writer, now_ms: u64) -> Result<(Out
 /// A line of the user's own, written now: dated and naming as the room
 /// says (`HeldRoom::to_write`), signed with the chat key, and taken as any
 /// other line is. `author_version`: the version of the user's key row
-/// that signs; `by`: what the chain says of the user as a writer. The
-/// line, to be handed to the neighbours if it was kept and passed on.
+/// that signs; `chain`: what the chain says of the room and of the user
+/// in it now, from which what the judge is handed is made FOR THE DATE
+/// THE LINE IS GIVEN ([`reads`]). The line, to be handed to the
+/// neighbours if it was kept and passed on.
 ///
-/// WHERE THE ROOM ASKS FOR WORK (`by.work`), the work is done here, over
-/// the line as it will be signed and from the block handed in: the
-/// newest final block the caller read. At most [`WORK_TRIES`] tries; if
-/// none of them is work, nothing is written and the caller may call
-/// again (a new line has other random bytes, so other tries).
+/// WHERE THE ROOM ASKS FOR WORK (the effort in force at the line's
+/// date), the work is done here, over the line as it will be signed and
+/// from the block handed in ([`Chain::start`]): the newest final block
+/// the caller read. At most [`WORK_TRIES`] tries; if none of them is
+/// work, nothing is written and the caller may call again (a new line
+/// has other random bytes, so other tries).
 #[allow(clippy::too_many_arguments)]
 pub async fn write_line(
     room: &RoomName,
     author: Account,
     author_version: u32,
-    by: &Writer,
+    chain: &Chain<'_>,
     now_ms: u64,
     said: Said,
 ) -> Result<(RoomLine, Outcome, bool)> {
     let identity = identity()?;
     let nonce = rand::bytes::<16>()?;
     let write = look(room, |held| held.to_write(now_ms)).await?;
+    let Reads::Writer(by) = reads(chain, author, write.at_ms) else {
+        return Err(Error::new(
+            "the chain does not say what holds for a line of this account written now",
+        ));
+    };
+    let by = &by;
     let line = RoomLineSigned {
         room: room.clone(),
         nonce,
@@ -305,7 +337,7 @@ pub async fn write_line(
     let line = worked(line, &by.work)?;
     let line = sign_room_line(&identity, line)
         .map_err(|_| Error::new("that cannot be a line of a public room"))?;
-    let (what, pass_on) = take_line(&line, by, now_ms).await?;
+    let (what, pass_on) = take_line(room, &line, by, now_ms).await?;
     Ok((line, what, pass_on))
 }
 
@@ -418,18 +450,18 @@ pub struct Answered {
 
 /// The answer of peer number `from` to an ask this device made: the ask is
 /// handed back with it, and the answer is taken only if that ask is open
-/// for that peer, once. `writer`: what the chain says of an author, by its
-/// account and key version, for a record's own date, and of the block a
-/// line names (the last number; 0 for a note) ([`Reads`]: also that
-/// nothing is known of it yet, and the caller reads of it and hands the
-/// answer in again; or that the chain's log does not reach the date, and
-/// the record is refused). Nothing of an answer is handed on.
-pub async fn take_answer<W: Into<Reads>>(
+/// for that peer, once. `writer`: what the chain says of an author IN THE
+/// ROOM OF THE ASK, by its account and key version, for a record's own
+/// date, and of the block a line names (the last number; 0 for a note):
+/// what [`reads`] makes of the chain's rows, or that nothing is known of
+/// it yet ([`Reads::NotYet`]: the caller reads of it and hands the
+/// answer in again). Nothing of an answer is handed on.
+pub async fn take_answer(
     ask: &RoomAsk,
     answer: &RoomAnswer,
     from: u32,
     now_ms: u64,
-    writer: impl Fn(Account, u32, u64, u32) -> W,
+    writer: impl Fn(Account, u32, u64, u32) -> Reads,
 ) -> Result<Answered> {
     change(&ask.room, |held| {
         let took = held.take_answer(ask, answer, from, now_ms, writer);
@@ -498,10 +530,13 @@ pub async fn page(room: &RoomName, peers: u32, now_ms: u64, wait_ms: u64) -> Res
 /// read it now.
 #[derive(Debug, Clone, Copy)]
 pub struct Chain<'a> {
+    /// The room these rows are of.
+    pub room: &'a RoomName,
     /// The room's policy row, unpacked.
     pub policy: &'a Policy,
-    /// The account's key row: the one the chain has now.
-    pub key: PinnedKey,
+    /// The account's key row: the one the chain has now. None: the chain
+    /// has no key row of that account.
+    pub key: Option<PinnedKey>,
     /// Whether the account is a member of the room now, and the time of
     /// the block in which it joined, in seconds.
     pub member: bool,
@@ -519,14 +554,20 @@ pub struct Chain<'a> {
 /// room's settings and the account's rights as they stood at `at_ms`,
 /// the interval of the rate as it is now, and the work asked at
 /// `at_ms` with the block handed in. Dated before the policy's log
-/// reaches: it could not be checked, and nothing is guessed. The one
-/// place that turns the chain's rows into a [`Writer`].
+/// reaches: it could not be checked, and nothing is guessed. No key row:
+/// the chain has no such writer. The one place that turns the chain's
+/// rows into a [`Writer`], which says the room and the date it is for.
 pub fn reads(chain: &Chain, account: Account, at_ms: u64) -> Reads {
+    let Some(key) = chain.key else {
+        return Reads::NoKey;
+    };
     let Stood::Stood(stood) = chain.policy.at(account, at_ms) else {
         return Reads::BeyondReach;
     };
     Reads::Writer(Writer {
-        key: chain.key,
+        room: chain.room.clone(),
+        at_ms,
+        key,
         standing: Standing {
             member: chain.member,
             joined_ms: u64::from(chain.joined_s) * 1000,

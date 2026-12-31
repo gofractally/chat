@@ -9,10 +9,11 @@ mod common;
 use chat_client_plugin::talk::{self, Answered, Read, Said};
 use chat_core::clear::{make_room_line, room_line_id, sign_room_line};
 use chat_core::held::{Outcome, Reads, Why, Writer};
-use chat_core::room::{Dropped, Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
+use chat_core::room::{Dropped, Earlier, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
 use chat_core::{Id, Identity};
+use chat_wire::policy::{Policy, Settings};
 use common::{account, seed, Peer, World, CHAIN_ID};
 
 /// The time of the test hosts' clock, and how long a request waits.
@@ -31,31 +32,44 @@ fn identity(user: &str) -> Identity {
     )
 }
 
-/// What the chain says of `user` as a writer: a member since long, in a
-/// room with no timer.
-fn reads(user: &str) -> Writer {
-    Writer {
-        key: identity(user).pinned(account(user), 1),
-        standing: Standing {
-            member: true,
-            joined_ms: 0,
-            removed: false,
-            rights: 0,
-        },
-        admins_only: false,
-        wait_ms: 0,
-        timer: 0,
-        every_ms: ROOM_RATE_EVERY_MS,
-        work: Default::default(),
+/// The policy of the rooms of these tests: made long ago by an account
+/// that writes nothing here, and never changed.
+fn policy() -> Policy {
+    Policy::new(0, account("dave"))
+}
+
+/// What the chain says of `room` and of `user` in it: a member since
+/// long, with a key row of version 1.
+fn chain<'a>(policy: &'a Policy, room: &'a RoomName, user: &str) -> talk::Chain<'a> {
+    talk::Chain {
+        room,
+        policy,
+        key: Some(identity(user).pinned(account(user), 1)),
+        member: true,
+        joined_s: 0,
+        banned: false,
+        start: None,
     }
 }
 
-/// What the chain says of any of the accounts of these tests.
-fn anybody(author: Account, _version: u32, _at_ms: u64, _block: u32) -> Option<Writer> {
-    ["alice", "bob", "carol"]
-        .into_iter()
-        .find(|user| account(user) == author)
-        .map(reads)
+/// What the judge is handed for a record of `user` in `room` dated
+/// `at_ms`, made where the plugin makes it.
+fn reads(user: &str, room: &RoomName, at_ms: u64) -> Writer {
+    match talk::reads(&chain(&policy(), room, user), account(user), at_ms) {
+        Reads::Writer(by) => by,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What the chain says in `room` of any of the accounts of these tests;
+/// of another the caller knows nothing yet.
+fn anybody(room: &RoomName) -> impl Fn(Account, u32, u64, u32) -> Reads {
+    let room = room.clone();
+    move |author, _version, at_ms, _block| {
+        let mut users = ["alice", "bob", "carol"].into_iter();
+        let known = users.find(|user| account(user) == author);
+        known.map_or(Reads::NotYet, |user| Reads::Writer(reads(user, &room, at_ms)))
+    }
 }
 
 /// Line `n` of `user` in `room`, a second after line `n - 1`, naming these.
@@ -96,10 +110,13 @@ fn id(line: &RoomLine) -> Id {
 
 /// A device takes a line as it is written: at the line's own time.
 fn takes(device: &Peer, line: &RoomLine) -> (Outcome, bool) {
-    let (line, by) = (line.clone(), anybody(line.line.author, 1, 0, 0).unwrap());
+    let (name, line) = (line.line.room.clone(), line.clone());
     let now = line.line.at_ms;
+    let Reads::Writer(by) = anybody(&name)(line.line.author, 1, now, 0) else {
+        panic!("a writer of these tests")
+    };
     device
-        .on(move |host| host.run(async move { talk::take_line(&line, &by, now).await }))
+        .on(move |host| host.run(async move { talk::take_line(&name, &line, &by, now).await }))
         .unwrap()
 }
 
@@ -159,10 +176,11 @@ fn what_a_device_keeps_of_a_room_is_sealed_and_is_the_room_again_when_the_plugin
     for n in 1..=5u16 {
         let parents: Vec<Id> = made.last().map(id).into_iter().collect();
         let next = line("bob", &lobby, n, &parents);
-        let (taking, by) = (next.clone(), reads("bob"));
+        let (name, taking) = (lobby.clone(), next.clone());
+        let by = reads("bob", &lobby, next.line.at_ms);
         let took = alice.on(move |host| {
             let now = NOW + n as u64 * 1000;
-            host.run(async move { talk::take_line(&taking, &by, now).await })
+            host.run(async move { talk::take_line(&name, &taking, &by, now).await })
         });
         assert_eq!(took, Ok((Outcome::Kept, true)), "{n}");
         made.push(next);
@@ -172,13 +190,15 @@ fn what_a_device_keeps_of_a_room_is_sealed_and_is_the_room_again_when_the_plugin
         reply_to: Some(id(&made[4])),
         ..Said::default()
     };
-    let (name, by) = (lobby.clone(), reads("alice"));
+    let name = lobby.clone();
     let (own, what, pass_on) = alice
         .on(move |host| {
             let author = account("alice");
-            host.run(
-                async move { talk::write_line(&name, author, 1, &by, NOW + 6000, said).await },
-            )
+            host.run(async move {
+                let policy = policy();
+                let chain = chain(&policy, &name, "alice");
+                talk::write_line(&name, author, 1, &chain, NOW + 6000, said).await
+            })
         })
         .unwrap();
     // It is signed by the chat key this device opened (the judge took it), dated by the clock handed in, and
@@ -310,7 +330,8 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
         let (took, next): (Answered, Option<RoomAsk>) = bob
             .on(move |host| {
                 host.run(async move {
-                    let took = talk::take_answer(&ask, &answer, 0, LATER, anybody).await?;
+                    let read = anybody(&ask.room);
+                    let took = talk::take_answer(&ask, &answer, 0, LATER, read).await?;
                     let next = talk::next_ask(&name, 1, LATER, 64).await?;
                     Ok((took, next))
                 })
@@ -358,8 +379,10 @@ fn a_line_dated_in_the_past_comes_only_in_an_answer_to_an_ask_of_this_device() {
     assert!(opens(&bob, &lobby, 16, false));
     let old = line("carol", &lobby, 1, &[]);
     // By itself, an hour after its date.
-    let (taking, by) = (old.clone(), reads("carol"));
-    let alone = bob.on(move |host| host.run(async move { talk::take_line(&taking, &by, LATER).await }));
+    let (name, taking) = (lobby.clone(), old.clone());
+    let by = reads("carol", &lobby, old.line.at_ms);
+    let alone =
+        bob.on(move |host| host.run(async move { talk::take_line(&name, &taking, &by, LATER).await }));
     assert_eq!(alone, Ok((Outcome::Dropped(Dropped::OutOfTime), false)));
     // In an answer to an ask that the device did not make: a peer chose "everything" for itself.
     let everything = RoomAsk {
@@ -378,7 +401,10 @@ fn a_line_dated_in_the_past_comes_only_in_an_answer_to_an_ask_of_this_device() {
     let take = |ask: &RoomAsk| {
         let (ask, answer) = (ask.clone(), answer.clone());
         bob.on(move |host| {
-            host.run(async move { Ok(talk::take_answer(&ask, &answer, 0, LATER, anybody).await?.lines) })
+            host.run(async move {
+                let read = anybody(&ask.room);
+                Ok(talk::take_answer(&ask, &answer, 0, LATER, read).await?.lines)
+            })
         })
     };
     assert_eq!(take(&everything), Ok(vec![Outcome::Left(Why::NotAsked)]));
@@ -412,18 +438,20 @@ fn calls_that_change_a_room_take_their_turns() {
     let lines: Vec<RoomLine> = (1..=11u16).map(|n| line("bob", &lobby, n, &[])).collect();
     let now = NOW + 11_000;
     let last = alice.on({
-        let lines = lines.clone();
+        let (lines, name) = (lines.clone(), lobby.clone());
         move |host| {
             for line in &lines[..10] {
-                let (line, by) = (line.clone(), reads("bob"));
+                let (line, name) = (line.clone(), name.clone());
+                let by = reads("bob", &name, line.line.at_ms);
                 psibase_client_plugin::spawn(async move {
-                    let took = talk::take_line(&line, &by, now).await?;
+                    let took = talk::take_line(&name, &line, &by, now).await?;
                     assert_eq!(took, (Outcome::Kept, true));
                     Ok(())
                 });
             }
-            let (line, by) = (lines[10].clone(), reads("bob"));
-            host.run(async move { talk::take_line(&line, &by, now).await })
+            let line = lines[10].clone();
+            let by = reads("bob", &name, line.line.at_ms);
+            host.run(async move { talk::take_line(&name, &line, &by, now).await })
         }
     });
     assert_eq!(last, Ok((Outcome::Dropped(Dropped::TooFast), false)));
@@ -441,8 +469,9 @@ fn calls_that_change_a_room_take_their_turns() {
 /// policy's log does not reach.
 #[test]
 fn the_judge_is_handed_what_stood_at_a_records_own_date() {
-    use chat_wire::policy::{Policy, Settings, EVERY_RIGHT, POLICY_LOG};
+    use chat_wire::policy::{EVERY_RIGHT, POLICY_LOG};
     let (owner, alice) = (account("carol"), account("alice"));
+    let lobby = room("lobby");
     let made = NOW - 3_600_000;
     let mut policy = Policy::new(made, owner);
     // A minute in: only admins write, a wait of 30 s, lines end after an hour. Two minutes in: alice has a
@@ -458,13 +487,23 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     policy.seat(made + 180_000, alice, 0).unwrap();
     policy.set_every(5000).unwrap();
     let chain = talk::Chain {
+        room: &lobby,
         policy: &policy,
-        key: identity("alice").pinned(alice, 1),
+        key: Some(identity("alice").pinned(alice, 1)),
         member: true,
         joined_s: 1_700_000_000,
         banned: false,
         start: None,
     };
+    // WHAT IS MADE SAYS WHAT IT IS FOR: the room of the rows, and the date asked for.
+    let Reads::Writer(by) = talk::reads(&chain, alice, made + 7) else {
+        panic!("the log reaches that date")
+    };
+    assert_eq!((&by.room, by.at_ms), (&lobby, made + 7));
+    // THE CHAIN HAS NO KEY ROW of the account: no such writer, whatever the date.
+    let keyless = talk::Chain { key: None, ..chain };
+    assert!(matches!(talk::reads(&keyless, alice, made + 7), Reads::NoKey));
+    assert!(matches!(talk::reads(&keyless, alice, made - 1), Reads::NoKey));
     let at = |at_ms: u64| match talk::reads(&chain, alice, at_ms) {
         Reads::Writer(by) => Some((
             by.admins_only,
@@ -509,7 +548,6 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     // device comes and asks for the notes made since: the two are a peer's answer to that ask.)
     let world = World::new();
     let device = world.member("bob");
-    let lobby = room("lobby");
     assert!(opens(&device, &lobby, 16, false));
     let (in_seat, after) = (made + 150_000, made + 200_000);
     let note = |at_ms: u64, of: u8| {
@@ -532,8 +570,9 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         move |host| {
             host.run(async move {
                 let chain = talk::Chain {
+                    room: &name,
                     policy: &policy,
-                    key: identity("alice").pinned(alice, 1),
+                    key: Some(identity("alice").pinned(alice, 1)),
                     member: true,
                     joined_s: 0,
                     banned: false,
@@ -580,6 +619,40 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     assert_eq!([work(made + 239_999), work(made + 240_000), work(NOW)], [asked(0), asked(9), asked(9)]);
 }
 
+/// THE ROOM IS THE ONE A LINE CAME IN FOR, never the one it names. The
+/// device keeps two rooms. A line that carol signed for the cellar comes
+/// over the lobby's link, and the caller reads what the chain says of
+/// carol in the lobby (where she may write; in the cellar she may be
+/// banned): the line is handed in for the lobby, and is dropped as
+/// signed for another room. (Once the store picked the room by the
+/// line's own name: the line went into the cellar on a reading made for
+/// the lobby.) And a reading made for one room judges nothing in
+/// another, whatever name the caller says.
+#[test]
+fn a_line_signed_for_another_room_is_dropped_in_the_room_it_came_in_for() {
+    let world = World::new();
+    let bob = world.member("bob");
+    let (lobby, cellar) = (room("lobby"), room("cellar"));
+    assert!(opens(&bob, &lobby, 16, false));
+    assert!(opens(&bob, &cellar, 16, false));
+    let signed = line("carol", &cellar, 1, &[]);
+    // `came_in_for`: the room the caller says; `read_in`: the room it read the chain for.
+    let came = |came_in_for: &RoomName, read_in: &RoomName| {
+        let (name, line) = (came_in_for.clone(), signed.clone());
+        let now = signed.line.at_ms;
+        let by = reads("carol", read_in, now);
+        bob.on(move |host| host.run(async move { talk::take_line(&name, &line, &by, now).await }))
+            .unwrap()
+    };
+    assert_eq!(came(&lobby, &lobby), (Outcome::Dropped(Dropped::OtherRoom), false));
+    assert_eq!(came(&cellar, &lobby), (Outcome::Left(Why::ReadForAnother), false));
+    let lines = |name: &RoomName| texts(&page(&bob, name, 0));
+    assert_eq!((lines(&lobby).len(), lines(&cellar).len()), (0, 0));
+    // Come in for the cellar, with what the chain says of carol there: it is a line of the cellar.
+    assert_eq!(came(&cellar, &cellar), (Outcome::Kept, true));
+    assert_eq!((lines(&lobby).len(), lines(&cellar)), (0, vec!["line 1".to_string()]));
+}
+
 /// A room that asks for work: a line of the user's own is given its work
 /// by the plugin, over the line as it is signed and from the block that
 /// is handed in; another device takes it by that block, and takes no
@@ -596,38 +669,55 @@ fn a_line_written_where_the_room_asks_for_work_carries_it() {
         id: [3; 32],
         made_ms: NOW - 2000,
     };
-    let asked = |start: Option<Start>| Writer {
-        work: WorkAsked { effort: 5, start },
-        ..reads("alice")
+    // The room has asked for work of an effort of 5 since long.
+    let mut asking = policy();
+    let effort = Settings {
+        effort: 5,
+        ..Settings::default()
     };
-    let write = |by: Writer| {
-        let name = lobby.clone();
+    asking.set(1, effort).unwrap();
+    // What the chain says of alice there, with the block the caller read for the line.
+    fn asked<'a>(policy: &'a Policy, name: &'a RoomName, start: Option<Start>) -> talk::Chain<'a> {
+        talk::Chain {
+            start,
+            ..chain(policy, name, "alice")
+        }
+    }
+    let write = |start: Option<Start>| {
+        let (name, policy) = (lobby.clone(), asking.clone());
         alice.on(move |host| {
             let author = account("alice");
             let said = Said {
                 text: "worked".into(),
                 ..Said::default()
             };
-            host.run(async move { talk::write_line(&name, author, 1, &by, NOW, said).await })
+            host.run(async move {
+                let chain = asked(&policy, &name, start);
+                talk::write_line(&name, author, 1, &chain, NOW, said).await
+            })
         })
     };
     // No block was read: nothing is written.
-    assert!(write(asked(None)).is_err());
+    assert!(write(None).is_err());
     assert_eq!(page(&alice, &lobby, 0).lines.len(), 0);
-    let (own, what, pass_on) = write(asked(Some(block))).unwrap();
+    let (own, what, pass_on) = write(Some(block)).unwrap();
     assert_eq!((what, pass_on), (Outcome::Kept, true));
     assert_eq!(own.line.work.block, 40);
     // Another device: handed no block it takes nothing; handed the block the line names, it takes the line.
-    let take = |line: &RoomLine, by: Writer| {
-        let line = line.clone();
-        bob.on(move |host| host.run(async move { talk::take_line(&line, &by, NOW).await }))
+    let take = |line: &RoomLine, start: Option<Start>| {
+        let (name, line, policy) = (lobby.clone(), line.clone(), asking.clone());
+        let read = talk::reads(&asked(&policy, &name, start), account("alice"), line.line.at_ms);
+        let Reads::Writer(by) = read else {
+            panic!("{read:?}")
+        };
+        bob.on(move |host| host.run(async move { talk::take_line(&name, &line, &by, NOW).await }))
             .unwrap()
     };
-    assert_eq!(take(&own, asked(None)), (Outcome::Dropped(Dropped::NoWork), false));
-    assert_eq!(take(&own, asked(Some(block))), (Outcome::Kept, true));
+    assert_eq!(take(&own, None), (Outcome::Dropped(Dropped::NoWork), false));
+    assert_eq!(take(&own, Some(block)), (Outcome::Kept, true));
     // A line that was written with no work is not taken where work is asked.
     let plain = line("alice", &lobby, 0, &[]);
     let named = Start { block: 0, ..block };
-    assert_eq!(take(&plain, asked(Some(named))), (Outcome::Dropped(Dropped::NoWork), false));
+    assert_eq!(take(&plain, Some(named)), (Outcome::Dropped(Dropped::NoWork), false));
     assert_eq!(texts(&page(&bob, &lobby, 0)), ["worked"]);
 }

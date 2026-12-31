@@ -44,9 +44,17 @@ fn lobby() -> &'static RoomName {
 }
 
 /// What the caller read of a writer: a member since long with these
-/// rights, in a room with no timer.
+/// rights, in a room with no timer. READ FOR THE LOBBY; the date it is
+/// for is put in for each record by the checks' own helpers
+/// ([`read_for`], [`told`]), which read once and say so each time, and
+/// a device of these checks says its own room with it
+/// (`Device::read_for`). (The held room refuses what was read for
+/// another date or room: a check that hands a reading in by itself says
+/// both.)
 fn reads(who: &Who, rights: u32) -> Writer {
     Writer {
+        room: lobby().clone(),
+        at_ms: 0,
         key: who.pin(),
         standing: Standing {
             member: true,
@@ -60,6 +68,51 @@ fn reads(who: &Who, rights: u32) -> Writer {
         every_ms: ROOM_RATE_EVERY_MS,
         work: Default::default(),
     }
+}
+
+/// The checks' own: what was read of a writer, as read for a record
+/// dated `at_ms`.
+fn read_for(by: &Writer, at_ms: u64) -> Writer {
+    Writer {
+        at_ms,
+        ..by.clone()
+    }
+}
+
+/// The checks' own: what a reader of these tests answers, as the held
+/// room's word for a record dated `at_ms`. (The held room takes one of
+/// the four words of `Reads` and nothing else; these turn a reading, or
+/// none, into one of them.)
+trait Told {
+    fn told(self, at_ms: u64) -> Reads;
+}
+
+impl Told for Writer {
+    fn told(self, at_ms: u64) -> Reads {
+        Reads::Writer(read_for(&self, at_ms))
+    }
+}
+
+impl Told for Option<Writer> {
+    fn told(self, at_ms: u64) -> Reads {
+        self.map_or(Reads::NotYet, |by| by.told(at_ms))
+    }
+}
+
+impl Told for Reads {
+    fn told(self, at_ms: u64) -> Reads {
+        match self {
+            Reads::Writer(by) => by.told(at_ms),
+            other => other,
+        }
+    }
+}
+
+/// A reader of these tests, as the held room is handed one.
+fn told<W: Told>(
+    reader: impl Fn(Account, u32, u64, u32) -> W,
+) -> impl Fn(Account, u32, u64, u32) -> Reads {
+    move |author, version, at_ms, block| reader(author, version, at_ms, block).told(at_ms)
 }
 
 /// A line of `who` in the lobby. `n` tells its lines apart and is its text.
@@ -167,7 +220,17 @@ impl Device {
 
     /// A line comes by itself: live, as it was written; or (`History`) the device is to hold it as one it
     /// took before, which only these checks can say (`HeldRoom::take_line_as`).
+    /// What was read of a writer, as read for this device's room and for
+    /// a record dated `at_ms`.
+    fn read_for(&self, by: &Writer, at_ms: u64) -> Writer {
+        Writer {
+            room: self.room.name().clone(),
+            ..read_for(by, at_ms)
+        }
+    }
+
     fn line(&mut self, line: &RoomLine, by: &Writer, how: Arrival, now: u64) -> (Outcome, bool) {
+        let by = &self.read_for(by, line.line.at_ms);
         let took = match how {
             Live => self.room.take_line(line, by, now),
             History => self.room.take_line_as(line, by, how, now),
@@ -177,6 +240,7 @@ impl Device {
     }
 
     fn note(&mut self, note: &RoomNote, by: &Writer, how: Arrival, now: u64) -> (Outcome, bool) {
+        let by = &self.read_for(by, note.note.at_ms);
         let took = match how {
             Live => self.room.take_note(note, by, now),
             History => self.room.take_note_as(note, by, how, now),
@@ -659,7 +723,7 @@ fn a_row_that_one_call_changes_and_then_drops_is_only_dropped() {
     let nothing = pin(&carol, NOW + 4 * S, None);
     let took = device
         .room
-        .take_note_as(&nothing, &admin, History, NOW + 5 * S);
+        .take_note_as(&nothing, &read_for(&admin, NOW + 4 * S), History, NOW + 5 * S);
     let put: Vec<u32> = took.writes.put.iter().map(|row| row.n).collect();
     assert_eq!((took.what, put, took.writes.drop), (KEPT, vec![0], vec![1]));
 }
@@ -722,7 +786,10 @@ fn a_line_whose_end_has_come_is_read_no_more_and_its_slot_stays_bare() {
     );
     // The room's timer ends a line as its writer's wish does: as the caller read it when the line was taken.
     let z = line(&alice, 3, NOW + 2 * S, &[]);
-    let timed = Writer { timer: 5, ..by };
+    let timed = Writer {
+        timer: 5,
+        ..by.clone()
+    };
     late.line(&z, &timed, History, end);
     assert_eq!(
         [late.shown(NOW + 7 * S - 1), late.shown(NOW + 7 * S)],
@@ -1132,12 +1199,16 @@ fn the_value_made_again_from_the_rows_written_is_the_value() {
             };
             let next = |room: &HeldRoom| {
                 let fresh = line(&people[0], 5000 + step, now - 1, &[]);
-                let mut took = vec![room.clone().take_line_as(&fresh, &writers[0], History, now)];
+                let by = |who: usize, at_ms: u64| read_for(&writers[who], at_ms);
+                let mut took =
+                    vec![room.clone().take_line_as(&fresh, &by(0, now - 1), History, now)];
                 for (who, line) in &lines {
-                    took.push(room.clone().take_line_as(line, &writers[*who], History, now));
+                    let by = by(*who, line.line.at_ms);
+                    took.push(room.clone().take_line_as(line, &by, History, now));
                 }
                 for (who, note) in &notes {
-                    took.push(room.clone().take_note_as(note, &writers[*who], History, now));
+                    let by = by(*who, note.note.at_ms);
+                    took.push(room.clone().take_note_as(note, &by, History, now));
                 }
                 (took, room.clone().at(now + 10 * S))
             };
@@ -1395,14 +1466,14 @@ impl Device {
     }
 
     /// The same, the caller knowing of the writers what `writer` says.
-    fn answer_read(
+    fn answer_read<W: Told>(
         &mut self,
         ask: &RoomAsk,
         answer: &RoomAnswer,
         from: u32,
-        writer: impl Fn(Account, u32, u64, u32) -> Option<Writer>,
+        writer: impl Fn(Account, u32, u64, u32) -> W,
     ) -> (Vec<Outcome>, Vec<Outcome>) {
-        let took = self.room.take_answer(ask, answer, from, NOW, writer);
+        let took = self.room.take_answer(ask, answer, from, NOW, told(writer));
         self.write(took.writes);
         (took.notes, took.lines)
     }
@@ -1860,7 +1931,7 @@ fn from_an_answer_only_what_was_asked_is_taken() {
     };
     let all = asks(&[], Some(ALL), 10);
     device.asked(&all);
-    let took = device.room.take_answer(&all, &answer, 0, NOW + 5 * S, everyone);
+    let took = device.room.take_answer(&all, &answer, 0, NOW + 5 * S, told(everyone));
     device.write(took.writes);
     assert_eq!(
         (took.notes, device.stored()),
@@ -1888,7 +1959,7 @@ fn two_notes_of_one_answer_that_change_one_row_have_it_written_once() {
     };
     let first = asks(&[], Some(ALL), 10);
     device.asked(&first);
-    let took = device.room.take_answer(&first, &answer, 0, NOW, everyone);
+    let took = device.room.take_answer(&first, &answer, 0, NOW, told(everyone));
     let put: Vec<u32> = took.writes.put.iter().map(|row| row.n).collect();
     assert_eq!((took.notes, put), (vec![KEPT, KEPT], vec![1]));
 }
@@ -2486,7 +2557,7 @@ impl Device {
         answer: &RoomAnswer,
         from: u32,
     ) -> (Vec<Outcome>, Option<RoomAsk>) {
-        let took = self.room.take_answer(ask, answer, from, NOW, everyone);
+        let took = self.room.take_answer(ask, answer, from, NOW, told(everyone));
         self.write(took.writes);
         (took.notes, took.more)
     }
@@ -3160,29 +3231,43 @@ fn the_ceiling_is_written_only_when_the_round_ends_and_a_peer_that_left_ends_it(
 }
 
 /// A NOTE THAT NO JUDGE SAW RAISES NO CEILING. The caller says of a note
-/// that the chain's log does not reach its date: it is refused
-/// unchecked, and nobody read its signature. The peer that gave it is
-/// done and brought nothing. (Once such a note counted as believed.)
+/// that the chain's log does not reach its date, or that the chain has
+/// no such writer, or it hands in what it read for another date than
+/// the note's: the note is refused, and nobody read its signature. The
+/// peer that gave it is done and brought nothing. (Once a note that
+/// could not be checked counted as believed.)
 #[test]
 fn a_note_that_could_not_be_checked_raises_no_ceiling() {
-    let Away {
-        mut device, gone, ..
-    } = away();
-    let ask = device.room.ask_notes(1).unwrap();
-    let beyond = |_: Account, _: u32, _: u64, _: u32| Reads::BeyondReach;
-    let took = device.room.take_answer(&ask, &noting(&[&gone]), 0, NOW, beyond);
-    device.write(took.writes.clone());
-    assert_eq!(
-        (took.notes, took.more, device.head().ceiling, device.shown(NOW)),
-        (vec![Outcome::Left(Why::Unchecked)], None, None, vec![1, 2, 3, 4, 5])
-    );
-    // The same note where the log reaches it, in the next round: believed, and the ceiling is by it.
-    device.room.peer_came(0);
-    let ask = device.room.ask_notes(1).unwrap();
-    assert_eq!(
-        (device.noted(&ask, &noting(&[&gone]), 0).0, device.head().ceiling),
-        (vec![KEPT], Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS))
-    );
+    type Reader = Box<dyn Fn(Account, u32, u64, u32) -> Reads>;
+    // (A caller that read what holds now, whatever date it was asked for.)
+    let for_now = |author: Account, version: u32, _: u64, block: u32| {
+        everyone(author, version, NOW, block).told(NOW)
+    };
+    let readers: [(Reader, Why); 3] = [
+        (Box::new(|_, _, _, _| Reads::BeyondReach), Why::Unchecked),
+        (Box::new(|_, _, _, _| Reads::NoKey), Why::NoKey),
+        (Box::new(for_now), Why::ReadForAnother),
+    ];
+    for (reader, why) in readers {
+        let Away {
+            mut device, gone, ..
+        } = away();
+        let ask = device.room.ask_notes(1).unwrap();
+        let took = device.room.take_answer(&ask, &noting(&[&gone]), 0, NOW, reader);
+        device.write(took.writes.clone());
+        assert_eq!(
+            (took.notes, took.more, device.head().ceiling, device.shown(NOW)),
+            (vec![Outcome::Left(why)], None, None, vec![1, 2, 3, 4, 5])
+        );
+        // The same note read as the chain says of its date, in the next round: believed, and the ceiling
+        // is by it.
+        device.room.peer_came(0);
+        let ask = device.room.ask_notes(1).unwrap();
+        assert_eq!(
+            (device.noted(&ask, &noting(&[&gone]), 0).0, device.head().ceiling),
+            (vec![KEPT], Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS))
+        );
+    }
 }
 
 #[test]
@@ -3242,7 +3327,7 @@ fn no_line_is_taken_for_the_stretch_of_an_ask_for_notes_alone_and_none_is_in_its
         lines: vec![l(3), l(5)],
         ..nothing(false)
     };
-    let took = device.room.take_answer(&ask, &lines, 0, NOW, everyone);
+    let took = device.room.take_answer(&ask, &lines, 0, NOW, told(everyone));
     device.write(took.writes);
     assert_eq!(
         (took.lines, device.shown(NOW), device.head().floor),
@@ -4440,7 +4525,7 @@ fn what_is_dated_before_the_chains_log_reaches_is_refused_as_history() {
                 true => beyond(),
                 false => Reads::Writer(known(author)),
             };
-            let took = asker.room.take_answer(&ask, &answer, from as u32, NOW, read);
+            let took = asker.room.take_answer(&ask, &answer, from as u32, NOW, told(read));
             became.extend(answer.notes.iter().map(|note| note.note.at_ms).zip(took.notes.clone()));
             became.extend(answer.lines.iter().map(|line| line.line.at_ms).zip(took.lines.clone()));
             asker.write(took.writes);
@@ -4530,7 +4615,7 @@ fn a_room_that_asks_for_work_holds_no_line_without_it_and_reads_each_line_by_its
     let ask = asker.room.ask(1, NOW, 10).unwrap();
     let answer = peer.room.answer(&ask, 1, NOW, WAIT).unwrap();
     let read = |_: Account, _: u32, _: u64, named: u32| Some(asks(named));
-    let took = asker.room.take_answer(&ask, &answer, 0, NOW, read);
+    let took = asker.room.take_answer(&ask, &answer, 0, NOW, told(read));
     let mut became: Vec<(String, Outcome)> = answer
         .lines
         .iter()
@@ -4732,7 +4817,7 @@ impl Device {
         let mut asks: Vec<RoomAsk> = self.room.ask(peers, NOW, 64).into_iter().collect();
         while let Some(ask) = asks.pop() {
             let answer = peer.room.answer(&ask, peers, NOW, WAIT).unwrap();
-            let took = self.room.take_answer(&ask, &answer, 0, NOW, writer);
+            let took = self.room.take_answer(&ask, &answer, 0, NOW, told(writer));
             self.write(took.writes);
             answers += 1;
             assert!(answers < 200, "{ask:?}");
@@ -4826,7 +4911,7 @@ fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another
         lines: vec![line(&mallory, 900, THEN - 3600 * S, &[])],
         ..nothing(false)
     };
-    let took = nick.room.take_answer(&first, &junk, 0, NOW, after_leaving);
+    let took = nick.room.take_answer(&first, &junk, 0, NOW, told(after_leaving));
     assert_eq!(took.lines, [Outcome::Dropped(Dropped::NotMember)]);
     // It is asked for what lies below that line: an ask of its own.
     let lower = asks(&[], Some((None, key(&junk.lines[0]))), 10);
@@ -4840,7 +4925,7 @@ fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another
         lines: vec![low.clone()],
         ..nothing(false)
     };
-    let took = nick.room.take_answer(&lower, &gave, 0, NOW, after_leaving);
+    let took = nick.room.take_answer(&lower, &gave, 0, NOW, told(after_leaving));
     let lower = asks(&[], Some((None, key(&low))), 10);
     assert_eq!((took.lines, took.more), (vec![KEPT], Some(lower.clone())));
     nick.write(took.writes);
@@ -4857,7 +4942,7 @@ fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another
     }
     assert_eq!(nick.shown(NOW), (0..=40).collect::<Vec<u16>>());
     // Peer 0's own ask ends when it gives nothing more for it.
-    let took = nick.room.take_answer(&lower, &nothing(false), 0, NOW, after_leaving);
+    let took = nick.room.take_answer(&lower, &nothing(false), 0, NOW, told(after_leaving));
     assert_eq!(took.more, None);
     // WITH THE EDGE SET nothing is asked so: a device that dropped lines for its bound takes nothing as old.
     let mut small = Device::new(4, false);
@@ -4923,4 +5008,132 @@ fn what_a_device_holds_of_one_author_is_dropped_when_the_caller_says_so() {
     assert_eq!(again.rows(), device.room.rows());
     // Wiping an account of which nothing is held writes nothing.
     assert_eq!(device.room.wipe(mallory.account), Writes::default());
+}
+
+// ------------------------- the room and the date a reading was made for
+
+/// A LINE OR A NOTE SIGNED FOR ANOTHER ROOM IS DROPPED WHERE IT IS HANDED
+/// IN. The value is the lobby's, and what the caller read of the writers
+/// it read for the lobby; the records were signed for the cellar. Live
+/// and in an answer alike, and nothing is kept of them.
+#[test]
+fn what_was_signed_for_another_room_is_dropped_where_it_is_handed_in() {
+    let (alice, carol) = (who(1), who(3));
+    let cellar = named("cellar");
+    let other = dropped(Dropped::OtherRoom);
+    let below = make_room_line(
+        &alice.id,
+        cellar,
+        [1; 16],
+        alice.account,
+        alice.version,
+        NOW,
+        0,
+        "below",
+        None,
+        &[],
+    )
+    .unwrap();
+    let unpin = RoomNoteWhat::Pin(None);
+    let note = make_room_note(&carol.id, cellar, carol.account, carol.version, NOW, unpin).unwrap();
+    let mut device = Device::new(64, false);
+    assert_eq!(device.line(&below, &reads(&alice, 0), Live, NOW), other);
+    assert_eq!(device.note(&note, &reads(&carol, RIGHT_PIN), Live, NOW), other);
+    let ask = device.ask(1).unwrap();
+    let answer = RoomAnswer {
+        notes: vec![note.clone()],
+        lines: vec![below.clone()],
+        ..nothing(false)
+    };
+    assert_eq!(device.answer(&ask, &answer, 0), (vec![other.0], vec![other.0]));
+    assert_eq!(device.kinds(), "head");
+    // (The same two, signed for the lobby, are taken: nothing else was wrong with them.)
+    let here = texted(&alice, 1, NOW, 0, "here");
+    assert_eq!(device.line(&here, &reads(&alice, 0), Live, NOW), (KEPT, true));
+    let note = pin(&carol, NOW, None);
+    assert_eq!(device.note(&note, &reads(&carol, RIGHT_PIN), Live, NOW), (KEPT, true));
+}
+
+/// WHAT WAS READ OF A WRITER SAYS WHAT IT WAS READ FOR, AND JUDGES NOTHING
+/// ELSE. A reading made for another date than the record's (a caller that
+/// read what holds now and hands it in with a record dated then), or for
+/// another room, is refused: nothing is judged by it, nothing is written
+/// and nothing passed on. In an answer the same, record by record. (Once
+/// a reading said neither, and "the settings at the record's own date"
+/// was a rule that nothing checked.)
+#[test]
+fn what_was_read_for_another_room_or_another_date_judges_nothing() {
+    let (alice, carol) = (who(1), who(3));
+    let refused = Outcome::Left(Why::ReadForAnother);
+    let mut device = Device::new(64, false);
+    let fresh = line(&alice, 1, NOW, &[]);
+    let gone = delete(&carol, NOW, [9; 16]);
+    let (by, admin) = (reads(&alice, 0), reads(&carol, RIGHT_DELETE));
+    let elsewhere = |by: &Writer| Writer {
+        room: named("cellar").clone(),
+        ..read_for(by, NOW)
+    };
+    for (by, admin) in [
+        (read_for(&by, NOW - 1), read_for(&admin, NOW + 1)),
+        (elsewhere(&by), elsewhere(&admin)),
+    ] {
+        let took = device.room.take_line(&fresh, &by, NOW);
+        assert_eq!((took.what, took.pass_on, took.writes), (refused, false, Writes::default()));
+        let took = device.room.take_note(&gone, &admin, NOW);
+        assert_eq!((took.what, took.pass_on, took.writes), (refused, false, Writes::default()));
+    }
+    // IN AN ANSWER: a reader that answers what it read for now, whatever date it is asked for.
+    let old = line(&alice, 2, THEN, &[]);
+    let older = delete(&carol, THEN, [8; 16]);
+    let for_now = |author: Account, version: u32, _: u64, block: u32| {
+        everyone(author, version, NOW, block).told(NOW)
+    };
+    let ask = device.ask(1).unwrap();
+    let answer = RoomAnswer {
+        notes: vec![older.clone()],
+        lines: vec![old.clone()],
+        ..nothing(false)
+    };
+    let took = device.room.take_answer(&ask, &answer, 0, NOW, for_now);
+    assert_eq!((took.notes, took.lines), (vec![refused], vec![refused]));
+    device.write(took.writes);
+    assert_eq!(device.kinds(), "head");
+    // READ FOR THE RECORD'S OWN DATE IN THIS ROOM, each is taken.
+    assert_eq!(device.line(&fresh, &by, Live, NOW), (KEPT, true));
+    assert_eq!(device.note(&gone, &admin, Live, NOW), (KEPT, true));
+    assert_eq!(device.kinds(), "head line mark");
+}
+
+/// A WRITER THE CHAIN DOES NOT HAVE: there is no key row of the version a
+/// record names. The caller read, and has nothing to read again, so the
+/// record is refused AND ITS ANSWER IS COUNTED: the peer has answered,
+/// and what else it gave is taken. (Once the caller's only word for it
+/// was "nothing yet", and one record by an account with no key row kept
+/// a whole answer from ever being counted.)
+#[test]
+fn a_record_of_a_writer_the_chain_does_not_have_is_refused_and_its_answer_is_counted() {
+    let (alice, carol) = (who(1), who(3));
+    let lone = line(&alice, 50, THEN + 50 * S, &[]);
+    let mut device = Device::new(8, false);
+    device.line(&lone, &reads(&alice, 0), History, NOW);
+    let ask = device.ask(1).unwrap();
+    let answer = RoomAnswer {
+        notes: vec![delete(&carol, THEN, [7; 16])],
+        ..nothing(false)
+    };
+    // The chain has no key row of carol.
+    let no_carol = |author: Account, version: u32, at_ms: u64, block: u32| match author {
+        author if author == carol.account => Reads::NoKey,
+        author => everyone(author, version, at_ms, block).told(at_ms),
+    };
+    assert_eq!(
+        (
+            device.answer_read(&ask, &answer, 0, no_carol),
+            device.room.earlier(1, NOW, WAIT)
+        ),
+        ((vec![Outcome::Left(Why::NoKey)], vec![]), Earlier::None)
+    );
+    // It was counted: the same answer again is an answer to no open ask, whatever the caller now reads.
+    assert_eq!(device.answer(&ask, &answer, 0), (vec![Outcome::Left(Why::NotAsked)], vec![]));
+    assert_eq!(device.count("mark"), 0);
 }
