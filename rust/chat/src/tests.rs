@@ -5473,6 +5473,70 @@ fn an_admin_that_is_not_the_creator_is_refused_once_four_places_were_taken_and_l
     Ok(())
 }
 
+#[psibase::test_case(packages("Chat"))]
+fn the_creator_takes_an_admins_seat_away_though_others_took_every_place_of_the_day(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, carol, _] = people(&chain)?;
+    let seven = crowd(&chain, 7)?;
+    create(&chain, alice, "lobby")?;
+    for account in seven.iter().chain(&[bob, carol]) {
+        join(&chain, *account, "lobby")?;
+    }
+    let admins = |who: AccountNumber, list: Vec<AccountNumber>| {
+        why(Wrapper::push_from(&chain, who)
+            .setAdmins(room_name("lobby"), list)
+            .get())
+    };
+    let turn = |who: AccountNumber, timer: u32| set_policy(&chain, who, "lobby", (false, 0, timer), 0);
+    let places = || policy_row(&chain, "lobby").unwrap().log.len();
+    // The creator seats bob, and more than a day passes.
+    assert_eq!(admins(alice, vec![alice, bob]), "");
+    pass(&chain, 25 * 3600);
+    // BOB SEATS SEVEN WITH ONE CALL, AND THE SEVEN LEAVE: eight places of this day, none of them taken by
+    // the creator.
+    let mut nine = vec![alice, bob];
+    nine.extend(seven.iter().copied());
+    assert_eq!(admins(bob, nine), "");
+    for account in &seven {
+        Wrapper::push_from(&chain, *account)
+            .leaveRoom(room_name("lobby"))
+            .get()?;
+    }
+    assert_eq!(places(), 9);
+    assert_eq!(room_row(&chain, "lobby").unwrap().admins, vec![alice, bob]);
+    // THE CREATOR'S COUNTED CHANGES ARE REFUSED: of the settings, a seating, and a call that takes bob's
+    // seat and gives carol one.
+    assert!(turn(alice, 1).contains(TOO_OFTEN));
+    assert!(admins(alice, vec![alice, bob, carol]).contains(TOO_OFTEN));
+    assert!(admins(alice, vec![alice, carol]).contains(TOO_OFTEN));
+    assert_eq!(places(), 9);
+    // ITS CALL THAT TAKES BOB'S SEAT AWAY PASSES AT ONCE: bob is no admin from this block on, and the
+    // change is one more entry of the log.
+    let taken = now(&chain);
+    assert_eq!(admins(alice, vec![alice]), "");
+    assert_eq!(room_row(&chain, "lobby").unwrap().admins, vec![alice]);
+    assert_eq!(places(), 10);
+    let policy = policy_row(&chain, "lobby").unwrap();
+    let rights = |at_ms: u64| match policy.at(bob.value, at_ms) {
+        Read::Stood(stood) => stood.rights,
+        Read::BeyondReach => panic!("the log reaches that"),
+    };
+    assert_eq!((rights(ms(taken) - 1), rights(ms(taken))), (EVERY_RIGHT, 0));
+    assert!(turn(bob, 1).contains(ADMINS_ONLY));
+    // THE TAKING COUNTS LIKE A LEAVING: the creator's change of the settings is refused still, and passes
+    // when fewer than eight entries lie in the 24 hours before it.
+    assert!(turn(alice, 1).contains(TOO_OFTEN));
+    pass(&chain, 23 * 3600);
+    assert!(turn(alice, 1).contains(TOO_OFTEN));
+    assert_eq!(places(), 10);
+    pass(&chain, 3600 + 60);
+    assert_eq!(turn(alice, 1), "");
+    assert_eq!(places(), 11);
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
 // --------------------------------------------- an account's earlier keys
 
 #[psibase::test_case(packages("Chat"))]

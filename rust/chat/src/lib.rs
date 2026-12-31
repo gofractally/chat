@@ -674,7 +674,9 @@ pub mod service {
     /// The seats of a room's policy are the room's admins' from now on:
     /// ONE CHANGE of the policy's log, however many seats it gives and
     /// takes, and none where the seats are those already. Refused where
-    /// the log has no place for it.
+    /// the log has no place for it; NEVER where the creator asks and the
+    /// change only takes seats away
+    /// (`chat_wire::policy::Policy::set_seats`).
     fn seat_admins(room: &Room) {
         let table = TalkPolicyTable::new();
         let mut policy = policy_of(&table, room);
@@ -1394,7 +1396,10 @@ pub mod service {
     /// time on. ONE CALL IS ONE CHANGE of the room's log, however many
     /// seats it gives and takes; admins that are the admins already are
     /// no change. Refused where the log has no place for it (see
-    /// `setTalkPolicy`).
+    /// `setTalkPolicy`). THE CREATOR'S CALL THAT ONLY TAKES ADMINS AWAY
+    /// (it names no account that is not an admin already) IS NEVER
+    /// REFUSED FOR THAT: the creator can always take a seat away. Its
+    /// change is one of the places taken for what is asked after it.
     #[action]
     fn setAdmins(name: String, admins: Vec<AccountNumber>) {
         if admins.is_empty() || admins.len() > MAX_ADMINS {

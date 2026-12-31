@@ -33,25 +33,45 @@
 //! OF THOSE PLACES, AN ADMINISTRATOR THAT IS NOT THE ROOM'S CREATOR TAKES
 //! ONE ONLY WHERE FEWER THAN [`POLICY_PLACES_OF_OTHERS`] WERE TAKEN: the
 //! rest are the creator's alone ([`By`]). Without that, one administrator
-//! could take every place of every day, and the creator could never take
-//! its seat away. THE PLACES ARE COUNTED WHOEVER TOOK THEM: an
-//! administrator is refused once four were taken in the 24 hours before
-//! its call, though the creator took them all.
+//! could take every place of every day by its own changes, and the
+//! creator could change no setting and seat nobody. THE PLACES ARE
+//! COUNTED WHOEVER TOOK THEM: an administrator is refused once four were
+//! taken in the 24 hours before its call, though the creator took them
+//! all.
 //!
-//! AN ADMINISTRATOR'S OWN LEAVING IS NEVER REFUSED FOR THAT COUNT
-//! ([`Policy::leave`]): whoever wants out of a room's government gets
-//! out, on the day it asks. Its seat's end is a change like any other
-//! (one entry, the seats after it) and COUNTS AMONG THE PLACES TAKEN
-//! for every change asked after it. WHAT THAT COSTS, said plainly. A
-//! day can hold more than eight changes: the eight, and then one
-//! leaving for each seat there is (fifteen beside the creator's), so at
-//! most 23 in any 24 hours, and the log of 64 reaches back two days at
-//! the least where every administrator leaves, is seated again and
-//! leaves again; eight days wherever none leaves. And leavings take the
-//! creator's places with the others': after eight changes and leavings
-//! in 24 hours the creator too waits until the oldest of them is a day
-//! old. A leaving cannot be undone by the one that left: a seat is given
-//! again only by a change that is counted.
+//! WHAT ONLY ENDS SEATS IS NEVER REFUSED FOR THAT COUNT. Two changes do:
+//! - AN ADMINISTRATOR'S OWN LEAVING ([`Policy::leave`]): whoever wants
+//!   out of a room's government gets out, on the day it asks.
+//! - A CHANGE BY THE CREATOR THAT ONLY TAKES SEATS AWAY
+//!   ([`Policy::set_seats`]): one that ends at least one seat, seats no
+//!   account and adds to no seat's rights. THE CREATOR CAN ALWAYS TAKE A
+//!   SEAT AWAY, whatever was done in the room that day. (Its change that
+//!   also seats somebody or adds a right is counted and refused like any
+//!   other; so is another administrator's that takes a seat away.)
+//!
+//! Each is a change like any other (one entry, the seats after it) and
+//! COUNTS AMONG THE PLACES TAKEN for every change asked after it.
+//!
+//! WHAT THAT COSTS, said plainly. A day can hold more than eight
+//! entries. A counted change is at most the eighth entry of any 24 hours
+//! it lies in; every entry after the eighth ends a seat, and no seat is
+//! given but by a counted change. A room has sixteen seats, and the
+//! creator's is ended by no call of the service (this rule does not know
+//! which seat that is: with it ended too there would be one entry more).
+//! So AT MOST 23 ENTRIES IN ANY 24 HOURS, whoever acts together: eight,
+//! and one end for each of the fifteen other seats. The log of 64 so
+//! reaches back two days at the least, where the seats are filled and
+//! emptied day after day; eight days wherever no seat ends.
+//!
+//! AND WHAT THE CREATOR LOSES. Entries take the creator's places whoever
+//! made them, the others' leavings among them: where eight entries lie
+//! in the 24 hours before, the creator's changes of the SETTINGS and its
+//! SEATINGS wait until fewer than eight do, which is when the oldest of
+//! the eight is a day old. One administrator can so spend the creator's
+//! day (it seats seven with one change, and the seven leave). The
+//! creator ends that by taking the seats away, which it is never
+//! refused. A seat that ended is given again only by a change that is
+//! counted: no leaving is undone by the one that left.
 //!
 //! ONE LOG, ONE REACH, for the settings and for the seats together. A
 //! note is never dated before the line it speaks of (the held room
@@ -301,12 +321,38 @@ impl Policy {
         Ok(changed)
     }
 
+    /// Whether a change of the seats from `held` to `next` ONLY TAKES
+    /// SEATS AWAY: it ends at least one seat, seats no account that held
+    /// none, and adds no right to a seat that stays. (A seat that stays
+    /// may hold fewer rights after it. A change that ends no seat is not
+    /// one of these, whatever it does to the rights: each change that is
+    /// never refused ends a seat, and so a day's entries are bounded by
+    /// the seats there are.)
+    fn only_takes(held: &[Seat], next: &[Seat]) -> bool {
+        let rights = |seats: &[Seat], account: Account| {
+            let seat = seats.iter().find(|seat| seat.account == account);
+            seat.map_or(0, |seat| seat.rights)
+        };
+        let ends = held.iter().any(|seat| rights(next, seat.account) == 0);
+        let adds = next.iter().any(|seat| seat.rights & !rights(held, seat.account) != 0);
+        ends && !adds
+    }
+
     /// THE SEATS ARE THESE from `at_ms` on, by `by`'s wish: all of them,
     /// each account's rights (one named with no rights holds no seat; of
     /// an account named twice the first naming holds). ONE CHANGE, however
     /// many seats it gives and takes: its entry holds the seats after it.
     /// Whether anything changed: seats that are held already take no
     /// place, and are never refused as too often.
+    ///
+    /// A CHANGE BY THE CREATOR THAT ONLY TAKES SEATS AWAY IS NEVER
+    /// REFUSED AS TOO OFTEN, whatever was taken in the 24 hours before:
+    /// one that ends at least one seat, seats nobody and adds to no
+    /// seat's rights. Its entry counts among the places taken for
+    /// whatever is asked after it, like a leaving's. Every other change
+    /// of the seats is counted: the creator's that seats an account or
+    /// adds a right (though it takes a seat away as well), and whatever
+    /// another administrator asks.
     pub fn set_seats(&mut self, at_ms: u64, seats: &[Seat], by: By) -> Result<bool, Refused> {
         let mut next: Vec<Seat> = vec![];
         for seat in seats {
@@ -323,7 +369,9 @@ impl Policy {
         if held == next {
             return Ok(false);
         }
-        self.place(at_ms, by)?;
+        if !(by == By::Creator && Policy::only_takes(&held, &next)) {
+            self.place(at_ms, by)?;
+        }
         self.log(at_ms, Change::Seats(Seats { seats: next }));
         Ok(true)
     }
@@ -740,10 +788,12 @@ mod tests {
             assert_eq!(policy.set(MADE + u64::from(n) * S, timed(n), Creator), Ok(true), "{n}");
         }
         let at = MADE + 9 * S;
-        // No change is made now, by anybody: not of the settings, and not one that takes alice's seat away.
+        // No counted change is made now, by anybody: not of the settings, not a seating, and not another
+        // administrator's that takes alice's seat away.
         assert_eq!(policy.set(at, timed(9), Creator), Err(Refused::TooOften));
         assert_eq!(policy.set(at, timed(9), Admin), Err(Refused::TooOften));
-        assert_eq!(seat(&mut policy, at, ALICE, 0), Err(Refused::TooOften));
+        assert_eq!(seat(&mut policy, at, 99, EVERY_RIGHT), Err(Refused::TooOften));
+        assert_eq!(policy.set_seats(at, &seated(BOB..BOB + 1), Admin), Err(Refused::TooOften));
         // ALICE LEAVES all the same: her seat ends at that time, bob's and the creator's stand.
         assert!(policy.leave(at, ALICE));
         let rights = |policy: &Policy, account: Account, at_ms: u64| match policy.at(account, at_ms) {
@@ -767,6 +817,152 @@ mod tests {
         let free = MADE + 3 * S + POLICY_DAY_MS;
         assert_eq!(policy.set(free - 1, timed(9), Creator), Err(Refused::TooOften));
         assert_eq!(policy.set(free, timed(9), Creator), Ok(true));
+    }
+
+    /// THE CREATOR CAN ALWAYS TAKE A SEAT AWAY. One administrator seats
+    /// seven with one change and the seven leave: eight entries in a
+    /// day, none of them the creator's. The creator's change of the
+    /// settings and its seatings are refused then; its change that takes
+    /// that administrator's seat away passes at once. The entry of the
+    /// taking counts like a leaving's for what is asked after it.
+    #[test]
+    fn the_creator_takes_a_seat_away_though_others_took_every_place_of_the_day() {
+        let mut policy = Policy::new(MADE, OWNER);
+        let timed = |n: u32| settings(false, 0, n, 0);
+        // Alice was seated two days before.
+        assert_eq!(seat(&mut policy, MADE + S, ALICE, EVERY_RIGHT), Ok(true));
+        // SHE SEATS SEVEN WITH ONE CHANGE, AND THE SEVEN LEAVE, a second apart: eight entries.
+        let day = MADE + 2 * POLICY_DAY_MS;
+        assert_eq!(policy.set_seats(day, &seated(ALICE..10), Admin), Ok(true));
+        for (n, account) in (3..10).enumerate() {
+            assert!(policy.leave(day + (n as u64 + 1) * S, account), "{account}");
+        }
+        assert_eq!((policy.log.len(), policy.now().1), (9, seated(ALICE..ALICE + 1)));
+        let at = day + 8 * S;
+        // THE CREATOR'S COUNTED CHANGES ARE REFUSED: of the settings, a seating, and a change that takes
+        // alice's seat and gives it to another.
+        let before = policy.clone();
+        assert_eq!(policy.set(at, timed(1), Creator), Err(Refused::TooOften));
+        assert_eq!(seat(&mut policy, at, 20, EVERY_RIGHT), Err(Refused::TooOften));
+        assert_eq!(policy.set_seats(at, &seated(20..21), Creator), Err(Refused::TooOften));
+        assert_eq!(policy, before);
+        // (Left so, they pass when the oldest of the eight is a day old, to the millisecond.)
+        let mut waits = policy.clone();
+        assert_eq!(waits.set(day + POLICY_DAY_MS - 1, timed(1), Creator), Err(Refused::TooOften));
+        assert_eq!(waits.set(day + POLICY_DAY_MS, timed(1), Creator), Ok(true));
+        // ITS CHANGE THAT TAKES ALICE'S SEAT AWAY PASSES AT ONCE: her seat ends at that time.
+        assert_eq!(policy.set_seats(at, &seated(0..0), Creator), Ok(true));
+        assert_eq!((policy.log.len(), policy.changed_ms(), policy.now().1), (10, at, seated(0..0)));
+        assert_eq!(
+            [policy.at(ALICE, at - 1), policy.at(ALICE, at)],
+            [stood(Settings::default(), EVERY_RIGHT), stood(Settings::default(), 0)]
+        );
+        // THE TAKING IS AN ENTRY AND COUNTS: nine lie in these 24 hours now, so the settings are refused
+        // still, and pass when fewer than eight do: when the second of the nine is a day old.
+        assert_eq!(policy.set(at, timed(1), Creator), Err(Refused::TooOften));
+        assert_eq!(policy.set(day + POLICY_DAY_MS, timed(1), Creator), Err(Refused::TooOften));
+        let free = day + S + POLICY_DAY_MS;
+        assert_eq!(policy.set(free - 1, timed(1), Creator), Err(Refused::TooOften));
+        assert_eq!(policy.set(free, timed(1), Creator), Ok(true));
+    }
+
+    /// ONLY WHAT ONLY TAKES SEATS AWAY IS NEVER REFUSED, and only the
+    /// creator's. A change that takes one seat and gives another, one
+    /// that takes a seat and adds a right to another, one that ends no
+    /// seat, and another administrator's that takes a seat away are
+    /// counted like any change: refused where eight places were taken,
+    /// and a place where one is free.
+    #[test]
+    fn a_change_that_takes_a_seat_and_gives_another_is_counted_like_any_change() {
+        const BOB: Account = 3;
+        const CAROL: Account = 4;
+        let seats = |alice: u32, other: Account, rights: u32| {
+            let seat = |account: Account, rights: u32| Seat { account, rights };
+            [seat(OWNER, EVERY_RIGHT), seat(ALICE, alice), seat(other, rights)]
+        };
+        let mut policy = Policy::new(MADE, OWNER);
+        let timed = |n: u32| settings(false, 0, n, 0);
+        // The creator seats alice with two rights and bob with every right (one place) and turns the
+        // timer seven times: eight places.
+        assert_eq!(policy.set_seats(MADE + S, &seats(3, BOB, EVERY_RIGHT), Creator), Ok(true));
+        for n in 2..=8u32 {
+            assert_eq!(policy.set(MADE + u64::from(n) * S, timed(n), Creator), Ok(true), "{n}");
+        }
+        let at = MADE + 9 * S;
+        let before = policy.clone();
+        // TAKES BOB'S SEAT AND GIVES CAROL ONE: counted, and refused.
+        assert_eq!(policy.set_seats(at, &seats(3, CAROL, EVERY_RIGHT), Creator), Err(Refused::TooOften));
+        // TAKES BOB'S SEAT AND ADDS A RIGHT TO ALICE'S: counted. (The right is one she did not hold,
+        // though she holds fewer after it.)
+        assert_eq!(policy.set_seats(at, &seats(4, BOB, 0), Creator), Err(Refused::TooOften));
+        // ENDS NO SEAT, and takes a right of alice's: counted.
+        assert_eq!(policy.set_seats(at, &seats(1, BOB, EVERY_RIGHT), Creator), Err(Refused::TooOften));
+        // TAKES BOB'S SEAT AWAY AND NOTHING ELSE, but another administrator asks: counted.
+        assert_eq!(policy.set_seats(at, &seats(3, BOB, 0), Admin), Err(Refused::TooOften));
+        assert_eq!(policy, before);
+        // THE CREATOR'S THAT ONLY TAKES AWAY passes: bob's seat ends, and alice keeps one right of her two.
+        let mut taken = policy.clone();
+        assert_eq!(taken.set_seats(at, &seats(1, BOB, 0), Creator), Ok(true));
+        assert_eq!(taken.now().1, seats(1, BOB, 0)[..2]);
+        // WHERE A PLACE IS FREE THE COUNTED CHANGE IS MADE AND TAKES IT: a day after the first of the
+        // eight one is, and after the change none.
+        let free = MADE + S + POLICY_DAY_MS;
+        assert_eq!(policy.set_seats(free, &seats(3, CAROL, EVERY_RIGHT), Creator), Ok(true));
+        assert_eq!(policy.set(free, timed(9), Creator), Err(Refused::TooOften));
+    }
+
+    /// THE MOST ENTRIES OF A DAY, AND THE LEAST THE LOG REACHES. Eight
+    /// changes of which the last seats fifteen, and then the fifteen
+    /// seats end, by their holders' leaving and by the creator's taking:
+    /// 23 entries, and no 24th by anybody in those 24 hours. Three such
+    /// days fill the log and fold five entries: it reaches back two
+    /// days, and no further.
+    #[test]
+    fn a_day_holds_23_entries_at_the_most_and_three_such_days_leave_a_log_of_two_days() {
+        assert_eq!(POLICY_PLACES_A_DAY + MAX_ADMINS - 1, 23);
+        let others = || OWNER + 1..OWNER + MAX_ADMINS as Account;
+        let mut policy = Policy::new(MADE, OWNER);
+        let mut n = 0u32;
+        for day in 1..=3u64 {
+            // (Every entry of a day at one time, as the calls of one block are.)
+            let at = MADE + day * POLICY_DAY_MS;
+            // SEVEN CHANGES OF THE SETTINGS, AND AN EIGHTH THAT SEATS FIFTEEN.
+            for _ in 0..7 {
+                n += 1;
+                assert_eq!(policy.set(at, settings(false, 0, n, 0), Creator), Ok(true), "{day} {n}");
+            }
+            assert_eq!(policy.set_seats(at, &seated(others()), Creator), Ok(true), "{day}");
+            // FIFTEEN ENDS OF SEATS: every second one leaves, and the creator takes the others away one by one.
+            for account in others() {
+                match account % 2 {
+                    0 => assert!(policy.leave(at, account), "{day} {account}"),
+                    _ => assert_eq!(seat(&mut policy, at, account, 0), Ok(true), "{day} {account}"),
+                }
+            }
+            let entries = policy.log.iter().filter(|entry| entry.at_ms == at).count();
+            assert_eq!((entries, policy.now().1), (23, seated(0..0)), "{day}");
+            // NO 24TH ENTRY BY ANYBODY, to the last millisecond of those 24 hours. No counted change is
+            // made; no seat is left to end but the creator's, which the service ends by no call; and a change
+            // that ends no seat is counted, though it only takes a right.
+            let before = policy.clone();
+            n += 1;
+            let next = settings(false, 0, n, 0);
+            for late in [at, at + POLICY_DAY_MS - 1] {
+                assert_eq!(policy.set(late, next, Creator), Err(Refused::TooOften), "{day}");
+                assert_eq!(policy.set(late, next, Admin), Err(Refused::TooOften), "{day}");
+                assert_eq!(policy.set_seats(late, &seated(others()), Creator), Err(Refused::TooOften));
+                assert_eq!(seat(&mut policy, late, ALICE, EVERY_RIGHT), Err(Refused::TooOften));
+                assert_eq!(seat(&mut policy, late, OWNER, 1), Err(Refused::TooOften));
+                assert!(others().all(|account| !policy.leave(late, account)), "{day}");
+                assert_eq!(policy.set_seats(late, &seated(0..0), Creator), Ok(false), "{day}");
+            }
+            assert_eq!(policy, before, "{day}");
+        }
+        // THREE SUCH DAYS ARE 69 ENTRIES. The log holds the newest 64 and reaches back to the fifth of the
+        // first day: two days before its newest change, where eight days were held while no seat ended.
+        assert_eq!(policy.log.len(), POLICY_LOG);
+        assert_eq!(policy.since_ms, MADE + POLICY_DAY_MS);
+        assert_eq!(policy.changed_ms() - policy.since_ms, 2 * POLICY_DAY_MS);
     }
 
     /// THE LOG REACHES BACK AT LEAST EIGHT DAYS BEFORE ITS NEWEST CHANGE,
