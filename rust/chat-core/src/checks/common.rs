@@ -2,7 +2,7 @@
 use chat_core::group::Group;
 use chat_core::keys::{Identity, Key, PinnedKey};
 use chat_core::receive::{Lookup, Membership};
-use chat_core::wire::{Account, Body, Message, Text};
+use chat_core::wire::{Account, Body, Message, RoomName, Text};
 use chat_core::Id;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -50,6 +50,14 @@ pub fn text(conv: Id, id: u8, s: &str) -> Message {
             attachments: vec![],
         }),
     }
+}
+
+/// This text as a room's name, whether it may be one or not: what a
+/// device may be handed off the wire. (Kept for the test's whole run.)
+pub fn named(text: &str) -> &'static RoomName {
+    Box::leak(Box::new(RoomName(psio::pssz::BoundedString(
+        text.to_string(),
+    ))))
 }
 
 pub fn hex(bytes: &[u8]) -> String {

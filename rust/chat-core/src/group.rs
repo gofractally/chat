@@ -27,7 +27,7 @@ use crate::wire::{
 };
 use crate::Id;
 
-pub const DOMAIN_OP: &[u8] = b"psibase chat/1/op";
+pub const DOMAIN_OP: &[u8] = crate::label::Label::Op.bytes();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupError {

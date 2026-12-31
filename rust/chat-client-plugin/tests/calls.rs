@@ -148,7 +148,7 @@ impl<'a> Net<'a> {
                             "{}",
                             header.r#type
                         );
-                        assert_eq!((header.version, header.id), (2, None));
+                        assert_eq!((header.version, header.id), (3, None));
                         self.blobs.push((at, to.clone(), header.r#type.clone()));
                         self.tape
                             .push((at, to.clone(), instance.clone(), bytes.clone()));

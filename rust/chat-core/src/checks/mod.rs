@@ -2,6 +2,8 @@ mod bounds;
 mod channel;
 mod common;
 mod group;
+mod label;
+mod line;
 mod receive;
 mod schema;
 mod seal;

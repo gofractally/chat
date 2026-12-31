@@ -35,7 +35,7 @@ use crate::Id;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-pub const DOMAIN_STATE: &[u8] = b"psibase chat/1/state";
+pub const DOMAIN_STATE: &[u8] = crate::label::Label::State.bytes();
 
 /// The total order on the entries of one key: for a key of a class, what
 /// its value says first (the earlier time, the later saying); then the

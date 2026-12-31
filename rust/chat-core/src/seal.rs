@@ -16,9 +16,9 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-pub const DOMAIN_SEALED: &[u8] = b"psibase chat/1/sealed";
+pub const DOMAIN_SEALED: &[u8] = crate::label::Label::Sealed.bytes();
 pub const INFO_SLOT: &[u8] = b"psibase chat/1/slot";
-const SALT_RANDOM: &[u8] = b"psibase chat/1/seal-random";
+const SALT_RANDOM: &[u8] = crate::label::Label::SealRandom.bytes();
 
 /// Random bytes one `seal` takes.
 pub const SEAL_RANDOM: usize = 64;

@@ -13,6 +13,9 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 pub type Account = u64;
 pub type Id = [u8; 16];
 
+mod room;
+pub use room::*;
+
 // ------------------------------------------------------------------ bounds
 
 /// The only suite: P-256, HKDF-SHA-256, AES-256-GCM, ECDSA.
@@ -23,11 +26,6 @@ pub const MAX_SEALED: usize = 256 * 1024;
 /// The most bytes the chain's mailbox takes: an envelope
 /// (`crate::schema`) with its `Sealed` in it.
 pub const MAX_MAILBOX: usize = 16 * 1024;
-/// Bytes (UTF-8) of a room's name: 3 to 32.
-pub const MIN_ROOM_NAME: usize = 3;
-pub const MAX_ROOM_NAME: usize = 32;
-/// Bytes (UTF-8) of a line in a public room.
-pub const MAX_ROOM_TEXT: usize = 2000;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -659,30 +657,6 @@ pub struct Welcome {
     pub sig: [u8; 64],
 }
 
-/// What a `RoomLine` signs: all of it but the signature.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct RoomLineSigned {
-    /// The room's name: its key on the chain.
-    #[psio(max = 32)]
-    pub room: String,
-    pub id: Id,
-    pub author: Account,
-    /// The version of `author`'s key row that signed.
-    pub author_version: u32,
-    pub at_ms: u64,
-    #[psio(max = 2000)]
-    pub text: String,
-    pub reply_to: Option<Id>,
-}
-
-/// A line of a PUBLIC room: clear (anybody reads a public room), signed by
-/// its author's chat signing key.
-#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct RoomLine {
-    pub line: RoomLineSigned,
-    pub sig: [u8; 64],
-}
-
 // ------------------------------------------------------------- local store
 
 /// A sealed row of the local store.
@@ -734,8 +708,13 @@ wire! {
     Knock => 128,
     WelcomeSigned => 64,
     Welcome => 128,
-    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 96,
-    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 160,
+    RoomLineSigned => MAX_ROOM_LINE_SIGNED,
+    RoomLine => MAX_ROOM_LINE,
+    RoomNoteSigned => MAX_ROOM_NOTE_SIGNED,
+    RoomNote => MAX_ROOM_NOTE,
+    RoomAsk => MAX_ROOM_ASK,
+    RoomAnswer => MAX_ROOM_ANSWER,
+    RoomRow => MAX_ROOM_ROW,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

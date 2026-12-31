@@ -14,9 +14,9 @@ use crate::keys::{digest, verify_digest, Identity, PinnedKey};
 use crate::wire::{self, Account, CallBind, CallBindSigned, Hello, Proof, SignedHello, Transcript};
 use crate::Id;
 
-pub const DOMAIN_HELLO: &[u8] = b"psibase chat/1/hello";
-pub const DOMAIN_PROOF: &[u8] = b"psibase chat/1/proof";
-pub const DOMAIN_CALLBIND: &[u8] = b"psibase chat/1/callbind";
+pub const DOMAIN_HELLO: &[u8] = crate::label::Label::Hello.bytes();
+pub const DOMAIN_PROOF: &[u8] = crate::label::Label::Proof.bytes();
+pub const DOMAIN_CALLBIND: &[u8] = crate::label::Label::CallBind.bytes();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelloError {
