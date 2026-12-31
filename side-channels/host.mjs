@@ -240,9 +240,15 @@ export async function createHost({
         )
           throw Error('Channel access refused')
         if (!s) {
-          for(const [key,old] of streams) {
-             trim(old,now())
-             if(!old.events.size&&!old.seen.size&&!old.rates.size&&![...handles].some(h=>h.s===old))streams.delete(key)
+          for (const [key, old] of streams) {
+            trim(old, now())
+            if (
+              !old.events.size &&
+              !old.seen.size &&
+              !old.rates.size &&
+              ![...handles].some((h) => h.s === old)
+            )
+              streams.delete(key)
           }
           if (streams.size >= 32) throw Error('Channel limit')
           s = {
@@ -375,12 +381,17 @@ export async function createHost({
     sweep,
     routes(peer) {
       sweep()
-      return [...streams.values()].filter(s=>standing(peer,s.ref) && [...handles].some(h=>h.s===s)).map(s=>s.code)
+      return [...streams.values()]
+        .filter(
+          (s) => standing(peer, s.ref) && [...handles].some((h) => h.s === s),
+        )
+        .map((s) => s.code)
     },
-    sync(peer,scope) {
+    sync(peer, scope) {
       sweep()
       for (const s of streams.values())
-        if ((!scope || s.code===scope) && [...handles].some((h) => h.s === s)) request(s, peer)
+        if ((!scope || s.code === scope) && [...handles].some((h) => h.s === s))
+          request(s, peer)
     },
     close() {
       stopped = true
