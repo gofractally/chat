@@ -223,8 +223,6 @@ impl Device {
         }
     }
 
-    /// A line comes by itself: live, as it was written; or (`History`) the device is to hold it as one it
-    /// took before, which only these checks can say (`HeldRoom::take_line_as`).
     /// What was read of a writer, as read for this device's room and for
     /// a record dated `at_ms`.
     fn read_for(&self, by: &Writer, at_ms: u64) -> Writer {
@@ -234,6 +232,8 @@ impl Device {
         }
     }
 
+    /// A line comes by itself: live, as it was written; or (`History`) the device is to hold it as one it
+    /// took before, which only these checks can say (`HeldRoom::take_line_as`).
     fn line(&mut self, line: &RoomLine, by: &Writer, how: Arrival, now: u64) -> (Outcome, bool) {
         let by = &self.read_for(by, line.line.at_ms);
         let took = match how {
@@ -1087,7 +1087,17 @@ fn the_most_a_room_keeps_is_a_constant_and_rows_the_value_did_not_write_make_no_
         [kept(0), kept(2), kept(512), kept(ROOM_KEEP), kept(ROOM_KEEP + 1), kept(u32::MAX)],
         [2, 2, 512, ROOM_KEEP, ROOM_KEEP, ROOM_KEEP]
     );
-    assert_eq!(ROOM_ROWS, 3 * ROOM_KEEP + 2);
+    // THE HIGHEST NUMBER A ROW CAN HAVE is 6,002, by the number. A head that keeps the most a room keeps
+    // and says a top that high makes a room; one that says a top one higher makes none.
+    let topped = |top: u32| {
+        let mut rows = HeldRoom::new(lobby().clone(), ROOM_KEEP, false, 0).0.rows();
+        match &mut rows[0].what {
+            RoomRowWhat::Head(head) => head.top = top,
+            other => panic!("{other:?}"),
+        }
+        HeldRoom::from_rows(lobby(), rows).is_some()
+    };
+    assert_eq!((ROOM_ROWS, topped(ROOM_ROWS), topped(ROOM_ROWS + 1)), (6002, true, false));
     // A DEVICE THAT KEEPS FOUR SLOTS, full: four lines, a mark by a right and a member's own mark.
     let (alice, carol) = (who(1), who(3));
     let mut device = Device::new(4, false);
@@ -1162,11 +1172,21 @@ fn the_most_a_room_keeps_is_a_constant_and_rows_the_value_did_not_write_make_no_
         ("a top as of the largest number", head(&|head| head.top = u32::MAX)),
         // A `top` UNDER A ROW'S NUMBER: the head says 5, and a row is numbered 6.
         ("a top under a row's number", head(&|head| head.top = top - 1)),
-        // TWO ROWS OF ONE NUMBER, and a second head; a head that is not row 0.
+        // TWO ROWS OF ONE NUMBER.
         ("two rows of one number", with(2, &rows[3])),
-        ("two heads", with(0, &rows[0])),
-        ("a head that is not row 0", with(top + 1, &rows[0])),
-        ("a slot as row 0", with(0, &slot)),
+        // THE HEAD IS ROW 0, AND NO OTHER ROW IS A HEAD. In each of these every number is said once and
+        // none is above the top its head says: nothing but that rule refuses them. A second head, under
+        // a number of its own; and the head and a line with their numbers exchanged.
+        ("a second head", {
+            let mut rows = head(&|head| head.top = top + 1);
+            rows.push(RoomRow { n: top + 1, ..rows[0].clone() });
+            rows
+        }),
+        ("a line as row 0 and the head as row 1", {
+            let mut rows = rows.clone();
+            (rows[0].n, rows[1].n) = (rows[1].n, rows[0].n);
+            rows
+        }),
         // MORE SLOTS THAN IT KEEPS, and more marks of either set.
         ("five slots of four", {
             let mut rows = head(&|head| head.top = top + 1);
@@ -4937,9 +4957,10 @@ fn no_members_note_puts_out_a_mark_made_by_a_right_and_a_member_puts_out_its_own
 /// a device that came later holds those deletes as marks. A member that
 /// is asked in a round answers every ask with 65 deletes of its own, of
 /// lines that never were, for as long as the round asks it: 93 answers,
-/// 6,045 notes. They fill the members' set and put out one another.
-/// Every mark of the administrator stands, and each line it took back
-/// is still refused. (Once the marks were one set, and such answers put
+/// 6,045 notes. The first 64 fill the members' set; every one after
+/// them is older than all that set holds and is left: NONE PUTS ANOTHER
+/// OUT, and none an administrator's mark. Every mark of the
+/// administrator stands, and each line it took back is still refused. (Once the marks were one set, and such answers put
 /// every other mark out: the lines came back from any peer that still
 /// gave them.)
 #[test]
@@ -5484,11 +5505,12 @@ fn an_honest_members_burst_and_steady_lines_are_all_taken_as_history() {
 /// THE SECOND GUARD: of one peer no more lines are taken, between two of
 /// its comings, than the device keeps. What it gives after that is left,
 /// whoever wrote it; another peer's lines are taken; and when the peer
-/// comes again, its lines are.
+/// comes again, its lines are. THE COUNT IS EACH PEER'S OWN: one peer's
+/// coming gives no other peer its lines back.
 #[test]
 fn no_more_lines_are_taken_from_one_peer_between_two_of_its_comings_than_the_device_keeps() {
     let alice = who(1);
-    let made: BTreeMap<u16, RoomLine> = (11..=30u16)
+    let made: BTreeMap<u16, RoomLine> = (11..=36u16)
         .map(|n| (n, line(&alice, n, THEN + n as u64 * S, &[])))
         .collect();
     let gives = |lines: &[u16]| RoomAnswer {
@@ -5508,25 +5530,26 @@ fn no_more_lines_are_taken_from_one_peer_between_two_of_its_comings_than_the_dev
     );
     assert_eq!(device.shown(NOW), (13..=20).collect::<Vec<u16>>());
     assert_eq!((device.room.spent(0), device.room.spent(1)), (true, false));
-    // Both are asked for what was written since. Nothing of peer 0 is taken; peer 1's lines are.
+    // Both are asked for what was written since. Nothing of peer 0 is taken; peer 1's lines are, eight of
+    // them, which is as many as the device keeps: now it has given its count too.
     let since = device.room.ask_newer(2, 10).unwrap();
     assert_eq!(device.answer(&since, &gives(&[21]), 0).1, [enough]);
-    assert_eq!(device.answer(&since, &gives(&[22, 21]), 1).1, [KEPT, KEPT]);
-    assert_eq!(device.shown(NOW), (15..=22).collect::<Vec<u16>>());
+    let eight: Vec<u16> = (21..=28).rev().collect();
+    assert_eq!(device.answer(&since, &gives(&eight), 1).1, vec![KEPT; 8]);
+    assert_eq!(device.shown(NOW), (21..=28).collect::<Vec<u16>>());
+    assert_eq!((device.room.spent(0), device.room.spent(1)), (true, true));
     // A peer with no number that is asked is spent from the first, and nothing of an answer of its is taken.
     assert!(device.room.spent(ROOM_ASK_PEERS));
     let not_asked = Outcome::Left(Why::NotAsked);
-    assert_eq!(device.answer(&since, &gives(&[23]), ROOM_ASK_PEERS).1, [not_asked]);
-    // PEER 0 COMES AGAIN: its lines are taken again, as many as the device keeps.
+    assert_eq!(device.answer(&since, &gives(&[29]), ROOM_ASK_PEERS).1, [not_asked]);
+    // PEER 0 COMES AGAIN: its lines are taken again, as many as the device keeps. PEER 1 DID NOT COME: it
+    // has given its count as before.
     let since = device.room.peer_came(0, NOW, 10).remove(1);
-    assert!(!device.room.spent(0));
-    let nine: Vec<u16> = (23..=30).rev().chain([22]).collect();
-    assert_eq!(
-        device.answer(&since, &gives(&nine[..8]), 0).1,
-        vec![KEPT; 8]
-    );
-    assert_eq!(device.shown(NOW), (23..=30).collect::<Vec<u16>>());
-    assert!(device.room.spent(0));
+    assert_eq!((device.room.spent(0), device.room.spent(1)), (false, true));
+    let eight: Vec<u16> = (29..=36).rev().collect();
+    assert_eq!(device.answer(&since, &gives(&eight), 0).1, vec![KEPT; 8]);
+    assert_eq!(device.shown(NOW), (29..=36).collect::<Vec<u16>>());
+    assert_eq!((device.room.spent(0), device.room.spent(1)), (true, true));
 }
 
 // --------------------------------- lines the judge refuses for good
@@ -5698,17 +5721,23 @@ fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another
         assert!(asked < 20);
     }
     assert_eq!(nick.shown(NOW), (0..=40).collect::<Vec<u16>>());
-    // Peer 0's own ask ends when it gives nothing more for it.
+    // PEER 0'S OWN ASK IS OPEN STILL, and the page is told that something may yet come. It ends when
+    // the peer gives nothing more for it: then the page is told that nothing earlier was given.
+    assert_eq!(nick.room.earlier(2, NOW, WAIT), Earlier::Arriving);
     let took = nick.room.take_answer(&lower, &nothing(false), 0, NOW, told(after_leaving));
-    assert_eq!(took.more, None);
-    // WITH THE EDGE SET nothing is asked so: a device that dropped lines for its bound takes nothing as old.
+    assert_eq!((took.more, nick.room.earlier(2, NOW, WAIT)), (None, Earlier::None));
+    // WITH THE EDGE SET NO PEER IS ASKED DOWN SO. A device that keeps four slots asks both peers. The
+    // honest one answers first: ten lines, of which the device keeps four and drops the rest for its
+    // bound. Then peer 0 gives its line from the low place to the same ask, which is open for it still:
+    // the line is judged, and the peer is asked nothing below it, since nothing that old is taken.
     let mut small = Device::new(4, false);
-    let first = small.room.ask(1, NOW, 10).unwrap();
-    let answer = there.room.answer(&first, 1, NOW, WAIT).unwrap();
-    small.answer(&first, &answer, 0);
+    let first = small.room.ask(2, NOW, 10).unwrap();
+    let answer = there.room.answer(&first, 2, NOW, WAIT).unwrap();
+    small.answer(&first, &answer, 1);
     assert!(small.head().edge.is_some());
-    let below = small.room.ask(1, NOW, 10);
-    assert_eq!(below, None);
+    let took = small.room.take_answer(&first, &junk, 0, NOW, told(after_leaving));
+    assert_eq!((took.lines, took.more), (vec![Outcome::Dropped(Dropped::NotMember)], None));
+    assert_eq!(small.room.ask(2, NOW, 10), None);
 }
 
 /// A REMOVAL WIPES, BY A NAMED CALL. The caller says that an account is
@@ -5893,6 +5922,20 @@ fn a_record_of_a_writer_the_chain_does_not_have_is_refused_and_its_answer_is_cou
     // It was counted: the same answer again is an answer to no open ask, whatever the caller now reads.
     assert_eq!(device.answer(&ask, &answer, 0), (vec![Outcome::Left(Why::NotAsked)], vec![]));
     assert_eq!(device.count("mark"), 0);
+    // WHAT ELSE IT GAVE IS TAKEN. Another device asks the same, and the answer holds a line of alice
+    // beside the note of carol: the note is refused as before, and the line is taken and read.
+    let mut device = Device::new(8, false);
+    device.line(&lone, &reads(&alice, 0), History, NOW);
+    let ask = device.ask(1).unwrap();
+    let with_a_line = RoomAnswer {
+        lines: vec![line(&alice, 40, THEN + 40 * S, &[])],
+        ..answer.clone()
+    };
+    assert_eq!(
+        device.answer_read(&ask, &with_a_line, 0, no_carol),
+        (vec![Outcome::Left(Why::NoKey)], vec![KEPT])
+    );
+    assert_eq!((device.shown(NOW), device.count("mark")), (vec![40, 50], 0));
 }
 
 // ------------------------------------------- how often a peer is answered
