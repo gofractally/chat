@@ -358,10 +358,8 @@ struct Seats;
 /// @field what The new settings or the new seat list.
 struct Entry;
 
-/// What one logged change replaced. Exactly one of the two.
+/// What one logged change put in force from its time on, as exactly one of two alternatives. Settings holds the room settings in force from then on. Seats holds every seat held from then on, and one call that gives and takes several seats is one change.
 /// @type Change
-/// @field Settings Settings in force from then on.
-/// @field Seats Every seat held from then on. One call that gives and takes several seats is one change.
 struct Change;
 
 /// One active exclusion from a room.
