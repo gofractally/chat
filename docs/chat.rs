@@ -80,7 +80,7 @@ fn createRoom() {}
 /// @return No return value. Invalid requests abort the action.
 fn editRoom() {}
 
-/// Replace the full administrator list. The creator stays on it until ownership changes. A changed set of administrators takes one place in the room's policy log, however many seats it gives and takes, and is rejected when no place is free in the current 24 hours (see setTalkPolicy). Reordering the same administrators takes none.
+/// Replace the full administrator list. The creator stays on it until ownership changes. A changed set of administrators takes one place in the room's policy log, however many seats it gives and takes, and is rejected when no place is free in the 24 hours before the call (see setTalkPolicy). Reordering the same administrators takes none.
 /// @action setAdmins
 /// @param name Exact room name in the registry.
 /// @param admins One to 16 distinct members including the creator. The everyone room has no member rows and permits any accounts.
@@ -106,7 +106,7 @@ fn handOver() {}
 /// @return No return value. Invalid requests abort the action.
 fn joinRoom() {}
 
-/// Remove the sender's membership and administrator role if held. An administrator's departure gives up its seat, which takes one place in the room's policy log and is rejected while no place is free for it (see setTalkPolicy). A creator must first transfer control or close the room.
+/// Remove the sender's membership and administrator role if held. An administrator's departure gives up its seat. That takes one place in the room's policy log and is never rejected for the number of places taken that day, though it counts among them for every change asked after it (see setTalkPolicy). A creator must first transfer control or close the room.
 /// @action leaveRoom
 /// @param name Joined room other than everyone.
 /// @auth A member other than the creator.
@@ -140,7 +140,7 @@ fn unban() {}
 /// @return No return value. Invalid requests abort the action.
 fn closeRoom() {}
 
-/// Set the rules a public room applies to its members' messages. Messages are never stored on chain. Each device checks them against this record as it stood at the message's own date. A change of adminsOnly, wait or timer takes one place in the room's log of 64 changes. At most 8 places are taken in any 24 hours, and at most 4 of them by an administrator other than the creator. The interval takes no place and is never rejected for that reason. Settings already in force change nothing.
+/// Set the rules a public room applies to its members' messages. Messages are never stored on chain. Each device checks them against this record as it stood at the message's own date. A change of adminsOnly, wait or timer takes one place in the room's log of 64 changes. A change is rejected once 8 places were taken in the 24 hours before the call; where an administrator other than the creator asks, once 4 were taken in that time, whoever took them. An administrator's own leaving takes a place and is never rejected for this, so 24 hours can hold more than 8 places where administrators leave (at most 23), and each leaving counts among the places taken for the changes asked after it. The interval takes no place and is never rejected for that reason. Settings already in force change nothing.
 /// @action setTalkPolicy
 /// @param name Exact room name in the registry.
 /// @param adminsOnly True when only administrators write messages. A member can still take back its own message.

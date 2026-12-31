@@ -5404,7 +5404,7 @@ fn closing_a_room_removes_its_policy_and_a_room_made_again_by_its_name_starts_a_
 }
 
 #[psibase::test_case(packages("Chat"))]
-fn a_room_is_changed_eight_times_in_24_hours_and_four_times_by_an_admin_that_is_not_its_creator(
+fn an_admin_that_is_not_the_creator_is_refused_once_four_places_were_taken_and_leaves_all_the_same(
     chain: psibase::Chain,
 ) -> Outcome {
     assert_eq!((POLICY_PLACES_A_DAY, POLICY_PLACES_OF_OTHERS), (8, 4));
@@ -5429,20 +5429,31 @@ fn a_room_is_changed_eight_times_in_24_hours_and_four_times_by_an_admin_that_is_
     assert_eq!(places(), 4);
     assert!(turn(bob, 4).contains(TOO_OFTEN));
     assert!(admins(bob, vec![alice, bob, carol]).contains(TOO_OFTEN));
-    // Its leaving would take its seat away, which is a place: it leaves later.
-    let leaves = Wrapper::push_from(&chain, bob)
-        .leaveRoom(room_name("lobby"))
-        .get();
-    assert!(why(leaves).contains(TOO_OFTEN));
-    let row = room_row(&chain, "lobby").unwrap();
-    assert_eq!((row.members, &row.admins), (3, &vec![alice, bob]));
     assert_eq!(places(), 4);
     // The interval is never refused by this, nor is what changes nothing.
     assert_eq!(set_policy(&chain, bob, "lobby", (false, 0, 3), 7000), "");
     assert_eq!(admins(bob, vec![bob, alice]), "");
     assert_eq!(places(), 4);
-    // THE OTHER FOUR ARE THE CREATOR'S ALONE: it always has one left to take a seat away.
+    // ITS OWN LEAVING IS NEVER REFUSED BY THAT COUNT. Bob leaves: he is no member and no admin, and his
+    // seat's end is a change of the log, dated in this block.
+    let left = now(&chain);
+    let leaves = Wrapper::push_from(&chain, bob)
+        .leaveRoom(room_name("lobby"))
+        .get();
+    assert_eq!(why(leaves), "");
+    let row = room_row(&chain, "lobby").unwrap();
+    assert_eq!((row.members, &row.admins), (2, &vec![alice]));
+    assert_eq!(places(), 5);
+    let policy = policy_row(&chain, "lobby").unwrap();
+    let rights = |at_ms: u64| match policy.at(bob.value, at_ms) {
+        Read::Stood(stood) => stood.rights,
+        Read::BeyondReach => panic!("the log reaches that"),
+    };
+    assert_eq!((rights(ms(left) - 1), rights(ms(left))), (EVERY_RIGHT, 0));
+    // His leaving is one of the places taken: the creator has three left of the eight. (Seats that are
+    // held already are no change.)
     assert_eq!(admins(alice, vec![alice]), "");
+    assert_eq!(places(), 5);
     for timer in 6..=8 {
         assert_eq!(turn(alice, timer), "", "{timer}");
     }

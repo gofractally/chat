@@ -660,7 +660,7 @@ pub mod service {
     /// Why a change of a room's settings or seats is refused where the
     /// room's log has no place for it (`chat_wire::policy`).
     const TOO_OFTEN: &str =
-        "this room was changed as often as it may be in 24 hours: 8 times, or 4 by an admin that is not its creator";
+        "this room was changed as often as it may be in 24 hours: 8 changes were made in the 24 hours before this one, or 4 where an admin that is not its creator asks, whoever made them";
 
     /// Who asks for a change of a room's policy: its creator, or another
     /// of its admins.
@@ -684,6 +684,18 @@ pub mod service {
         };
         let seats: Vec<Seat> = room.admins.iter().map(seat).collect();
         if changed(policy.set_seats(policy_time(now()), &seats, asks(room))) {
+            put_policy(&table, &room.name, &policy);
+        }
+    }
+
+    /// AN ADMIN LEFT THE ROOM BY ITS OWN ACT: its seat in the room's
+    /// policy ends now. NEVER REFUSED for what was changed in the 24
+    /// hours before (`chat_wire::policy::Policy::leave`): the day's
+    /// count holds nobody in a seat.
+    fn seat_left(room: &Room, account: AccountNumber) {
+        let table = TalkPolicyTable::new();
+        let mut policy = policy_of(&table, room);
+        if policy.leave(policy_time(now()), account.value) {
             put_policy(&table, &room.name, &policy);
         }
     }
@@ -1595,7 +1607,7 @@ pub mod service {
         put_counted(&rooms, &room, room.members + 1);
         told_member(&room, account, false);
         if admin.is_some() {
-            seat_admins(&room);
+            seat_left(&room, account);
             told_room(&room);
         }
         told_membership(&name, account, false);

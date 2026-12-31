@@ -34,7 +34,24 @@
 //! ONE ONLY WHERE FEWER THAN [`POLICY_PLACES_OF_OTHERS`] WERE TAKEN: the
 //! rest are the creator's alone ([`By`]). Without that, one administrator
 //! could take every place of every day, and the creator could never take
-//! its seat away: the creator always has a place left to do it.
+//! its seat away. THE PLACES ARE COUNTED WHOEVER TOOK THEM: an
+//! administrator is refused once four were taken in the 24 hours before
+//! its call, though the creator took them all.
+//!
+//! AN ADMINISTRATOR'S OWN LEAVING IS NEVER REFUSED FOR THAT COUNT
+//! ([`Policy::leave`]): whoever wants out of a room's government gets
+//! out, on the day it asks. Its seat's end is a change like any other
+//! (one entry, the seats after it) and COUNTS AMONG THE PLACES TAKEN
+//! for every change asked after it. WHAT THAT COSTS, said plainly. A
+//! day can hold more than eight changes: the eight, and then one
+//! leaving for each seat there is (fifteen beside the creator's), so at
+//! most 23 in any 24 hours, and the log of 64 reaches back two days at
+//! the least where every administrator leaves, is seated again and
+//! leaves again; eight days wherever none leaves. And leavings take the
+//! creator's places with the others': after eight changes and leavings
+//! in 24 hours the creator too waits until the oldest of them is a day
+//! old. A leaving cannot be undone by the one that left: a seat is given
+//! again only by a change that is counted.
 //!
 //! ONE LOG, ONE REACH, for the settings and for the seats together. A
 //! note is never dated before the line it speaks of (the held room
@@ -188,8 +205,9 @@ pub enum Refused {
     /// More seats than a room has (`MAX_ADMINS`).
     Full,
     /// It would take a place in the log, and as many places were taken
-    /// in the 24 hours before it as may be: `POLICY_PLACES_A_DAY`, or
-    /// `POLICY_PLACES_OF_OTHERS` for one that is not the room's creator.
+    /// in the 24 hours before it as may be, whoever took them:
+    /// `POLICY_PLACES_A_DAY`, or `POLICY_PLACES_OF_OTHERS` where the one
+    /// that asks is not the room's creator.
     TooOften,
 }
 
@@ -306,6 +324,25 @@ impl Policy {
         self.place(at_ms, by)?;
         self.log(at_ms, Change::Seats(Seats { seats: next }));
         Ok(true)
+    }
+
+    /// AN ADMINISTRATOR LEAVES THE ROOM BY ITS OWN ACT: the seat of
+    /// `account` ends at `at_ms`. One change, whose entry holds the
+    /// seats after it, AND NEVER REFUSED AS TOO OFTEN, whatever was
+    /// taken in the 24 hours before: the day's count holds nobody in a
+    /// seat. (Its entry counts among the places taken, for whatever is
+    /// asked after it: the module.) Whether anything changed: an account
+    /// that holds no seat leaves none, and takes no place.
+    pub fn leave(&mut self, at_ms: u64, account: Account) -> bool {
+        let mut seats = self.now().1;
+        let held = seats.len();
+        seats.retain(|seat| seat.account != account);
+        if seats.len() == held {
+            return false;
+        }
+        seats.sort_by_key(|seat| seat.account);
+        self.log(at_ms, Change::Seats(Seats { seats }));
+        true
     }
 
     /// WHAT STOOD AT `at_ms`, for a record of `account` dated then: the
@@ -646,6 +683,83 @@ mod tests {
             .map(|n| policy.set(MADE + n as u64 * S, timed(n), Creator))
             .collect();
         assert_eq!(took, [Ok(true), Ok(true), Ok(true), Err(Refused::TooOften)]);
+    }
+
+    /// AN ADMINISTRATOR THAT WAS REFUSED HAS A PLACE AGAIN WHEN FEWER THAN
+    /// FOUR WERE TAKEN IN THE 24 HOURS BEFORE ITS CALL: 24 hours after
+    /// the fourth newest change, to the millisecond, and one place only.
+    /// AND AFTER A ROOM IS HANDED OVER, whoever asks as its creator has
+    /// what is left of the eight, whoever took the others; who was the
+    /// creator asks as any other administrator.
+    #[test]
+    fn an_administrator_has_a_place_again_at_24_hours_and_a_new_creator_has_what_is_left_of_the_eight() {
+        let mut policy = Policy::new(MADE, OWNER);
+        let timed = |n: u32| settings(false, 0, n, 0);
+        let hour = 3600 * S;
+        // Four places an hour apart: the creator seats alice, and she turns the timer three times.
+        assert_eq!(seat(&mut policy, MADE + hour, ALICE, EVERY_RIGHT), Ok(true));
+        for n in 2..=4u32 {
+            assert_eq!(policy.set(MADE + n as u64 * hour, timed(n), Admin), Ok(true), "{n}");
+        }
+        // She is refused until the first of the four is 24 hours old, and then has one place.
+        let free = MADE + hour + POLICY_DAY_MS;
+        assert_eq!(policy.set(free - 1, timed(5), Admin), Err(Refused::TooOften));
+        assert_eq!(policy.set(free, timed(5), Admin), Ok(true));
+        assert_eq!(policy.set(free, timed(6), Admin), Err(Refused::TooOften));
+        assert_eq!(policy.set(free + hour - 1, timed(6), Admin), Err(Refused::TooOften));
+        // THE ROOM IS HANDED OVER TO HER. Four places were taken in these 24 hours, all of them hers: as the
+        // creator she has the four that are left, and no more.
+        let took: Vec<Result<bool, Refused>> = (7..=11u32)
+            .map(|n| policy.set(free + u64::from(n), timed(n), Creator))
+            .collect();
+        assert_eq!(took, [Ok(true), Ok(true), Ok(true), Ok(true), Err(Refused::TooOften)]);
+        // Who was the creator asks as any other administrator now, and is refused like one.
+        assert_eq!(policy.set(free + 20, timed(20), Admin), Err(Refused::TooOften));
+        assert_eq!(policy.log.len(), 9);
+    }
+
+    /// AN ADMINISTRATOR'S OWN LEAVING IS NEVER REFUSED BY THE DAY'S COUNT.
+    /// Its seat ends whatever was taken in the 24 hours before; the
+    /// entry counts among the places taken for what is asked after it;
+    /// and an account with no seat leaves none.
+    #[test]
+    fn an_administrators_own_leaving_ends_its_seat_whatever_was_taken_that_day() {
+        const BOB: Account = 3;
+        let mut policy = Policy::new(MADE, OWNER);
+        let timed = |n: u32| settings(false, 0, n, 0);
+        // The creator seats alice and bob (one place) and turns the timer seven times: eight places.
+        assert_eq!(policy.set_seats(MADE + S, &seated(ALICE..BOB + 1), Creator), Ok(true));
+        for n in 2..=8u32 {
+            assert_eq!(policy.set(MADE + u64::from(n) * S, timed(n), Creator), Ok(true), "{n}");
+        }
+        let at = MADE + 9 * S;
+        // No change is made now, by anybody: not of the settings, and not one that takes alice's seat away.
+        assert_eq!(policy.set(at, timed(9), Creator), Err(Refused::TooOften));
+        assert_eq!(policy.set(at, timed(9), Admin), Err(Refused::TooOften));
+        assert_eq!(seat(&mut policy, at, ALICE, 0), Err(Refused::TooOften));
+        // ALICE LEAVES all the same: her seat ends at that time, bob's and the creator's stand.
+        assert!(policy.leave(at, ALICE));
+        let rights = |policy: &Policy, account: Account, at_ms: u64| match policy.at(account, at_ms) {
+            Read::Stood(stood) => stood.rights,
+            Read::BeyondReach => panic!("the log reaches that"),
+        };
+        assert_eq!(
+            [rights(&policy, ALICE, at - 1), rights(&policy, ALICE, at), rights(&policy, BOB, at)],
+            [EVERY_RIGHT, 0, EVERY_RIGHT]
+        );
+        assert_eq!((policy.log.len(), policy.changed_ms(), policy.now().1), (9, at, seated(BOB..BOB + 1)));
+        // An account that holds no seat leaves none: nothing changes, and no place is taken.
+        let before = policy.clone();
+        assert!(!policy.leave(at + S, ALICE) && !policy.leave(at + S, 99));
+        assert_eq!(policy, before);
+        // BOB LEAVES TOO, though nine places were taken in these 24 hours.
+        assert!(policy.leave(at + S, BOB));
+        assert_eq!((policy.log.len(), policy.now().1), (10, seated(0..0)));
+        // THE LEAVINGS COUNT AMONG THE PLACES TAKEN: the creator has a place again only when fewer than
+        // eight changes and leavings lie in the 24 hours before, which is a day after the third of the ten.
+        let free = MADE + 3 * S + POLICY_DAY_MS;
+        assert_eq!(policy.set(free - 1, timed(9), Creator), Err(Refused::TooOften));
+        assert_eq!(policy.set(free, timed(9), Creator), Ok(true));
     }
 
     /// THE LOG REACHES BACK AT LEAST EIGHT DAYS BEFORE ITS NEWEST CHANGE,
