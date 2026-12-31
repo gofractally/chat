@@ -7,7 +7,7 @@
 /// @return No return value. Invalid requests abort the action.
 fn init() {}
 
-/// Publish or rotate the sender's two public keys atomically. A successful write increments the version and keeps the replaced keys in the same record as an earlier version. The eight newest versions are kept and the oldest is dropped. Clients must validate points before use. Never submit private keys or a seed.
+/// Publish or rotate the sender's two public keys atomically. A successful write increments the version and keeps the replaced keys in the same record as an earlier version. The eight newest versions are kept and the oldest is dropped. Two limits follow and are not mended here: once a version is dropped, a device that joins a public room later can check nothing its account signed under it, so that account's earlier room messages, and the deletes and pins it made as an administrator, are gone for that device (eight publications do this, and nothing but the transaction cost limits them); and whoever holds the private half of a replaced version can still sign room notes dated into that version's time, which a later device believes where the account was an administrator then, at no rate limit. Clients must validate points before use. Never submit private keys or a seed.
 /// @action setKeys
 /// @param expectVersion Current on-chain version, or 0 on first publication. A stale version rejects the update.
 /// @param encKey Encryption public key, 33 compressed P-256 bytes beginning with 02 or 03.
@@ -256,7 +256,7 @@ struct AccountNumber;
 /// @field version Increments from 1 on each successful publication.
 /// @field enc_key Compressed P-256 encryption public key.
 /// @field sign_key Compressed P-256 signing public key.
-/// @field set_at Publication block time in seconds.
+/// @field set_at Publication block time in seconds. A public room message under these keys is refused when it is dated more than 120 seconds before this time.
 /// @field earlier Up to seven replaced versions, oldest first. A public room message names the version that signed it and is checked against that version.
 struct Keys;
 
@@ -265,7 +265,7 @@ struct Keys;
 /// @field version Version number of these keys.
 /// @field enc_key Compressed P-256 encryption public key.
 /// @field sign_key Compressed P-256 signing public key.
-/// @field set_at Publication block time in seconds. The next version's time is when these keys were replaced, and they sign nothing dated from then on.
+/// @field set_at Publication block time in seconds. The next version's time is when these keys were replaced, and they sign nothing dated from then on. A version also signs nothing dated more than 120 seconds before its own publication time.
 struct KeyRow;
 
 /// Singleton sequence for mail delivery.

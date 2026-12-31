@@ -81,6 +81,7 @@ fn willing<'a>(room: &'a RoomName, key: &'a PinnedKey, now_ms: u64) -> Reception
         },
         key,
         replaced_ms: None,
+        set_ms: 0,
         standing: Standing {
             member: true,
             joined_ms: 0,

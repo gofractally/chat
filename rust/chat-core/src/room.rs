@@ -80,8 +80,25 @@
 //! nothing dated at or after the replacement. A key that was replaced
 //! because it leaked writes nothing from then on; whoever holds it can
 //! still sign what is dated before, which is held to all that history
-//! is held to. A version the chain keeps no longer is not handed in at
-//! all: the caller refuses the record itself.
+//! is held to. AND NOTHING IS TAKEN THAT IS DATED BEFORE ITS KEYS WERE
+//! ([`Dropped::BeforeKey`]): the caller hands in when the version was
+//! set ([`Reception::set_ms`]), and a record is of that version only
+//! where its date is no earlier than that, less the window by which a
+//! writer's clock may be behind the chain's (`ROOM_LIVE_WINDOW_MS`,
+//! the same that a live record's date has against the receiver's
+//! clock). So a version signs what is dated from its setting to its
+//! replacement, and nothing else. A version the chain keeps no longer
+//! is not handed in at all: the caller refuses the record itself.
+//!
+//! TWO LIMITS OF THAT, which this crate does not mend. The chain keeps
+//! the newest eight versions: an account that set new keys eight times
+//! has made every record it signed before unreadable to a device that
+//! comes later, the deletes and the pins it made by a right among
+//! them (the lines those took back show again there). And whoever
+//! holds the private half of a REPLACED version can sign notes dated
+//! into that version's time: where the account held a right then, they
+//! are deletes and pins that a device that comes later believes, and as
+//! history a note by a right is held to no rate.
 //!
 //! THE ID IS COMPUTED. No line and no note carries an id: it is the first
 //! 16 bytes of a digest of its author and of what its author signed
@@ -276,6 +293,9 @@ pub struct Reception<'a> {
     /// milliseconds (the time of the block that set it); none: they are
     /// the keys in force. See the module.
     pub replaced_ms: Option<u64>,
+    /// When those keys were set, in milliseconds (the time of the block
+    /// that set them). See the module.
+    pub set_ms: u64,
     pub standing: Standing,
     pub arrival: Arrival,
     /// The receiver's time.
@@ -304,6 +324,9 @@ pub enum Dropped {
     /// from before that: it came live, or is dated at or after the time
     /// the next version was set.
     KeyReplaced,
+    /// Signed under keys that were not yet: it is dated earlier than the
+    /// time its version was set, by more than the window of the clocks.
+    BeforeKey,
     /// Signed for another room than the one it came in.
     OtherRoom,
     /// Its author is banned from the room.
@@ -413,6 +436,11 @@ fn judged(
     // and nothing dated from the replacement on.
     if at.replaced_ms.is_some_and(|replaced| live || at_ms >= replaced) {
         return Err(Dropped::KeyReplaced);
+    }
+    // AND NOTHING FROM BEFORE THEY WERE SET, less the window by which a
+    // writer's clock may be behind the chain's: however it arrives.
+    if at_ms.saturating_add(ROOM_LIVE_WINDOW_MS) < at.set_ms {
+        return Err(Dropped::BeforeKey);
     }
     if room != at.room.name {
         return Err(Dropped::OtherRoom);

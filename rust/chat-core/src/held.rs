@@ -599,7 +599,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// never from what it kept: under keys that were replaced the judge
 /// takes nothing live and nothing dated from the replacement on
 /// (`crate::room`), so a key that was replaced because it leaked signs
-/// nothing new that is taken. What its account signed before stands for
+/// nothing new that is taken. `set_ms` says when that version was set,
+/// and nothing dated before that (less the window of the clocks) is
+/// taken under it either. What its account signed before stands for
 /// a device that comes later as it did for those that were there. A
 /// VERSION THE CHAIN KEEPS NO LONGER is not handed in: the caller says
 /// [`Reads::NoKey`], and the record is refused and done with. Said
@@ -623,6 +625,10 @@ pub struct Writer {
     /// When that version of the keys was replaced, in milliseconds;
     /// none: it is the one in force (`crate::room::Reception`).
     pub replaced_ms: Option<u64>,
+    /// When that version of the keys was set, in milliseconds: a record
+    /// dated earlier than that, by more than the window of the clocks,
+    /// is not of it (`crate::room::Dropped::BeforeKey`).
+    pub set_ms: u64,
     pub standing: Standing,
     pub admins_only: bool,
     pub wait_ms: u64,
@@ -1680,6 +1686,7 @@ impl HeldRoom {
             },
             key: &by.key,
             replaced_ms: by.replaced_ms,
+            set_ms: by.set_ms,
             standing: by.standing,
             arrival,
             now_ms,

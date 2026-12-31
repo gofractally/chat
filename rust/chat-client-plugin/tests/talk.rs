@@ -41,11 +41,23 @@ fn policy() -> Policy {
     Policy::new(0, account("dave"))
 }
 
+/// The chat identity that signs under version `version` of `user`'s
+/// keys. EACH VERSION HAS KEYS OF ITS OWN: version 1 is what the user's
+/// device opens ([`identity`]); every other is made from the user's
+/// seed and the version's number, and is another pair of keys.
+fn version_of(user: &str, version: u32) -> Identity {
+    if version == 1 {
+        return identity(user);
+    }
+    let mut seed: [u8; 32] = seed(user).try_into().unwrap();
+    seed[28..].copy_from_slice(&version.to_le_bytes());
+    Identity::from_seed(&seed, &psio::hex::from_hex(CHAIN_ID).unwrap())
+}
+
 /// Version `version` of `user`'s chat keys as a key row says them, set
-/// at `set_at`. (The people of these tests have one chat identity each:
-/// which version a record names is what its signer wrote into it.)
+/// at `set_at`: the keys of that version, which are no other version's.
 fn key_row(user: &str, version: u32, set_at: u32) -> KeyRow {
-    let keys = identity(user).pinned(account(user), version);
+    let keys = version_of(user, version).pinned(account(user), version);
     KeyRow {
         version,
         enc_key: keys.enc.to_vec(),
@@ -113,6 +125,27 @@ fn line(user: &str, room: &RoomName, n: u16, parents: &[Id]) -> RoomLine {
         &format!("line {n}"),
         None,
         parents,
+    )
+    .unwrap()
+}
+
+/// Line `n` of `user` in `room`, dated `at_ms`, that names version
+/// `names` of its author's keys and is signed with the keys of version
+/// `signer`.
+fn versioned(user: &str, room: &RoomName, n: u16, at_ms: u64, names: u32, signer: u32) -> RoomLine {
+    let mut nonce = [0; 16];
+    nonce[..2].copy_from_slice(&n.to_le_bytes());
+    make_room_line(
+        &version_of(user, signer),
+        room,
+        nonce,
+        account(user),
+        names,
+        at_ms,
+        0,
+        &format!("line {n}"),
+        None,
+        &[],
     )
     .unwrap()
 }
@@ -789,8 +822,8 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     let banned = talk::Chain { banned: true, member: false, ..chain };
     assert_eq!(now(&banned), Some((false, true, 1_700_000_000_000)));
     // THE KEYS ARE THOSE OF THE VERSION A RECORD NAMES. alice set new keys twice since: the chain keeps
-    // versions 1 and 2 beside version 3, which is in force. An earlier version says when it was replaced
-    // (when the next was set); a version the chain does not keep is no key row.
+    // versions 1 and 2 beside version 3, which is in force. Each says when it was set, and an earlier one
+    // when it was replaced (when the next was set); a version the chain does not keep is no key row.
     let made_s = (made / 1000) as u32;
     let earlier = [key_row("alice", 1, 0), key_row("alice", 2, made_s + 300)];
     let third = key_row("alice", 3, made_s + 900);
@@ -803,8 +836,8 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     };
     let under = |version: u32| match talk::reads(&thrice, alice, version, made + 7) {
         Reads::Writer(by) => {
-            assert_eq!(by.key, identity("alice").pinned(alice, version));
-            Some(by.replaced_ms)
+            assert_eq!(by.key, version_of("alice", version).pinned(alice, version));
+            Some((by.set_ms, by.replaced_ms))
         }
         Reads::NoKey => None,
         other => panic!("{other:?}"),
@@ -812,9 +845,9 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     assert_eq!(
         [under(3), under(2), under(1), under(0), under(4)],
         [
-            Some(None),
-            Some(Some(made + 900_000)),
-            Some(Some(made + 300_000)),
+            Some((made + 900_000, None)),
+            Some((made + 300_000, Some(made + 900_000))),
+            Some((0, Some(made + 300_000))),
             None,
             None
         ]
@@ -879,7 +912,9 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     // room: her delete from her time in the seat stands; the other is a note of no member.
     let took = comes("carol", |chain| talk::Chain { member: false, ..chain });
     assert_eq!(took, Ok(vec![Outcome::Kept, Outcome::Dropped(Dropped::NotMember)]));
-    // She set new chat keys, after both notes: the chain keeps the version they name.
+    // She set new chat keys, after both notes: the chain keeps the version they name, whose keys are not
+    // the ones in force now.
+    assert_ne!(key_row("alice", 1, 0).sign_key, key_row("alice", 2, 0).sign_key);
     fn replaced(after_made_s: u32) -> talk::Keys<'static> {
         let made_s = ((NOW - 3_600_000) / 1000) as u32;
         talk::Keys {
@@ -928,6 +963,98 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     };
     let asked = |effort: u32| Some(WorkAsked { effort, start: Some(block) });
     assert_eq!([work(made + 239_999), work(made + 240_000), work(NOW)], [asked(0), asked(9), asked(9)]);
+}
+
+/// A LINE IS TAKEN UNDER THE KEYS IT NAMES, FROM THEIR SETTING TO THEIR
+/// REPLACEMENT. An account set its keys three times, and each version
+/// has keys of its own. A device that comes later is given lines under
+/// each: it checks every line under the keys of the version the line
+/// names (which are not the ones in force), and takes it only where it
+/// is dated no earlier than that version was set, less the window of
+/// the clocks, and before the next was set. A line that names one
+/// version and is signed with another's keys is nobody's.
+#[test]
+fn a_line_is_taken_under_the_keys_it_names_only_from_their_setting_to_their_replacement() {
+    let world = World::new();
+    let bob = world.member("bob");
+    let lobby = room("lobby");
+    assert!(opens(&bob, &lobby, 16, false));
+    // Version 1 since long, version 2 set ten minutes in, version 3 twenty minutes in.
+    let (second, third) = (NOW + 600_000, NOW + 1_200_000);
+    let set_s = |ms: u64| (ms / 1000) as u32;
+    let rows = [
+        key_row("alice", 1, 0),
+        key_row("alice", 2, set_s(second)),
+        key_row("alice", 3, set_s(third)),
+    ];
+    let signs = |n: usize| rows[n].sign_key.clone();
+    assert!(signs(0) != signs(1) && signs(1) != signs(2) && signs(0) != signs(2));
+    // What a peer gives: of each line the version it names, the version whose keys signed it, and its date.
+    let window = ROOM_LIVE_WINDOW_MS;
+    let given = [
+        (1, 1, second - 1),
+        (1, 1, second),
+        (2, 2, second - window - 1),
+        (2, 2, second - window),
+        (2, 2, third - 1),
+        (2, 2, third),
+        (3, 3, third - window - 1),
+        (3, 3, third - window),
+        (2, 1, second + 1),
+    ];
+    let made = |n: usize| {
+        let (names, signer, at_ms) = given[n];
+        versioned("alice", &lobby, n as u16 + 1, at_ms, names, signer)
+    };
+    let lines: Vec<RoomLine> = (0..given.len()).map(made).collect();
+    let name = lobby.clone();
+    let (took, of_two) = bob
+        .on(move |host| {
+            host.run(async move {
+                let policy = policy();
+                let chain = talk::Chain {
+                    room: &name,
+                    policy: &policy,
+                    keys: Some(talk::Keys {
+                        in_force: &rows[2],
+                        earlier: &rows[..2],
+                    }),
+                    member: true,
+                    joined_s: 0,
+                    made_s: 0,
+                    banned: false,
+                    start: None,
+                };
+                let asks = talk::peer_came(&name, 0, 1, LATER, 64).await?;
+                let all = asks.iter().find(|to| to.ask.most != 0).expect("the lines are asked for");
+                let answer = RoomAnswer {
+                    room: name.clone(),
+                    notes: vec![],
+                    lines,
+                    whole: true,
+                    start: false,
+                };
+                let read = |author, version, at_ms, _block| talk::reads(&chain, author, version, at_ms);
+                let took = talk::take_answer(&all.ask, &answer, 0, LATER, read).await?;
+                // (What is handed in for version 2: when it was set, and when it was replaced.)
+                let Reads::Writer(by) = talk::reads(&chain, account("alice"), 2, second) else {
+                    panic!("the chain keeps version 2")
+                };
+                Ok((took.lines, (by.set_ms, by.replaced_ms)))
+            })
+        })
+        .unwrap();
+    assert_eq!(of_two, (second, Some(third)));
+    let word = |n: usize| match n {
+        1 | 5 => Outcome::Dropped(Dropped::KeyReplaced),
+        2 | 6 => Outcome::Dropped(Dropped::BeforeKey),
+        _ => Outcome::Kept,
+    };
+    let expected: Vec<Outcome> = (0..8).map(word).collect();
+    assert_eq!(took[..8], expected[..]);
+    assert!(matches!(took[8], Outcome::Dropped(Dropped::Unsigned(_))), "{:?}", took[8]);
+    // A page reads the four that were taken, in the order of their dates.
+    assert_eq!(texts(&page(&bob, &lobby, 1)), ["line 4", "line 1", "line 8", "line 5"]);
 }
 
 /// THE ROOM IS THE ONE A LINE CAME IN FOR, never the one it names. The

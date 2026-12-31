@@ -70,10 +70,17 @@
 //! THE KEYS HANDED IN ARE THOSE OF THE VERSION A RECORD NAMES, as the
 //! chain has them now ([`Keys`]): the ones in force, or an earlier
 //! version that the chain keeps, with the time it was replaced; under
-//! such a one the judge takes only history from before that time. A
+//! such a one the judge takes only history from before that time. AND
+//! WITH THE TIME THAT VERSION WAS SET: under no version does the judge
+//! take what is dated before its keys were, less the window of the
+//! clocks (`chat_core::room::Dropped::BeforeKey`). A
 //! version the chain keeps no longer, or does not have, is no key row:
 //! the record is refused (`chat_core::held::Writer`,
-//! `chat_wire::keys`).
+//! `chat_wire::keys`). TWO LIMITS STAND, said in `chat_core::room`:
+//! eight settings of new keys cut a device that comes later off from
+//! all its account signed before, an administrator's deletes and pins
+//! among it; and the holder of a replaced key still signs notes dated
+//! into that key's time.
 //!
 //! WORK. Where a room asks for work, the caller also reads the block a
 //! line names as what its work starts from, and hands it in
@@ -940,7 +947,8 @@ fn membership(chain: &Chain, wait_s: u32) -> (bool, u32, u32) {
 
 /// WHAT THE JUDGE IS HANDED for a record of `account` dated `at_ms`
 /// that names `version` of its author's keys: THE KEYS OF THAT VERSION,
-/// in force or earlier, and for an earlier one the time it was replaced
+/// in force or earlier, with the time that version was set, and for an
+/// earlier one the time it was replaced
 /// (a version the chain keeps no longer, or does not have: no key row);
 /// membership and the ban as they are now (nothing more is taken of a
 /// writer that left or is banned; what the device holds of it already
@@ -961,6 +969,7 @@ pub fn reads(chain: &Chain, account: Account, version: u32, at_ms: u64) -> Reads
     let Some(keys) = chain.keys else {
         return Reads::NoKey;
     };
+    // (The keys of that version, and so the time THAT VERSION was set.)
     let (row, replaced_ms) = match named(version, keys.in_force, keys.earlier) {
         Named::InForce => (keys.in_force, None),
         Named::Earlier { row, replaced_at } => (row, Some(u64::from(replaced_at) * 1000)),
@@ -979,6 +988,7 @@ pub fn reads(chain: &Chain, account: Account, version: u32, at_ms: u64) -> Reads
         made_ms: u64::from(chain.made_s) * 1000,
         key,
         replaced_ms,
+        set_ms: u64::from(row.set_at) * 1000,
         standing: Standing {
             member,
             joined_ms: u64::from(joined_s) * 1000,

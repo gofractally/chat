@@ -60,6 +60,7 @@ fn reads(who: &Who, rights: u32) -> Writer {
         made_ms: 0,
         key: who.pin(),
         replaced_ms: None,
+        set_ms: 0,
         standing: Standing {
             member: true,
             joined_ms: 0,
@@ -3162,6 +3163,48 @@ fn what_an_administrator_took_back_stays_out_for_a_newcomer_unless_the_administr
     };
     let void = vec![Outcome::Dropped(Dropped::Removed); 2];
     assert_eq!(came(banned), (void, vec![1, 2, 3, 4, 5]));
+}
+
+/// A LINE IN AN ANSWER IS TAKEN BY WHEN THE KEYS IT NAMES WERE SET AND
+/// WHEN THEY WERE REPLACED, as the caller read both: a device that comes
+/// later takes of one version what is dated from its setting (less the
+/// window of the clocks) to its replacement, and nothing else.
+#[test]
+fn a_line_in_an_answer_is_taken_only_from_the_setting_of_its_keys_to_their_replacement() {
+    let at = |n: u64| THEN + n * S;
+    let made: Vec<RoomLine> = (1..=4).map(|n| line(&who(1), n as u16, at(n), &[])).collect();
+    // What becomes of the four lines on a device that comes later, where the chain says this of the keys
+    // they name; and what a page of it reads then.
+    let came = |set_ms: u64, replaced_ms: Option<u64>| {
+        let mut device = Device::new(8, false);
+        let ask = device.ask(1).unwrap();
+        let answer = RoomAnswer {
+            lines: made.clone(),
+            ..nothing(false)
+        };
+        let read = move |_: Account, _: u32, _: u64, _: u32| {
+            Some(Writer {
+                set_ms,
+                replaced_ms,
+                ..reads(&who(1), 0)
+            })
+        };
+        (device.answer_read(&ask, &answer, 0, read).1, device.shown(NOW))
+    };
+    let replaced = Outcome::Dropped(Dropped::KeyReplaced);
+    let before = Outcome::Dropped(Dropped::BeforeKey);
+    // IN FORCE SINCE LONG: all four.
+    assert_eq!(came(0, None), (vec![KEPT; 4], vec![1, 2, 3, 4]));
+    // REPLACED AT THE THIRD LINE'S DATE: the lines dated before it stand, and the two from it on are no
+    // lines of the account as far as anybody can tell.
+    assert_eq!(came(0, Some(at(3))), (vec![KEPT, KEPT, replaced, replaced], vec![1, 2]));
+    // SET THE WINDOW AFTER THE SECOND LINE'S DATE: the second is as early as a line under those keys can be
+    // dated, and the first is dated before the keys were.
+    let set = at(2) + ROOM_LIVE_WINDOW_MS;
+    assert_eq!(came(set, None), (vec![before, KEPT, KEPT, KEPT], vec![2, 3, 4]));
+    assert_eq!(came(set + 1, None), (vec![before, before, KEPT, KEPT], vec![3, 4]));
+    // A VERSION BETWEEN TWO OTHERS has both ends.
+    assert_eq!(came(set, Some(at(4))), (vec![before, KEPT, KEPT, replaced], vec![2, 3]));
 }
 
 #[test]
