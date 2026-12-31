@@ -1450,7 +1450,7 @@ fn the_messages_held_lines_name_and_the_device_does_not_hold_are_missing() {
 }
 
 #[test]
-fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
+fn what_lies_before_the_oldest_held_message_is_one_of_six_states() {
     let wait = 15_000;
     let known = Before {
         missing: false,
@@ -1463,14 +1463,15 @@ fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
         missing: true,
         ..known
     };
-    // A request to three peers, made now: how many gave messages, had none to give, said nothing is earlier.
-    let asked = |known: Before, gave: u32, empty: u32, start: u32| Before {
+    // A request to three peers, made now: how many gave messages, gave none, gave only what could not be
+    // checked.
+    let asked = |known: Before, gave: u32, empty: u32, unchecked: u32| Before {
         asked: Some(Asked {
             at_ms: NOW,
             peers: 3,
             gave,
             empty,
-            start,
+            unchecked,
         }),
         ..known
     };
@@ -1516,7 +1517,7 @@ fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
                     peers: 0,
                     gave: 0,
                     empty: 0,
-                    start: 0,
+                    unchecked: 0,
                 }),
                 ..known
             },
@@ -1580,22 +1581,23 @@ fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
             Earlier::More,
         ),
         (
-            "one gave messages and one says nothing is earlier",
+            "one gave messages, and what another gave could not be checked",
             asked(known, 1, 1, 1),
             NOW + 1,
             Earlier::More,
         ),
+        // WHAT A PEER GAVE COULD NOT BE CHECKED, and none gave a message that was taken.
         (
-            "one says nothing is earlier, the others had none",
+            "what one gave could not be checked, the others had none",
             asked(known, 0, 2, 1),
             NOW + 1,
-            Earlier::Start,
+            Earlier::Unchecked,
         ),
         (
-            "one says so, and the wait ran out on the others",
+            "so of one, and the wait ran out on the others",
             asked(known, 0, 0, 1),
             NOW + wait,
-            Earlier::Start,
+            Earlier::Unchecked,
         ),
         (
             "the peers asked are gone, their answers stand",
@@ -1604,20 +1606,13 @@ fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
                 ..asked(known, 0, 2, 1)
             },
             NOW + 1,
-            Earlier::Start,
-        ),
-        // START IS NEVER SAID WHILE A NAMED MESSAGE IS MISSING.
-        (
-            "one says nothing is earlier, but a named message is missing",
-            asked(lacking, 0, 2, 1),
-            NOW + 1,
-            Earlier::None,
+            Earlier::Unchecked,
         ),
         (
-            "every one says so, but a named message is missing",
+            "so of every one, and a named message is missing",
             asked(lacking, 0, 0, 3),
             NOW + 1,
-            Earlier::None,
+            Earlier::Unchecked,
         ),
     ] {
         assert_eq!(earlier(&known, now_ms, wait), state, "{what}");
@@ -1627,6 +1622,25 @@ fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
             ..known
         };
         assert_eq!(earlier(&dropped, now_ms, wait), Earlier::NotKept, "{what}");
+    }
+    // START IS SAID ON NO PEER'S WORD. Whatever a request came to, and whenever it is read: a device that did
+    // not make the room never reads Start; the one that made it reads Start, and not while it misses a
+    // message that a line names.
+    let counts = (0..4u32).flat_map(|gave| (0..4u32).map(move |empty| (gave, empty)));
+    for (gave, empty) in counts {
+        for (unchecked, now_ms) in [(0, NOW), (0, NOW + wait), (3, NOW), (1, NOW + wait)] {
+            let came_to = |known: Before| earlier(&asked(known, gave, empty, unchecked), now_ms, wait);
+            let said = format!("{gave} {empty} {unchecked} {now_ms}");
+            for other in [known, lacking, nobody] {
+                assert_ne!(came_to(other), Earlier::Start, "{said}");
+            }
+            assert_eq!(came_to(maker), Earlier::Start, "{said}");
+            let lacks = Before {
+                missing: true,
+                ..maker
+            };
+            assert_ne!(came_to(lacks), Earlier::Start, "{said}");
+        }
     }
 }
 

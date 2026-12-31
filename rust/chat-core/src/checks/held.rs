@@ -1598,11 +1598,12 @@ fn what_lies_below_the_floor_is_asked_once_and_each_peer_asked_is_counted_once()
     // A peer that was not asked is not counted, whatever it says.
     device.answer(&below, &nothing(true), 5);
     assert_eq!(state(&device, 3), Earlier::Arriving);
-    // Peer 2 says that nothing is earlier. Every peer asked has answered: the room starts here.
+    // Peer 2 says that nothing is earlier: THE ROOM STARTS HERE, BY ITS WORD. Every peer asked has answered
+    // and none gave anything: that is what the page is told, and no more. One peer can say so of any room.
     device.answer(&below, &nothing(true), 2);
-    assert_eq!(state(&device, 3), Earlier::Start);
-    // NEVER WHILE A NAMED MESSAGE IS MISSING. A device whose only line names a message it does not hold asks
-    // for it by its id with what lies below, and is told the same.
+    assert_eq!(state(&device, 3), Earlier::None);
+    // And so where a named message is missing: a device whose only line names a message it does not hold
+    // asks for it by its id with what lies below, and is told the same.
     let naming = line(&alice, 51, THEN + 51 * S, &[[9; 16]]);
     let mut missing = Device::new(8, false);
     missing.line(&naming, &by, History, NOW);
@@ -1649,14 +1650,16 @@ fn what_lies_below_the_floor_is_asked_once_and_each_peer_asked_is_counted_once()
         many.answer(&below, &nothing(false), from);
     }
     assert_eq!(state(&many, 100), Earlier::None);
-    // A DEVICE THAT HOLDS NOTHING asks for everything, and its one peer says that the room starts here.
+    // A DEVICE THAT HOLDS NOTHING asks for everything, and its one peer says that the room starts here:
+    // nothing was given. ONLY THE DEVICE THAT MADE THE ROOM reads its start, and by no answer.
     let mut empty = Device::new(8, false);
     let first = empty.ask(1).unwrap();
     empty.answer(&first, &nothing(true), 0);
     assert_eq!(
         (first, state(&empty, 1)),
-        (asks(&[], Some(ALL), 10), Earlier::Start)
+        (asks(&[], Some(ALL), 10), Earlier::None)
     );
+    assert_eq!(state(&Device::new(8, true), 1), Earlier::Start);
 }
 
 #[test]
@@ -2105,14 +2108,14 @@ fn a_device_that_asks_until_nothing_is_left_to_ask_reads_what_its_peer_reads() {
             rounds += 1;
             assert!(rounds < 400, "seed {seed}: {ask:?}");
         }
-        // It reads the lines and the pin its peer reads, and knows where the room starts.
+        // It reads the lines and the pin its peer reads; of what lies before them, that nothing was given.
         assert_eq!(
             (
                 asker.shown(NOW),
                 asker.pinned(NOW),
                 asker.room.earlier(1, NOW, WAIT)
             ),
-            (peer.shown(NOW), peer.pinned(NOW), Earlier::Start),
+            (peer.shown(NOW), peer.pinned(NOW), Earlier::None),
             "seed {seed}"
         );
     }
@@ -2314,7 +2317,7 @@ fn what_lies_below_the_floor_is_asked_in_order_and_a_line_that_came_before_its_t
             Earlier::More
         )
     );
-    // Nothing lies below it: the room starts there, and the asker reads what its peer reads.
+    // Nothing lies below it: nothing more is given, and the asker reads what its peer reads.
     assert_eq!(
         (
             round(&mut asker),
@@ -2326,7 +2329,7 @@ fn what_lies_below_the_floor_is_asked_in_order_and_a_line_that_came_before_its_t
             Some((asks(&[], Some((None, k(1))), 3), vec![])),
             None,
             peer.shown(NOW),
-            Earlier::Start
+            Earlier::None
         )
     );
 }
@@ -3871,7 +3874,7 @@ fn two_sides_of_a_split_end_with_one_order_and_a_newcomer_reads_it_page_by_page(
         let answers = carol.asks_out(peer, most);
         assert!(answers >= all.len() / most as usize, "{answers}");
         assert_eq!(carol.page(NOW), all, "{most}");
-        assert_eq!(carol.room.earlier(1, NOW, WAIT), Earlier::Start);
+        assert_eq!(carol.room.earlier(1, NOW, WAIT), Earlier::None);
         // What it would write next names the join alone, as on both sides.
         assert_eq!(carol.room.to_write(NOW + S).parents, [id(&join)]);
     }
@@ -4641,6 +4644,107 @@ fn what_is_dated_before_the_chains_log_reaches_is_refused_as_history() {
     // request stays open; what could not be checked is refused and done with.
     let waiting = comes(THEN + 2 * S + 700, || Reads::NotYet);
     assert_eq!((&waiting.0, waiting.1), (&vec![3], Earlier::Arriving));
+}
+
+/// WHAT LIES BELOW AND COULD NOT BE CHECKED. The floor comes down to the
+/// lowest line that was taken; under it a peer gives lines dated before
+/// the chain's log of the room reaches. The page is told so in a word of
+/// its own, nothing is kept for them, and that peer is asked no lower:
+/// what lies under a line that could not be checked could not be checked
+/// either.
+#[test]
+fn where_what_lies_below_could_not_be_checked_the_page_is_told_so_and_the_peer_is_asked_no_lower() {
+    let (alice, mallory) = (who(1), who(4));
+    let at = |n: u16| THEN + n as u64 * S;
+    // The log reaches back to a time between the third line and the fourth.
+    let reach = at(3) + 500;
+    let gone = Writer {
+        standing: Standing {
+            member: false,
+            ..reads(&mallory, 0).standing
+        },
+        ..reads(&mallory, 0)
+    };
+    let read = |author: Account, _version: u32, at_ms: u64, _block: u32| match at_ms < reach {
+        true => Reads::BeyondReach,
+        false if author == mallory.account => Reads::Writer(gone.clone()),
+        false => Reads::Writer(reads(&alice, 0)),
+    };
+    let unchecked = Outcome::Left(Why::Unchecked);
+    let k = |made: &[RoomLine], n: usize| key(&made[n - 1]);
+    // SIX LINES OF ONE MEMBER, a second apart. The peer made the room and holds them all.
+    let made: Vec<RoomLine> = (1..=6).map(|n| line(&alice, n, at(n), &[])).collect();
+    let mut peer = Device::new(64, true);
+    for line in &made {
+        peer.line(line, &reads(&alice, 0), History, NOW);
+    }
+    assert_eq!(peer.room.earlier(0, NOW, WAIT), Earlier::Start);
+    let mut asker = Device::new(64, false);
+    let first = asker.room.ask(1, NOW, 10).unwrap();
+    let answer = peer.room.answer(&first, 0, NOW, WAIT).unwrap();
+    // (The peer says that the room starts with what it gave, which is true of it.)
+    assert!(answer.start && answer.lines.len() == 6);
+    let took = asker.room.take_answer(&first, &answer, 0, NOW, told(read));
+    asker.write(took.writes);
+    // Lines 6, 5 and 4 are taken, and the floor is at line 4. The three under them could not be checked,
+    // and THE PEER IS ASKED NO LOWER, though the lowest line it gave is not held.
+    assert_eq!(took.lines, [vec![KEPT; 3], vec![unchecked; 3]].concat());
+    assert_eq!((took.more, asker.head().floor), (None, Some(k(&made, 4))));
+    // The floor came down, so what lies below it is asked once more, of every peer.
+    assert_eq!(asker.room.earlier(1, NOW, WAIT), Earlier::More);
+    let below = asker.room.ask(1, NOW, 10).unwrap();
+    assert_eq!(below, asks(&[], Some((None, k(&made, 4))), 10));
+    let answer = peer.room.answer(&below, 0, NOW, WAIT).unwrap();
+    let rows = asker.stored();
+    let took = asker.room.take_answer(&below, &answer, 0, NOW, told(read));
+    assert_eq!((&took.lines, &took.more), (&vec![unchecked; 3], &None));
+    asker.write(took.writes);
+    // NOTHING IS KEPT OF IT, the floor stands, and THE PAGE IS TOLD IN A WORD OF ITS OWN: not that the room
+    // starts here (its peer said so), and not that nothing was given.
+    assert_eq!((asker.stored(), asker.shown(NOW)), (rows, vec![4, 5, 6]));
+    assert_eq!(asker.room.earlier(1, NOW, WAIT), Earlier::Unchecked);
+    assert_eq!(asker.room.ask(1, NOW, 10), None);
+    // A PEER THAT COMES is asked once, like any other: it may have what can be checked.
+    asker.room.peer_came(1);
+    assert_eq!(asker.room.earlier(2, NOW, WAIT), Earlier::More);
+    assert_eq!(asker.room.ask(2, NOW, 10), Some(below.clone()));
+
+    // FOLLOWED DOWN TO IT. Lines 4 and 5 are of a writer that has left the room since: the judge drops
+    // them, and the peer that gave them is asked for what lies under them, by itself. What it gives there
+    // could not be checked: it is asked no lower, and the page is told the same word.
+    let mut made = made;
+    for n in [4, 5] {
+        made[n - 1] = line(&mallory, n as u16, at(n as u16), &[]);
+    }
+    let mut peer = Device::new(64, true);
+    for line in &made {
+        let by = if line.line.author == mallory.account { &mallory } else { &alice };
+        peer.line(line, &reads(by, 0), History, NOW);
+    }
+    let mut asker = Device::new(64, false);
+    let round = |asker: &mut Device, ask: &RoomAsk| {
+        let answer = peer.room.answer(ask, 0, NOW, WAIT).unwrap();
+        let took = asker.room.take_answer(ask, &answer, 0, NOW, told(read));
+        asker.write(took.writes);
+        (took.lines, took.more)
+    };
+    let not_member = Outcome::Dropped(Dropped::NotMember);
+    // Two lines an answer. The first: line 6 is taken and line 5 dropped; the peer is asked under line 5.
+    let first = asker.room.ask(1, NOW, 2).unwrap();
+    let under = |n: usize| Some(asks(&[], Some((None, k(&made, n))), 2));
+    assert_eq!(round(&mut asker, &first), (vec![KEPT, not_member], under(5)));
+    // What lies below the floor, of every peer: lines 5 and 4, dropped. That peer gave nothing, and is asked
+    // under line 4.
+    let below = asker.room.ask(1, NOW, 2).unwrap();
+    assert_eq!(Some(&below), under(6).as_ref());
+    assert_eq!(round(&mut asker, &below), (vec![not_member; 2], under(4)));
+    assert_eq!(asker.room.earlier(1, NOW, WAIT), Earlier::None);
+    // Under line 4: lines 3 and 2, which could not be checked. It is asked no lower, and is now counted as
+    // a peer that gave what could not be checked.
+    assert_eq!(round(&mut asker, &under(4).unwrap()), (vec![unchecked; 2], None));
+    assert_eq!(asker.room.earlier(1, NOW, WAIT), Earlier::Unchecked);
+    assert_eq!((asker.shown(NOW), asker.head().floor), (vec![6], Some(k(&made, 6))));
+    assert_eq!(asker.room.ask(1, NOW, 2), None);
 }
 
 // --------------------------------------------------------------- the work

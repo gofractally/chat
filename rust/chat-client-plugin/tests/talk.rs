@@ -375,7 +375,9 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     let (hers, his) = (page(&alice, &lobby, 0), page(&bob, &lobby, 1));
     assert_eq!(his.lines.len(), 150);
     assert_eq!(his.lines, hers.lines);
-    assert_eq!((hers.earlier, his.earlier), (Earlier::Start, Earlier::Start));
+    // She made the room, and reads where it starts. He is told that nothing earlier was given: that the
+    // room starts there is his peer's word, and no page reads a peer's word as the room's.
+    assert_eq!((hers.earlier, his.earlier), (Earlier::Start, Earlier::None));
     // An ask for a room that a device keeps nothing of is answered with nothing.
     let stranger = RoomAsk {
         room: room("elsewhere"),

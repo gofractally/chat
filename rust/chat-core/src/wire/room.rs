@@ -389,7 +389,9 @@ pub struct RoomAnswer {
     /// The answerer left out nothing it holds of what was asked.
     pub whole: bool,
     /// Nothing is earlier than what it gave: the room starts there. Said
-    /// only of a stretch with no `after`.
+    /// only of a stretch with no `after`, by a device that made the room.
+    /// One peer's word: the asker takes it for nothing
+    /// (`crate::room::Earlier`).
     pub start: bool,
 }
 

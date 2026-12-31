@@ -699,11 +699,14 @@ pub struct Asked {
     pub peers: u32,
     /// Of them: how many gave messages,
     pub gave: u32,
-    /// how many answered that they have none to give,
+    /// how many gave none: they have none to give, or say that nothing
+    /// is earlier (one peer's word, which is taken for no more than
+    /// that it gave nothing),
     pub empty: u32,
-    /// and how many answered that nothing is earlier: the oldest message
-    /// this device holds is the room's first.
-    pub start: u32,
+    /// and how many gave only what could not be checked: the lowest
+    /// message of what each gave is dated before the chain's log of the
+    /// room reaches, and so is everything under it.
+    pub unchecked: u32,
 }
 
 /// What a device knows of what lies before the oldest message it holds.
@@ -732,15 +735,22 @@ pub enum Earlier {
     More,
     /// A request is open.
     Arriving,
-    /// None is to be had now: no peer asked gave any (each had none, or the
-    /// wait ran out), or there is no peer to ask.
+    /// NOTHING EARLIER WAS GIVEN: no peer asked gave any (each had none,
+    /// or the wait ran out), or there is no peer to ask. A PEER THAT SAYS
+    /// THE ROOM STARTS HERE is one that gave nothing: any peer can say
+    /// that of any room, and a page is told no more for it than this.
     None,
-    /// The room starts here: a peer asked says nothing is earlier, or this
-    /// device made the room. Never while a named message is missing.
+    /// The room starts here: THIS DEVICE MADE THE ROOM. Never on a
+    /// peer's word, and never while a named message is missing.
     Start,
     /// This device keeps no more: it dropped what was here to stay within
     /// what it keeps, and no peer is asked for it.
     NotKept,
+    /// WHAT LIES BELOW WAS GIVEN AND COULD NOT BE CHECKED: it is dated
+    /// before the chain's log of the room reaches, so no device that
+    /// comes now takes it, from whatever peer. No peer asked gave a
+    /// message that was taken, and at least one gave such.
+    Unchecked,
 }
 
 /// The state of what lies before the oldest held message. `now_ms` and
@@ -754,13 +764,15 @@ pub enum Earlier {
 /// where there is no peer, else MORE. A request is open until every peer
 /// asked answered or the wait passed since it was made: ARRIVING. It is
 /// over: a peer gave messages, MORE (more may lie behind them); else a
-/// peer said nothing is earlier and nothing named is missing, START; else
-/// NONE.
+/// peer gave what could not be checked, UNCHECKED; else NONE.
 ///
-/// A NAMED MESSAGE THAT IS MISSING never lets START be said, whoever says
-/// that nothing is earlier: the line that names it is signed. Whether it
-/// can be had is found by asking, so by itself it is MORE and after a
-/// request that brought nothing NONE, as for any other.
+/// START IS SAID ON NO PEER'S WORD. A peer's answer that nothing is
+/// earlier cannot be checked by anything the device holds, and one peer
+/// can say it of any room: it is counted as an answer that gave nothing.
+/// And A NAMED MESSAGE THAT IS MISSING never lets START be said, of the
+/// device that made the room either: the line that names it is signed.
+/// Whether it can be had is found by asking, so by itself it is MORE and
+/// after a request that brought nothing NONE, as for any other.
 ///
 /// NONE is not for ever: the caller forgets the request when what the
 /// device holds changes or a peer comes that was not asked, and the state
@@ -782,15 +794,15 @@ pub fn earlier(known: &Before, now_ms: u64, wait_ms: u64) -> Earlier {
     let answered = asked
         .gave
         .saturating_add(asked.empty)
-        .saturating_add(asked.start);
+        .saturating_add(asked.unchecked);
     if answered < asked.peers && now_ms.saturating_sub(asked.at_ms) < wait_ms {
         return Earlier::Arriving;
     }
     if asked.gave > 0 {
         return Earlier::More;
     }
-    if asked.start > 0 && !known.missing {
-        return Earlier::Start;
+    if asked.unchecked > 0 {
+        return Earlier::Unchecked;
     }
     Earlier::None
 }

@@ -102,7 +102,15 @@
 //! told that something is missing above it, which is true. So a peer
 //! that gives lines nobody holds at a low place hides nothing that
 //! another peer has: the others are asked from the floor. With the edge
-//! set, or of a peer that is spent, nothing is asked so.
+//! set, or of a peer that is spent, nothing is asked so. AND NOT UNDER A
+//! LINE THAT COULD NOT BE CHECKED ([`Why::Unchecked`]): it is dated
+//! before the chain's log of the room reaches, by the caller's own
+//! reading of the chain, and so is everything under it. A peer whose
+//! lowest line is such is counted, for the request, as one that gave
+//! what could not be checked, and a page is told so
+//! (`crate::room::Earlier::Unchecked`). It is not remembered beyond the
+//! asking: each peer that comes is asked once for what lies below, and
+//! may have what can be checked where another gave only what cannot.
 //!
 //! WIPED ([`HeldRoom::wipe`]). When the chain says that an account is
 //! banned from the room, has left it or was removed, the caller says so
@@ -159,7 +167,10 @@
 //! it never held, each kind the newest first. No line after one that did
 //! not go in (for `most`, the counts or the frame), and no note after
 //! one that did not. WHOLE: nothing was left out. START: whole, of a
-//! range with no `after`, by a device whose own state is Start.
+//! range with no `after`, by a device whose own state is Start, which
+//! is a device that made the room. NO ASKER GOES BY IT: it is one
+//! peer's word, and an answer that brought nothing down is counted as
+//! one that gave nothing, whatever it says of the room's start.
 //!
 //! TAKING AN ANSWER ([`HeldRoom::take_answer`]). The caller hands the ask
 //! back with it, and says which peer gave it. ONLY AN ANSWER TO AN ASK
@@ -629,6 +640,9 @@ struct Open {
     peers: u32,
     /// Those of them that answered, or left: a bit each.
     answered: u64,
+    /// Of the ask for what lies below the floor: those of them that were
+    /// counted as having given nothing (`Asked::empty`).
+    none: u64,
 }
 
 impl Open {
@@ -637,6 +651,7 @@ impl Open {
             ask: ask.clone(),
             peers: peers.min(ROOM_ASK_PEERS),
             answered: 0,
+            none: 0,
         }
     }
 
@@ -1929,7 +1944,7 @@ impl HeldRoom {
                 peers: open.peers,
                 gave: 0,
                 empty: 0,
-                start: 0,
+                unchecked: 0,
             };
             self.asking.below = Some((open, asked));
         } else {
@@ -1978,7 +1993,7 @@ impl HeldRoom {
                     peers: open.peers,
                     gave: 0,
                     empty: 0,
-                    start: 0,
+                    unchecked: 0,
                 };
                 self.asking.below = Some((open, asked));
             }
@@ -2000,6 +2015,7 @@ impl HeldRoom {
         if let Some((open, asked)) = self.asking.below.as_mut() {
             if open.answered(from) {
                 asked.empty += 1;
+                open.none |= 1 << from;
             }
         }
         let others = [self.asking.gap.as_mut(), self.asking.since.as_mut()];
@@ -2416,26 +2432,39 @@ impl HeldRoom {
                 let names = |note: &RoomNote| note.note.what == RoomNoteWhat::Pin(Some(*id));
                 first && answer.notes.iter().any(names)
             };
-            let placed = answer.lines.iter().filter_map(|line| {
+            let placed = answer.lines.iter().enumerate().filter_map(|(n, line)| {
                 let id = room_line_id(&line.line).ok()?;
-                Some(RoomKey::of(&line.line, id))
+                Some((RoomKey::of(&line.line, id), n))
             });
-            let its_turn =
-                move |key: &RoomKey| range.holds(key) && !wanted(&key.id) && !pinned(&key.id);
-            placed.filter(its_turn).collect::<Vec<RoomKey>>()
+            let its_turn = move |(key, _): &(RoomKey, usize)| {
+                range.holds(key) && !wanted(&key.id) && !pinned(&key.id)
+            };
+            placed.filter(its_turn).collect::<Vec<(RoomKey, usize)>>()
         };
         if let Some(range) = from_floor.filter(|_| !unknown) {
-            for key in in_turn(range) {
+            for (key, _) in in_turn(range) {
                 if self.ids.get(&key.id) == Some(&key) {
                     self.reached(key);
                 }
             }
         }
+        // THE LOWEST LINE that an answer to an ask for what lies below
+        // gave in its turn; and whether it COULD NOT BE CHECKED. It is
+        // dated before the chain's log of the room reaches, then, by the
+        // caller's own reading: so is everything under it, whoever gives
+        // it, and nothing under it is asked of this peer.
+        let lowest = lower
+            .filter(|_| !unknown)
+            .and_then(|range| in_turn(range).into_iter().min());
+        let wall = lowest.is_some_and(|(_, n)| lines[n] == Outcome::Left(Why::Unchecked));
+        let lowest = lowest.map(|(key, _)| key);
         // COUNTED, once the caller knows of every writer in it: its peer
         // has answered this ask. For the request: as one that brought the
-        // floor down, or said where the room starts, or had nothing below
-        // (whatever else it brought).
+        // floor down, or gave only what could not be checked, or gave
+        // nothing below (whatever else it brought, and whatever it says
+        // of where the room starts: `Earlier::None`).
         if !unknown {
+            let bit = 1u64.checked_shl(from).unwrap_or(0);
             match kind {
                 Kind::Below => {
                     let came_down = self.floor != floor;
@@ -2443,10 +2472,25 @@ impl HeldRoom {
                         open.answered(from);
                         if came_down {
                             asked.gave += 1;
-                        } else if answer.start {
-                            asked.start += 1;
+                        } else if wall {
+                            asked.unchecked += 1;
                         } else {
                             asked.empty += 1;
+                            open.none |= bit;
+                        }
+                    }
+                }
+                // (This peer was followed down by itself to where nothing
+                // can be checked: of the request that stands it is one
+                // that gave such, and no longer one that gave nothing.)
+                Kind::Lower if wall => {
+                    let floor = self.floor.unwrap_or(RoomKey::LAST);
+                    if let Some((open, asked)) = self.asking.below.as_mut() {
+                        let stands = open.ask.range.is_some_and(|range| range.before == floor);
+                        if stands && open.none & bit != 0 {
+                            open.none &= !bit;
+                            asked.empty -= 1;
+                            asked.unchecked += 1;
                         }
                     }
                 }
@@ -2465,15 +2509,15 @@ impl HeldRoom {
         // ASKED DOWN TO: the lowest line that an answer to an ask for what
         // lies below gave in its turn is not held (the floor did not reach
         // it), or the ask was this peer's own. What lies below that line
-        // is asked of this peer, and of no other.
+        // is asked of this peer, and of no other. Not under a line that
+        // could not be checked.
         let mut lower_ask = None;
-        if let Some(range) = lower.filter(|_| !unknown) {
+        if lower.is_some() && !unknown {
             let asked_to = self.down.get(&from).and_then(|ask| ask.range);
-            let lowest = in_turn(range).into_iter().min();
             let on = lowest.filter(|lowest| {
                 let held = self.ids.get(&lowest.id) == Some(lowest);
                 let further = !asked_to.is_some_and(|asked| asked.before <= *lowest);
-                (own || !held) && further && self.edge.is_none() && !self.spent(from)
+                (own || !held) && !wall && further && self.edge.is_none() && !self.spent(from)
             });
             match on {
                 Some(lowest) => {
