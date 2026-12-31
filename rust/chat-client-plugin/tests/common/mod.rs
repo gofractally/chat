@@ -464,7 +464,28 @@ pub struct Host {
     /// THIS ACCOUNT SIGNS IN while the plugin waits for the next row it asked the store for (the
     /// host's `login` comes before that row).
     pub sign_in_at_read: Option<String>,
+    /// WHAT THE HOST DOES WITH A WRITE to this device's store, and the writes it holds unanswered
+    /// (`release_writes`).
+    pub writing: Writing,
+    held_writes: Vec<(u64, args::table_apply)>,
 }
+
+/// What a host does with a write to its device's store (`table_apply`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Writing {
+    /// It applies the write and says so.
+    #[default]
+    Done,
+    /// It applies nothing and answers that the write failed.
+    Fails,
+    /// It neither applies nor answers: the write is lost (a host that is going away).
+    Lost,
+    /// It keeps the write, not applied and not answered, until `release_writes`.
+    Held,
+}
+
+/// What a task of the plugin's own came to, once it has ended (`Host::begin_run`).
+pub type Running<T> = std::rc::Rc<std::cell::RefCell<Option<Result<T, String>>>>;
 
 /// What the host says where the node did not answer a query.
 pub const NO_ANSWER: &str = "host: the node did not answer";
@@ -517,6 +538,8 @@ impl Host {
             names_fail: None,
             names_short: false,
             sign_in_at_read: None,
+            writing: Writing::Done,
+            held_writes: Vec::new(),
         };
         broker::login(plugin, user, "chat", CHAIN_ID);
         host.serve(None);
@@ -710,7 +733,19 @@ impl Host {
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        match self.writing {
+                            Writing::Done => psio::to_pssz(&self.store.apply(&a.writes)),
+                            Writing::Fails => {
+                                let why = "host: the store took nothing of the write".to_string();
+                                broker::reply(plugin, id, ERROR, psio::to_pssz(&why));
+                                continue;
+                            }
+                            Writing::Lost => continue,
+                            Writing::Held => {
+                                self.held_writes.push((id, a));
+                                continue;
+                            }
+                        }
                     }
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
@@ -996,7 +1031,17 @@ impl Host {
         &mut self,
         job: impl std::future::Future<Output = psibase_client_plugin::Result<T>> + 'static,
     ) -> Result<T, String> {
-        let out = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let came = self.begin_run(job).borrow_mut().take();
+        came.expect("the plugin's task ended")
+    }
+
+    /// The same, without waiting for its end: what it came to is there once it has ended (a task that
+    /// waits for an answer the host holds has not).
+    pub fn begin_run<T: 'static>(
+        &mut self,
+        job: impl std::future::Future<Output = psibase_client_plugin::Result<T>> + 'static,
+    ) -> Running<T> {
+        let out: Running<T> = Default::default();
         let put = out.clone();
         psibase_client_plugin::spawn(async move {
             *put.borrow_mut() = Some(job.await.map_err(|error| error.to_string()));
@@ -1005,8 +1050,16 @@ impl Host {
         // (A task that was started runs when the runtime next looks.)
         broker::tick();
         self.serve(None);
-        let came = out.borrow_mut().take();
-        came.expect("the plugin's task ended")
+        out
+    }
+
+    /// The host applies the writes it held (`Writing::Held`), in their order, and answers each.
+    pub fn release_writes(&mut self) {
+        for (id, a) in std::mem::take(&mut self.held_writes) {
+            broker::reply(plugin, id, OK, psio::to_pssz(&self.store.apply(&a.writes)));
+        }
+        broker::tick();
+        self.serve(None);
     }
 
     /// The chain's events since the last delivery that this user may read, to the subscription. Whether any were sent.

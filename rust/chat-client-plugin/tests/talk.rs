@@ -14,7 +14,9 @@ use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
 use chat_core::{Id, Identity};
 use chat_wire::policy::{Policy, Settings};
-use common::{account, seed, Peer, World, CHAIN_ID};
+use common::{account, seed, Peer, World, Writing, CHAIN_ID};
+use std::future::Future;
+use std::task::{Context, Waker};
 
 /// The time of the test hosts' clock, and how long a request waits.
 const NOW: u64 = 1_700_000_000_000;
@@ -720,4 +722,144 @@ fn a_line_written_where_the_room_asks_for_work_carries_it() {
     let named = Start { block: 0, ..block };
     assert_eq!(take(&plain, Some(named)), (Outcome::Dropped(Dropped::NoWork), false));
     assert_eq!(texts(&page(&bob, &lobby, 0)), ["worked"]);
+}
+
+// ------------------------------------------ a write that does not come back
+
+/// What a device is handed with a line that comes as it is written.
+#[derive(Clone)]
+struct Coming {
+    name: RoomName,
+    line: RoomLine,
+    by: Writer,
+    now: u64,
+}
+
+fn coming(line: &RoomLine) -> Coming {
+    let (name, now) = (line.line.room.clone(), line.line.at_ms);
+    Coming {
+        by: reads("bob", &name, now),
+        line: line.clone(),
+        name,
+        now,
+    }
+}
+
+impl Coming {
+    /// The call that takes it, to be run on the device.
+    async fn take(self) -> psibase_client_plugin::Result<(Outcome, bool)> {
+        talk::take_line(&self.name, &self.line, &self.by, self.now).await
+    }
+}
+
+/// Alice's device keeps the lobby and has taken the first two of four
+/// lines of bob: they are in memory and in its rows.
+fn two_kept(world: &World) -> (Peer, RoomName, Vec<RoomLine>) {
+    let alice = world.member("alice");
+    let lobby = room("lobby");
+    assert!(opens(&alice, &lobby, 16, false));
+    let lines: Vec<RoomLine> = (1..=4u16).map(|n| line("bob", &lobby, n, &[])).collect();
+    for line in &lines[..2] {
+        assert_eq!(takes(&alice, line), (Outcome::Kept, true));
+    }
+    (alice, lobby, lines)
+}
+
+/// A WRITE THAT FAILS. The host takes nothing of a call's write and says
+/// so: the call fails, and the room in memory, which was ahead of its
+/// rows, is forgotten. The page reads what the rows say, and reads the
+/// same after the plugin starts again; and the line, when it comes
+/// again, is new to the device.
+#[test]
+fn after_a_write_that_fails_the_page_is_what_the_rows_say() {
+    let world = World::new();
+    let (alice, lobby, lines) = two_kept(&world);
+    let third = coming(&lines[2]);
+    let failed = alice.on({
+        let third = third.clone();
+        move |host| {
+            host.writing = Writing::Fails;
+            let took = host.run(third.take());
+            host.writing = Writing::Done;
+            took
+        }
+    });
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"]);
+    let alice = world.restart(alice);
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"]);
+    let again = alice.on(move |host| host.run(third.take()));
+    assert_eq!(again, Ok((Outcome::Kept, true)));
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2", "line 3"]);
+}
+
+/// A CALL DROPPED IN ITS WRITE. The call changed the room in memory and
+/// waits for its write; the request it served is withdrawn, and the
+/// runtime drops the call where it waits. The host, which is going
+/// away, applies nothing of the write. The room is forgotten from
+/// memory with the call, so the page reads what the rows say, and reads
+/// the same after the plugin starts again. (Once the room stayed in
+/// memory with a change that no row had: the page showed a line that
+/// was gone at the next start, and a delete so lost was "seen" when it
+/// came again, and never written.)
+#[test]
+fn after_a_call_dropped_in_its_write_the_page_is_what_the_rows_say() {
+    let world = World::new();
+    let (alice, lobby, lines) = two_kept(&world);
+    let third = coming(&lines[2]);
+    let waited = alice.on({
+        let third = third.clone();
+        move |host| {
+            host.writing = Writing::Lost;
+            let mut call = Box::pin(third.take());
+            let mut context = Context::from_waker(Waker::noop());
+            let waits = call.as_mut().poll(&mut context).is_pending();
+            drop(call);
+            // (The host comes to the write, and loses it.)
+            host.run(async { Ok(()) }).unwrap();
+            host.writing = Writing::Done;
+            waits
+        }
+    });
+    assert!(waited);
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"]);
+    let alice = world.restart(alice);
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"]);
+    let again = alice.on(move |host| host.run(third.take()));
+    assert_eq!(again, Ok((Outcome::Kept, true)));
+    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2", "line 3"]);
+}
+
+/// A CALL DROPPED WHILE IT WAITS FOR ITS TURN HOLDS UP NO OTHER CALL. One
+/// call has the turn and waits for its write, which the host holds. A
+/// second waits for its turn and a third behind it; the second is
+/// dropped there. When the first ends, the third takes its turn. (Once
+/// the end of a turn woke the first call in the queue alone: the one
+/// that was gone. The third then waited until some other call came.)
+#[test]
+fn a_call_dropped_while_it_waits_for_its_turn_holds_up_no_other_call() {
+    let world = World::new();
+    let (alice, lobby, lines) = two_kept(&world);
+    let (third, fourth) = (coming(&lines[2]), coming(&lines[3]));
+    let gone = coming(&line("bob", &lobby, 9, &[]));
+    let ended = alice.on(move |host| {
+        host.writing = Writing::Held;
+        let first = host.begin_run(third.take());
+        let mut second = Box::pin(gone.take());
+        let mut context = Context::from_waker(Waker::noop());
+        let waits = second.as_mut().poll(&mut context).is_pending();
+        let last = host.begin_run(fourth.take());
+        let none_ended = first.borrow().is_none() && last.borrow().is_none();
+        drop(second);
+        host.writing = Writing::Done;
+        host.release_writes();
+        let ended = (first.borrow_mut().take(), last.borrow_mut().take());
+        (waits, none_ended, ended)
+    });
+    let kept = Some(Ok((Outcome::Kept, true)));
+    assert_eq!(ended, (true, true, (kept.clone(), kept)));
+    assert_eq!(
+        texts(&page(&alice, &lobby, 0)),
+        ["line 1", "line 2", "line 3", "line 4"]
+    );
 }

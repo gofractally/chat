@@ -13,11 +13,18 @@
 //!   keeps and two. What one call says to write is written together, or
 //!   not at all ([`Batch`]).
 //! - MEMORY. A room that was read stays in memory; the store is what is
-//!   true. If a write fails the room is forgotten here and read again.
+//!   true. A CALL THAT CHANGED A ROOM IN MEMORY AND DID NOT SEE ITS
+//!   WRITE COME BACK forgets the room here, and the next call reads it
+//!   again from its rows: the write failed, or the call itself was
+//!   dropped where it waited (the runtime drops the task of a request
+//!   that is withdrawn). The host serves what a plugin asks of its store
+//!   in the order it was asked, so the rows read then are those after
+//!   that write, whether it was applied or not.
 //! - ONE CALL AT A TIME changes a room: a call that changes one waits
 //!   for its turn, so the rows of two calls are written in the order the
-//!   value changed. (A turn is given on when its holder is done: nothing
-//!   waits by a clock.)
+//!   value changed. (A turn is given on when its holder is done, or is
+//!   dropped: every call that waits is woken then, and nothing waits by
+//!   a clock.)
 //!
 //! WHAT THE CHAIN SAYS OF A WRITER IS HANDED IN ([`Writer`]: its key row,
 //! its standing, the room's settings for the line's time). Nothing here
@@ -85,12 +92,18 @@ thread_local! {
 }
 
 /// The turn of one call that changes a room: given on when it is dropped.
+/// EVERY CALL THAT WAITS IS WOKEN THEN, in the order they came, and each
+/// takes the turn or waits again. (A call that was dropped where it
+/// waited is woken to no effect. Were only the first in the queue woken
+/// and that one gone, the calls behind it would wait until some other
+/// call happened to end a turn.)
 struct Turn(());
 
 impl Drop for Turn {
     fn drop(&mut self) {
         let _ = CHANGING.try_with(|changing| changing.set(false));
-        if let Ok(Some(next)) = WAITING.try_with(|waiting| waiting.borrow_mut().pop_front()) {
+        let waiting = WAITING.try_with(|waiting| std::mem::take(&mut *waiting.borrow_mut()));
+        for next in waiting.unwrap_or_default() {
             next.wake();
         }
     }
@@ -209,24 +222,51 @@ async fn look<R>(room: &RoomName, read: impl FnOnce(&mut HeldRoom) -> R) -> Resu
     look_if(room, read).await?.ok_or_else(none)
 }
 
+/// A room in memory that MAY BE AHEAD OF ITS ROWS: a call is changing it,
+/// and its write has not come back. Dropped before it has (the write
+/// failed, or the call was dropped where it waited), this forgets the
+/// room from memory: the next call reads it again from its rows, which
+/// are what is true.
+struct Ahead<'a> {
+    room: &'a RoomName,
+    written: bool,
+}
+
+impl Drop for Ahead<'_> {
+    fn drop(&mut self) {
+        if self.written {
+            return;
+        }
+        let _ = ROOMS.try_with(|rooms| {
+            if let Ok(mut rooms) = rooms.try_borrow_mut() {
+                rooms.remove(self.room);
+            }
+        });
+    }
+}
+
 /// A call that changes a room: the value changes, and what it says to
-/// write is written before the call's answer is given.
+/// write is written before the call's answer is given. Unless the write
+/// came back, the room is forgotten from memory ([`Ahead`]) before the
+/// turn is given on.
 async fn change<R>(room: &RoomName, call: impl FnOnce(&mut HeldRoom) -> (R, Writes)) -> Result<R> {
     let identity = identity()?;
     let _turn = Wait.await;
     if !load(&identity, room).await? {
         return Err(none());
     }
+    // (Made after the turn, so dropped before it.)
+    let mut ahead = Ahead {
+        room,
+        written: false,
+    };
     let (answer, writes) = ROOMS.with(|rooms| {
         let mut rooms = rooms.borrow_mut();
         Ok::<_, Error>(call(rooms.get_mut(room).ok_or_else(none)?))
     })?;
-    let written = write(&identity, room, writes).await;
-    if written.is_err() {
-        // (What is in memory is ahead of the rows: it is read again.)
-        ROOMS.with(|rooms| rooms.borrow_mut().remove(room));
-    }
-    written.map(|()| answer)
+    write(&identity, room, writes).await?;
+    ahead.written = true;
+    Ok(answer)
 }
 
 // -------------------------------------------------------------- the calls
