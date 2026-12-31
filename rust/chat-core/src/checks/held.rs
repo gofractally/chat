@@ -6281,12 +6281,32 @@ fn the_answers_a_peer_is_given_bring_it_a_room_of_long_lines_whole() {
 
 // --------------------------------------------- how often a peer is asked
 
-/// One line of an account that is no member, `n` seconds before
-/// everything: an answer that the judge drops whole.
+/// One line that NOBODY SIGNED, in the name of who(2), `n` seconds
+/// before everything: an answer that the judge drops whole. (A peer
+/// needs no key to give such a line and to be asked on below it: it
+/// costs its giver nothing. A signed line of an account that is no
+/// member leads a device down the same way: the check of the low place,
+/// above, gives one.)
 fn junk(n: u32) -> RoomAnswer {
-    let at = THEN - 3600 * S - n as u64 * S;
+    let mut nonce = [0; 16];
+    nonce[..4].copy_from_slice(&n.to_le_bytes());
+    let line = RoomLineSigned {
+        room: lobby().clone(),
+        nonce,
+        author: who(2).account,
+        author_version: 1,
+        at_ms: THEN - 3600 * S - n as u64 * S,
+        tick: 0,
+        expire: 0,
+        reaction: 0,
+        parents: vec![],
+        work: RoomWork::default(),
+        text: n.to_string(),
+        reply_to: None,
+        image: None,
+    };
     RoomAnswer {
-        lines: vec![line(&who(2), (n % 60_000) as u16, at, &[])],
+        lines: vec![RoomLine { line, sig: [0; 64] }],
         ..nothing(false)
     }
 }
@@ -6300,7 +6320,8 @@ impl Device {
         loop {
             let answer = junk(start + followed);
             let took = self.room.take_answer(&ask, &answer, from, now, told(after_leaving));
-            assert_eq!(took.lines, [Outcome::Dropped(Dropped::NotMember)], "{followed}");
+            let unsigned = Dropped::Unsigned(ClearError::BadSignature);
+            assert_eq!(took.lines, [Outcome::Dropped(unsigned)], "{followed}");
             assert!(took.writes.put.is_empty() && took.writes.drop.is_empty(), "{followed}");
             let Some(lower) = took.more else {
                 return (followed, ask);
