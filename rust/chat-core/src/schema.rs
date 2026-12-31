@@ -188,6 +188,10 @@ pub enum Refused {
     Message(MessageError),
     /// A type that does not come by this carrier.
     WrongCarrier(&'static str),
+    /// By a room's carrier, and not the bytes that its record packs to:
+    /// members were added at an end, or it is another form of the same
+    /// record.
+    NotAsPacked,
 }
 
 /// The bytes the app's site serves at `/message-schema`.
@@ -220,6 +224,21 @@ pub fn open(carrier: Carrier, bytes: &[u8]) -> Result<(ChatWire, Option<u64>), R
         return Err(Refused::Message(MessageError::NotACall(
             message.name().to_string(),
         )));
+    }
+    // A ROOM'S RECORDS HAVE ONE FORM ON THE WIRE. The reader takes a
+    // record with members added at its end and drops them, so one signed
+    // line could come in many forms, each with the same id and a good
+    // signature. What a room's carrier brings is, byte for byte, the
+    // envelope that its record packs to, or it is refused: nothing that
+    // keeps, counts or passes on bytes as they came is handed padding.
+    if carrier == Carrier::Room {
+        let again = match id {
+            Some(id) => message.pack_call(id),
+            None => message.pack(),
+        };
+        if again.ok().as_deref() != Some(bytes) {
+            return Err(Refused::NotAsPacked);
+        }
     }
     Ok((message, id))
 }

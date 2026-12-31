@@ -7,6 +7,11 @@
 //!
 //! Every record is pssz (psio derives). An account is its number (`u64`),
 //! which packs exactly as the chain's `AccountNumber` does.
+//!
+//! One module is of another kind: [`answers`], the texts a client asks
+//! Chat's query service and the reading of its answers, which reach a
+//! client as the JSON of a GraphQL response. It is here because the
+//! client plugin and the service's tests both use it.
 
 /// An account, as its number.
 pub type Account = u64;
@@ -23,6 +28,10 @@ pub type Account = u64;
 /// it are the network's own name and logo (read from Branding when shown):
 /// the row's `title` and `picture` are stored and not shown.
 pub const DEFAULT_ROOM: &str = "everyone";
+
+pub mod answers;
+pub mod keys;
+pub mod policy;
 
 /// The bounds of the service's inputs and what it keeps.
 pub mod limits {

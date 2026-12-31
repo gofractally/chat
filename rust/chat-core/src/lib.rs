@@ -16,6 +16,7 @@ pub mod call;
 pub mod clear;
 pub mod conv;
 pub mod group;
+pub mod held;
 pub mod hello;
 pub mod keys;
 pub mod label;
@@ -29,6 +30,7 @@ pub mod seal;
 pub mod state;
 pub mod store;
 pub mod wire;
+pub mod work;
 
 pub use keys::{Identity, PinnedKey, PublicKeys};
 pub use wire::Account;

@@ -2,7 +2,8 @@
 //!
 //! The app's whole client side, the same bytes under any client.
 //!
-//! - [`answers`]: the one module of query text and answer parsing.
+//! - `chat_wire::answers`: the one module of query text and answer
+//!   parsing. It is the wire crate's, which the service's tests use too.
 //! - [`badge`]: what waits for the person, for the app's icon: the count and the notices.
 //! - [`store`]: the sealed tables on the device.
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
@@ -11,12 +12,12 @@
 //! - [`own`]: what two devices of one account hold, so that each asks the other for what it lacks.
 //! - [`query`]: the live schema, answered from what the engine holds in memory.
 //! - [`live`]: when an open live query is answered again.
+//! - [`talk`]: what the device keeps of the messages of public rooms.
 //! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
 
 pub use chat_client_api as api;
 use chat_client_api::statement;
 
-pub mod answers;
 pub mod badge;
 pub mod carrier;
 pub mod direct;
@@ -26,6 +27,7 @@ pub mod own;
 pub mod query;
 pub mod rand;
 pub mod store;
+pub mod talk;
 mod veil;
 
 use api::ApiHandler;
@@ -719,6 +721,7 @@ impl ApiHandler for Chat {
             return Err(Error::new("only the broker signs a plugin in"));
         }
         rooms::clear_pending();
+        talk::forget();
         if with(|core| core.user != user) {
             per_contact::reset();
         }
@@ -1843,7 +1846,7 @@ mod calls;
 psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag, api::rooms::api::Tag, api::events::api::Tag, civility::api::Tag, civility::events::api::Tag, contact_settings::api::Tag],
-    tables: [contact_settings::Stored, store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
+    tables: [contact_settings::Stored, store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic, store::Talk],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         if matches!(
             m.method.as_str(),

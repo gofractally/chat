@@ -40,20 +40,23 @@ pub enum ClearError {
     Stale,
     /// Not the answer to that knock.
     WrongKnock,
-    /// A room's name or a line's text that is not allowed.
+    /// What may not be a room's record: a name that is none; or a line
+    /// with too long a text, with more than two named lines, one of them
+    /// twice or out of order, or with a reaction or an image that may not
+    /// be.
     Malformed,
 }
 
 fn knock_digest(knock: &KnockSigned) -> [u8; 32] {
     digest(
-        DOMAIN_KNOCK,
+        crate::label::Label::Knock,
         &wire::pack(knock).expect("a KnockSigned is fixed-size"),
     )
 }
 
 fn welcome_digest(welcome: &WelcomeSigned) -> [u8; 32] {
     digest(
-        DOMAIN_WELCOME,
+        crate::label::Label::Welcome,
         &wire::pack(welcome).expect("a WelcomeSigned is fixed-size"),
     )
 }

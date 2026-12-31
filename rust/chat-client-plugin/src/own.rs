@@ -34,13 +34,13 @@
 use crate::engine::{self, with};
 use crate::store::{self, code, CHUNK};
 use chat_core::keys::digest;
+use chat_core::label::Label;
 use chat_core::state::entry_digest;
 use chat_core::wire::{self, Body, GroupOps, GroupPicture, Message, Space, What};
 use chat_core::{Id, Identity};
 use psibase_client_plugin::{self as pcp, Result};
 use std::collections::BTreeSet;
 
-const DOMAIN_HEAD: &[u8] = b"psibase chat/1/grouphead";
 
 fn first16(hash: [u8; 32]) -> Id {
     let mut id = [0u8; 16];
@@ -50,7 +50,7 @@ fn first16(hash: [u8; 32]) -> Id {
 
 /// The id a group is reconciled by: of the group and the head of its log.
 fn group_id(conv: &Id, head: &[u8; 32]) -> Id {
-    first16(digest(DOMAIN_HEAD, &[&conv[..], &head[..]].concat()))
+    first16(digest(Label::GroupHead, &[&conv[..], &head[..]].concat()))
 }
 
 fn groups() -> Vec<(Id, Id)> {

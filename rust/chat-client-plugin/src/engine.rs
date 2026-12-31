@@ -14,7 +14,7 @@
 //! is asked. Vault's app statements are part of accepting or sealing a private
 //! message, so they are serialized with that message's state change.
 
-use crate::answers::{self, KeyRow, Known};
+use chat_wire::answers::{self, KeyRow, Known};
 use crate::carrier::{self, Carried, Route};
 use crate::direct;
 use crate::rand;
@@ -1474,7 +1474,7 @@ pub enum Source {
 }
 
 /// What the digest of a handled mail's bytes is made under ([`Core::handled`]).
-const HANDLED: &[u8] = b"psibase chat/1/handled";
+const HANDLED: chat_core::label::Label = chat_core::label::Label::Handled;
 
 /// One envelope that came by the chain's mailbox: `mail` is its id in the
 /// inbox (none: it is not there, a call handed it in). It is placed, and
@@ -1587,6 +1587,9 @@ async fn place_inner(
         }
         Err(schema::Refused::Message(_)) => {
             return Ok(Placed::Dropped("not an envelope of Chat's message schema"))
+        }
+        Err(schema::Refused::NotAsPacked) => {
+            return Ok(Placed::Dropped("not the bytes its record packs to"))
         }
     };
     if sealed.suite != wire::SUITE_P256 {
@@ -2502,7 +2505,10 @@ pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
 /// Operations of the user's own that a fork dropped are issued again, once.
 async fn reissue(identity: &Identity, conv: &Id, redo: Vec<What>) -> Result<()> {
     for what in redo {
-        let mark = chat_core::keys::digest(conv, &psio::to_pssz(&what));
+        let mark = chat_core::keys::digest(
+            chat_core::label::Label::Reissued,
+            &[&conv[..], &psio::to_pssz(&what)[..]].concat(),
+        );
         if !with(|core| core.reissued.insert(mark)) {
             continue;
         }
@@ -4035,7 +4041,7 @@ pub async fn call_log(identity: &Identity, conv: &Id, call: &Id, log: wire::Call
     };
     // Do not accept an arbitrary sender's call identifier as the key of
     // a message. Include the sender and a separate domain for local rows.
-    let key = chat_core::keys::digest(b"psibase chat/1/local-call", &store::pack(&(*conv, *call, log.from)));
+    let key = chat_core::keys::digest(chat_core::label::Label::LocalCall, &store::pack(&(*conv, *call, log.from)));
     let id: Id = key[..16].try_into().unwrap();
     if store::get::<store::Loc>(identity, &store::key_loc(conv, &id)).await?.is_some() {
         return Ok(());

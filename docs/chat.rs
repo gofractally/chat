@@ -1,13 +1,13 @@
 // PsiDE API annotations. Names and fields are checked against the compiled ABI.
 
-/// Create the network room everyone if absent. Further calls preserve the existing room, including its administrators and settings.
+/// Create the network room everyone if absent, together with its policy record. Further calls preserve the existing room, including its administrators and settings.
 /// @action init
 /// @auth Only the Chat service account.
 /// @emits RoomChanged on first creation.
 /// @return No return value. Invalid requests abort the action.
 fn init() {}
 
-/// Publish or rotate the sender's two public keys atomically. A successful write increments the version. Clients must validate points before use. Never submit private keys or a seed.
+/// Publish or rotate the sender's two public keys atomically. A successful write increments the version and keeps the replaced keys in the same record as an earlier version. The eight newest versions are kept and the oldest is dropped. Clients must validate points before use. Never submit private keys or a seed.
 /// @action setKeys
 /// @param expectVersion Current on-chain version, or 0 on first publication. A stale version rejects the update.
 /// @param encKey Encryption public key, 33 compressed P-256 bytes beginning with 02 or 03.
@@ -53,7 +53,7 @@ fn sweep() {}
 /// @return No return value. Invalid requests abort the action.
 fn signal() {}
 
-/// Register a public room and make the sender its creator, first administrator and first member. A closed name is reusable only after all old memberships and bans are removed.
+/// Register a public room and make the sender its creator, first administrator and first member. Its policy record starts at the creation block with default settings and the creator in the only seat. A closed name is reusable only after all old memberships and bans are removed.
 /// @action createRoom
 /// @param name Unused name of 3 to 32 lowercase ASCII letters, digits or hyphens. Start with a letter. No trailing or doubled hyphen. The name everyone is reserved.
 /// @param title Single line of 1 to 64 UTF-8 bytes.
@@ -80,7 +80,7 @@ fn createRoom() {}
 /// @return No return value. Invalid requests abort the action.
 fn editRoom() {}
 
-/// Replace the full administrator list. The creator stays on it until ownership changes.
+/// Replace the full administrator list. The creator stays on it until ownership changes. A changed set of administrators takes one place in the room's policy log, however many seats it gives and takes, and is rejected when no place is free in the current 24 hours (see setTalkPolicy). Reordering the same administrators takes none.
 /// @action setAdmins
 /// @param name Exact room name in the registry.
 /// @param admins One to 16 distinct members including the creator. The everyone room has no member rows and permits any accounts.
@@ -98,7 +98,7 @@ fn setAdmins() {}
 /// @return No return value. Invalid requests abort the action.
 fn handOver() {}
 
-/// Add the sender to a public room. A repeated join is rejected. Everyone already belongs to the network room.
+/// Add the sender to a public room and record the block time of joining. A repeated join is rejected. Everyone already belongs to the network room.
 /// @action joinRoom
 /// @param name Open room other than everyone.
 /// @auth A nonmember with Chat keys who is not banned.
@@ -106,7 +106,7 @@ fn handOver() {}
 /// @return No return value. Invalid requests abort the action.
 fn joinRoom() {}
 
-/// Remove the sender's membership and administrator role if held. A creator must first transfer control or close the room.
+/// Remove the sender's membership and administrator role if held. An administrator's departure gives up its seat, which takes one place in the room's policy log and is rejected while no place is free for it (see setTalkPolicy). A creator must first transfer control or close the room.
 /// @action leaveRoom
 /// @param name Joined room other than everyone.
 /// @auth A member other than the creator.
@@ -132,13 +132,27 @@ fn ban() {}
 /// @return No return value. Invalid requests abort the action.
 fn unban() {}
 
-/// Hide the room and its lists immediately. Deletes up to 64 membership and ban rows, members first. Use sweepRoom for any remainder.
+/// Hide the room and its lists immediately. Deletes the room's policy record and up to 64 membership and ban rows, members first. Use sweepRoom for any remainder. A room created later under the same name starts a new policy log.
 /// @action closeRoom
 /// @param name Open room other than everyone.
 /// @auth Only the current room creator.
 /// @emits RoomChanged announces closure.
 /// @return No return value. Invalid requests abort the action.
 fn closeRoom() {}
+
+/// Set the rules a public room applies to its members' messages. Messages are never stored on chain. Each device checks them against this record as it stood at the message's own date. A change of adminsOnly, wait or timer takes one place in the room's log of 64 changes. At most 8 places are taken in any 24 hours, and at most 4 of them by an administrator other than the creator. The interval takes no place and is never rejected for that reason. Settings already in force change nothing.
+/// @action setTalkPolicy
+/// @param name Exact room name in the registry.
+/// @param adminsOnly True when only administrators write messages. A member can still take back its own message.
+/// @param wait Seconds a new member waits after joining before it writes, at most 30 days. Zero for none.
+/// @param timer Seconds after which a message ends. Zero for never.
+/// @param effort Proof-of-work bits asked of each message. Must be 0 until work is switched on.
+/// @param every Milliseconds between one writer's messages after a burst of ten, at most one hour. Zero means one second.
+/// @auth A current room administrator.
+/// @emits RoomChanged repeats the public room record so that holders of the room read its policy again. Nothing is emitted when nothing changed.
+/// @example {"name":"project-room","adminsOnly":false,"wait":30,"timer":0,"effort":0,"every":1000}
+/// @return No return value. Invalid requests abort the action.
+fn setTalkPolicy() {}
 
 /// Remove remaining member and ban rows after closure. Repeat until the name can be reused. An open room cannot be swept.
 /// @action sweepRoom
@@ -236,14 +250,23 @@ fn dropAppPost() {}
 /// @type AccountNumber
 struct AccountNumber;
 
-/// Latest public key directory entry for one account.
+/// Public key directory entry for one account: the keys in force and the versions they replaced.
 /// @type Keys
 /// @field account Key owner.
 /// @field version Increments from 1 on each successful publication.
 /// @field enc_key Compressed P-256 encryption public key.
 /// @field sign_key Compressed P-256 signing public key.
 /// @field set_at Publication block time in seconds.
+/// @field earlier Up to seven replaced versions, oldest first. A public room message names the version that signed it and is checked against that version.
 struct Keys;
+
+/// One replaced version of an account's keys, exactly as its record published it.
+/// @type KeyRow
+/// @field version Version number of these keys.
+/// @field enc_key Compressed P-256 encryption public key.
+/// @field sign_key Compressed P-256 signing public key.
+/// @field set_at Publication block time in seconds. The next version's time is when these keys were replaced, and they sign nothing dated from then on.
+struct KeyRow;
 
 /// Singleton sequence for mail delivery.
 /// @type Counter
@@ -292,7 +315,54 @@ struct Room;
 /// @type Member
 /// @field room Exact room name in the registry.
 /// @field account Member account.
+/// @field joined Block time of joining in seconds. A room's wait counts from it. Leaving and joining again sets a new time.
 struct Member;
+
+/// A public room's rules for its members' messages. Created with the room and removed when it closes.
+/// @type TalkPolicy
+/// @field room Exact room name in the registry.
+/// @field policy Settings in force, administrator seats and the log of their changes.
+struct TalkPolicy;
+
+/// Rules of one room with a bounded history, so that a message is checked against what applied at its own date.
+/// @type Policy
+/// @field since_ms Time the log reaches back to, in milliseconds. A message dated earlier cannot be checked and is refused by devices that arrive later.
+/// @field base Settings in force at that time.
+/// @field seats Administrator seats held at that time, at most 16.
+/// @field log Up to 64 later changes, oldest first. One more folds the oldest into base and seats and moves since_ms forward.
+/// @field every_ms Current interval of a writer's rate in milliseconds. Zero means one second. Never logged.
+struct Policy;
+
+/// Room settings recorded in the policy log.
+/// @type Settings
+/// @field admins_only True when only administrators write messages.
+/// @field wait_s Seconds a new member waits after joining before it writes.
+/// @field timer_s Seconds after which a message ends. Zero for never.
+/// @field effort Proof-of-work bits asked of each message. Always 0 until work is switched on.
+struct Settings;
+
+/// One administrator seat.
+/// @type Seat
+/// @field account Seat holder.
+/// @field rights Bit set of rights. Every administrator currently holds all of them.
+struct Seat;
+
+/// Complete seat list after one change.
+/// @type Seats
+/// @field seats Every seat in account order, at most 16.
+struct Seats;
+
+/// One logged change and the time it took effect.
+/// @type Entry
+/// @field at_ms Block time of the change in milliseconds.
+/// @field what The new settings or the new seat list.
+struct Entry;
+
+/// What one logged change replaced. Exactly one of the two.
+/// @type Change
+/// @field Settings Settings in force from then on.
+/// @field Seats Every seat held from then on. One call that gives and takes several seats is one change.
+struct Change;
 
 /// One active exclusion from a room.
 /// @type Ban

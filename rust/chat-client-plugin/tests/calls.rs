@@ -73,11 +73,11 @@ fn sdp(what: &str, fp: &[u8; 32]) -> String {
 }
 
 fn cert(leg: &str, node: usize) -> [u8; 32] {
-    chat_core::keys::digest(leg.as_bytes(), &[node as u8])
+    chat_core::keys::hash(&[leg.as_bytes(), &[node as u8]].concat())
 }
 
 fn fingerprint(cid: &str, node: usize) -> Vec<u8> {
-    chat_core::keys::digest(cid.as_bytes(), &[node as u8]).to_vec()
+    chat_core::keys::hash(&[cid.as_bytes(), &[node as u8]].concat()).to_vec()
 }
 
 impl<'a> Net<'a> {

@@ -164,10 +164,12 @@ pub fn valid_key(key: &Key) -> bool {
     (key[0] == 2 || key[0] == 3) && PublicKey::from_sec1_bytes(key).is_ok()
 }
 
-/// SHA-256 of a domain label followed by the bytes.
-pub fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(domain);
-    h.update(bytes);
-    h.finalize().into()
+/// SHA-256 of a label of the table and then the bytes: the one labelled
+/// digest there is (`crate::label`).
+pub use crate::label::digest;
+
+/// SHA-256 of the bytes and nothing else: A HASH WITH NO LABEL, for a
+/// content's hash and for what binds a header. Nothing signs one.
+pub fn hash(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }

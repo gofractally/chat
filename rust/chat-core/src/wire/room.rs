@@ -37,6 +37,10 @@ pub const ROOM_RATE_BURST: u64 = 10;
 pub const ROOM_RATE_EVERY_MS: u64 = 1000;
 /// The longest interval a room may set: an hour.
 pub const MAX_ROOM_RATE_EVERY_MS: u64 = 3_600_000;
+/// Where a room asks for work: the block a line's work starts from was
+/// made no longer than this before the line's own time (ten minutes). So
+/// the work of a line is done within this of its date, and not ahead.
+pub const ROOM_WORK_WINDOW_MS: u64 = 600_000;
 /// The ids an ask for a room's earlier messages names (`RoomAsk::wanted`).
 pub const MAX_ROOM_WANTED: usize = 64;
 /// The lines and the notes of one answer to such an ask, and the most
@@ -47,9 +51,14 @@ pub const MAX_ROOM_WANTED: usize = 64;
 pub const MAX_ANSWER_LINES: usize = 64;
 pub const MAX_ANSWER_NOTES: usize = 65;
 pub const MAX_ROOM_ANSWER: usize = MAX_FRAME - 64;
-/// The slots a device keeps of a room, and as many marks, unless its
-/// caller says another number (`crate::held`).
+/// The slots a device keeps of a room, and as many marks of each of
+/// their two sets, unless its caller says a smaller number: NO ROOM IS
+/// KEPT LARGER (`crate::held`, which holds what it is handed to this).
 pub const ROOM_KEEP: u32 = 2000;
+/// The highest number a row of a kept room can have: a row a slot, a
+/// row a mark of each of the two sets, and the two that a call puts
+/// before it drops others.
+pub const ROOM_ROWS: u32 = 3 * ROOM_KEEP + 2;
 /// The writers of a room a device keeps a rate for at once.
 pub const ROOM_RATES: usize = 4096;
 /// The peers whose answers a held room counts for one asking
@@ -67,6 +76,22 @@ pub const ROOM_ASK_PEERS: u32 = 64;
 /// is asked no more.
 pub const ROOM_NOTE_PAGES: u32 =
     (2 * ROOM_KEEP + MAX_ANSWER_NOTES as u32) / MAX_ANSWER_NOTES as u32;
+/// The fewest lines a full answer holds: lines of the largest size
+/// (`MAX_ROOM_LINE`). 7, where an answer of short lines holds
+/// `MAX_ANSWER_LINES`.
+pub const MIN_ANSWER_LINES: u32 = (MAX_ROOM_ANSWER / MAX_ROOM_LINE) as u32;
+
+/// THE ANSWERS ONE PEER IS GIVEN BETWEEN TWO OF ITS COMINGS by a device
+/// that keeps `keep` (`crate::held`): as many as give it every line the
+/// device keeps where each answer holds no more than a full answer of
+/// the largest lines does, and a round's worth, which give it every
+/// note. A peer that asks on after those is making work, and is refused
+/// until it comes again. (Counted by the `MAX_ANSWER_LINES` of an
+/// answer of short lines, a peer that asks for a room of long lines
+/// would be refused with a part of it.)
+pub const fn room_answers(keep: u32) -> u32 {
+    keep.div_ceil(MIN_ANSWER_LINES) + ROOM_NOTE_PAGES
+}
 
 // ----------------------------------------------------------------- records
 
@@ -123,8 +148,10 @@ pub struct RoomImage {
     pub mime: String,
 }
 
-/// The work a line carries where its room asks for work (`crate::work`).
-/// Both zero where the room asks for none.
+/// The work a line carries where its room asks for work: the block it
+/// began from and the number found (`crate::work`; what the judge asks of
+/// them: `crate::room`). Where the room asks for none nobody reads them,
+/// and nothing asks that they be zero.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
 )]
@@ -383,7 +410,9 @@ pub struct RoomAnswer {
     /// The answerer left out nothing it holds of what was asked.
     pub whole: bool,
     /// Nothing is earlier than what it gave: the room starts there. Said
-    /// only of a stretch with no `after`.
+    /// only of a stretch with no `after`, by a device that made the room.
+    /// One peer's word: the asker takes it for nothing
+    /// (`crate::room::Earlier`).
     pub start: bool,
 }
 
@@ -421,6 +450,12 @@ pub struct RoomHead {
     pub keep: u32,
     /// This device made the room.
     pub made_here: bool,
+    /// THE TIME THE ROOM WAS MADE, as the chain says it, in milliseconds.
+    /// A room's name is all that its records carry of it, and a name is
+    /// free again when its room is closed: a room of this name made at
+    /// another time is another room, and nothing held of this one is of
+    /// it (`crate::held`).
+    pub made_ms: u64,
     /// The newest place the bound ever dropped; none: it dropped none.
     pub edge: Option<RoomKey>,
     /// The pin note that holds.
