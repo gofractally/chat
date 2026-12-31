@@ -1202,31 +1202,34 @@ fn two_kept(world: &World) -> (Peer, RoomName, Vec<RoomLine>) {
 }
 
 /// A WRITE THAT FAILS. The host takes nothing of a call's write and says
-/// so: the call fails, and the room in memory, which was ahead of its
-/// rows, is forgotten. The page reads what the rows say, and reads the
-/// same after the plugin starts again; and the line, when it comes
-/// again, is new to the device.
+/// so, as a failure or as its plain answer that nothing was written:
+/// either way the call fails, and the room in memory, which was ahead
+/// of its rows, is forgotten. The page reads what the rows say, and
+/// reads the same after the plugin starts again; and the line, when it
+/// comes again, is new to the device.
 #[test]
 fn after_a_write_that_fails_the_page_is_what_the_rows_say() {
-    let world = World::new();
-    let (alice, lobby, lines) = two_kept(&world);
-    let third = coming(&lines[2]);
-    let failed = alice.on({
-        let third = third.clone();
-        move |host| {
-            host.writing = Writing::Fails;
-            let took = host.run(third.take());
-            host.writing = Writing::Done;
-            took
-        }
-    });
-    assert!(failed.is_err(), "{failed:?}");
-    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"]);
-    let alice = world.restart(alice);
-    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"]);
-    let again = alice.on(move |host| host.run(third.take()));
-    assert_eq!(again, Ok((Outcome::Kept, true)));
-    assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2", "line 3"]);
+    for writing in [Writing::Fails, Writing::NotWritten] {
+        let world = World::new();
+        let (alice, lobby, lines) = two_kept(&world);
+        let third = coming(&lines[2]);
+        let failed = alice.on({
+            let third = third.clone();
+            move |host| {
+                host.writing = writing;
+                let took = host.run(third.take());
+                host.writing = Writing::Done;
+                took
+            }
+        });
+        assert!(failed.is_err(), "{writing:?}: {failed:?}");
+        assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"], "{writing:?}");
+        let alice = world.restart(alice);
+        assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2"], "{writing:?}");
+        let again = alice.on(move |host| host.run(third.take()));
+        assert_eq!(again, Ok((Outcome::Kept, true)), "{writing:?}");
+        assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2", "line 3"]);
+    }
 }
 
 /// A CALL DROPPED IN ITS WRITE. The call changed the room in memory and
@@ -1264,6 +1267,39 @@ fn after_a_call_dropped_in_its_write_the_page_is_what_the_rows_say() {
     let again = alice.on(move |host| host.run(third.take()));
     assert_eq!(again, Ok((Outcome::Kept, true)));
     assert_eq!(texts(&page(&alice, &lobby, 0)), ["line 1", "line 2", "line 3"]);
+}
+
+/// A CALL DROPPED WHEN ITS WRITE WAS APPLIED. As before the call waits
+/// for its write and is dropped there; but the host applies the write,
+/// and nobody is left to be told. The rows have the line. The room is
+/// forgotten from memory with the call all the same and read again from
+/// its rows: the page reads the line, reads the same after the plugin
+/// starts again, and the line, when it comes again, was seen.
+#[test]
+fn after_a_call_dropped_when_its_write_was_applied_the_page_is_what_the_rows_say() {
+    let world = World::new();
+    let (alice, lobby, lines) = two_kept(&world);
+    let third = coming(&lines[2]);
+    let waited = alice.on({
+        let third = third.clone();
+        move |host| {
+            let mut call = Box::pin(third.take());
+            let mut context = Context::from_waker(Waker::noop());
+            let waits = call.as_mut().poll(&mut context).is_pending();
+            drop(call);
+            // (The host comes to the write, and applies it.)
+            host.run(async { Ok(()) }).unwrap();
+            waits
+        }
+    });
+    assert!(waited);
+    let three = ["line 1", "line 2", "line 3"];
+    assert_eq!(texts(&page(&alice, &lobby, 0)), three);
+    let alice = world.restart(alice);
+    assert_eq!(texts(&page(&alice, &lobby, 0)), three);
+    let again = alice.on(move |host| host.run(third.take()));
+    assert_eq!(again, Ok((Outcome::Dropped(Dropped::Seen), false)));
+    assert_eq!(texts(&page(&alice, &lobby, 0)), three);
 }
 
 /// A CALL DROPPED WHILE IT WAITS FOR ITS TURN HOLDS UP NO OTHER CALL. One
@@ -1492,6 +1528,75 @@ fn a_room_that_is_closed_leaves_no_row_and_another_rooms_rows_stay() {
     assert!(opens(&alice, &lobby, 8, false));
     assert!(page(&alice, &lobby, 0).lines.is_empty());
     assert_eq!(kept(&alice, b"lobby").0, 5);
+}
+
+// ------------------------------------- what is held of one author is wiped
+
+/// WHAT A DEVICE HOLDS OF ONE AUTHOR LEAVES WHEN THE CALLER SAYS SO
+/// (`talk::wipe`: the account was banned, left or was removed). Its
+/// lines are read no more and their rows are gone with that one call;
+/// another author's lines stay; the same is read when the plugin starts
+/// again. Said again, or of an account of which nothing is held, it
+/// changes nothing; and of a room the device does not keep it fails.
+#[test]
+fn what_a_device_holds_of_one_author_is_wiped_with_its_rows_and_anothers_lines_stay() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let lobby = room("lobby");
+    assert!(opens(&alice, &lobby, 8, false));
+    for n in 1..=3u16 {
+        assert_eq!(takes(&alice, &line("bob", &lobby, n, &[])), (Outcome::Kept, true));
+        assert_eq!(takes(&alice, &line("carol", &lobby, 10 + n, &[])), (Outcome::Kept, true));
+    }
+    // A head and six lines.
+    assert_eq!(kept(&alice, b"lobby").0, 7);
+    let wipes = |device: &Peer, name: &RoomName, user: &str| {
+        let (name, author) = (name.clone(), account(user));
+        device.on(move |host| host.run(async move { talk::wipe(&name, author).await }))
+    };
+    let carols = ["line 11", "line 12", "line 13"];
+    assert_eq!(wipes(&alice, &lobby, "bob"), Ok(()));
+    assert_eq!(texts(&page(&alice, &lobby, 0)), carols);
+    assert_eq!(kept(&alice, b"lobby").0, 4);
+    assert_eq!(wipes(&alice, &lobby, "bob"), Ok(()));
+    assert_eq!(wipes(&alice, &lobby, "dave"), Ok(()));
+    assert_eq!(kept(&alice, b"lobby").0, 4);
+    assert!(wipes(&alice, &room("other"), "carol").is_err());
+    let alice = world.restart(alice);
+    assert_eq!(texts(&page(&alice, &lobby, 0)), carols);
+    assert_eq!(kept(&alice, b"lobby").0, 4);
+}
+
+// ----------------------------------------------- how much of a room is kept
+
+/// A DEVICE KEEPS AS MANY SLOTS OF A ROOM AS IT WAS OPENED FOR, AND NEVER
+/// FEWER THAN TWO, whatever the caller says. Of five lines a room opened
+/// for three keeps the newest three, and one opened for none or for one
+/// keeps two. What a room was opened for is in its head: it reads the
+/// same when the plugin starts again, and opening it again for more
+/// changes nothing. (That no room keeps more than the most a room may
+/// is held where the number is, in the core: here a room would have to
+/// be given more than 2,000 lines to show it.)
+#[test]
+fn a_room_is_kept_as_large_as_it_was_opened_for_and_never_smaller_than_two_slots() {
+    let world = World::new();
+    let mut alice = world.member("alice");
+    for (name, keep, newest) in [("none", 0, 2), ("one", 1, 2), ("three", 3, 3)] {
+        let name = room(name);
+        assert!(opens(&alice, &name, keep, false));
+        for n in 1..=5u16 {
+            assert_eq!(takes(&alice, &line("bob", &name, n, &[])), (Outcome::Kept, true), "{keep} {n}");
+        }
+        let shown: Vec<String> = (6 - newest..=5).map(|n| format!("line {n}")).collect();
+        assert_eq!(texts(&page(&alice, &name, 0)), shown, "{keep}");
+        alice = world.restart(alice);
+        assert_eq!(texts(&page(&alice, &name, 0)), shown, "{keep}");
+        // Opened again for more: it is kept already, and as it was.
+        assert!(!opens(&alice, &name, 8, false));
+        assert_eq!(takes(&alice, &line("bob", &name, 6, &[])), (Outcome::Kept, true), "{keep}");
+        let shown: Vec<String> = (7 - newest..=6).map(|n| format!("line {n}")).collect();
+        assert_eq!(texts(&page(&alice, &name, 0)), shown, "{keep}");
+    }
 }
 
 // ------------------------------------------- the date of an own record

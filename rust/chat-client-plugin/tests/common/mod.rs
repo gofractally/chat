@@ -480,6 +480,8 @@ pub enum Writing {
     Done,
     /// It applies nothing and answers that the write failed.
     Fails,
+    /// It applies nothing and answers, with no failure, that nothing was written.
+    NotWritten,
     /// It neither applies nor answers: the write is lost (a host that is going away).
     Lost,
     /// It keeps the write, not applied and not answered, until `release_writes`.
@@ -742,6 +744,7 @@ impl Host {
                                 broker::reply(plugin, id, ERROR, psio::to_pssz(&why));
                                 continue;
                             }
+                            Writing::NotWritten => psio::to_pssz(&false),
                             Writing::Lost => continue,
                             Writing::Held => {
                                 self.held_writes.push((id, a));
