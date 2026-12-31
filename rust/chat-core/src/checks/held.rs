@@ -6401,6 +6401,50 @@ fn a_peer_that_gives_a_refused_line_lower_in_every_answer_is_asked_as_often_as_o
     assert_eq!(after.iter().map(|(from, _)| *from).collect::<Vec<u32>>(), [0, 0]);
 }
 
+/// A SIGNED LINE THAT THE JUDGE DROPS IS NOT COUNTED AMONG THE LINES TAKEN
+/// OF ITS GIVER. A device that keeps 8 is led down by one peer with
+/// twenty lines of an account that is no member, EACH VALIDLY SIGNED by
+/// that account, one an answer. Each is dropped for its writer's
+/// standing, and each leads to the next ask. Were they counted as lines
+/// taken of the peer, it would be spent with the eighth, as a peer is
+/// that gave as many lines as the device keeps, and asked no further.
+/// After the twenty it is not: the eight lines of a member that it
+/// gives then are kept, and with those it is spent. (The walks above
+/// give a line that nobody signed; this one walks the same road with
+/// signatures that hold.)
+#[test]
+fn a_signed_line_that_the_judge_drops_is_not_counted_among_the_lines_taken_of_its_giver() {
+    let (alice, mallory) = (who(1), who(2));
+    let mut nick = Device::new(8, false);
+    let mut ask = nick.room.ask(1, NOW, 10).unwrap();
+    let low = |n: u16| THEN - 3600 * S - n as u64 * S;
+    for n in 1..=20u16 {
+        let dropped = line(&mallory, n, low(n), &[]);
+        let answer = RoomAnswer {
+            lines: vec![dropped.clone()],
+            ..nothing(false)
+        };
+        let took = nick.room.take_answer(&ask, &answer, 0, NOW, told(after_leaving));
+        assert_eq!(took.lines, [Outcome::Dropped(Dropped::NotMember)], "{n}");
+        assert!(took.writes.put.is_empty() && took.writes.drop.is_empty(), "{n}");
+        // IT IS ASKED ON, below the line that was dropped: the peer is not spent.
+        assert_eq!(took.more, Some(asks(&[], Some((None, key(&dropped))), 10)), "{n}");
+        assert!(!nick.room.spent(0), "{n}");
+        ask = took.more.unwrap();
+    }
+    assert_eq!(nick.shown(NOW), Vec::<u16>::new());
+    // EIGHT LINES OF A MEMBER, below those, the newest first: all eight are taken, and they are the lines
+    // that are counted.
+    let eight: Vec<RoomLine> = (21..=28u16).map(|n| line(&alice, n, low(n), &[])).collect();
+    let answer = RoomAnswer {
+        lines: eight,
+        ..nothing(false)
+    };
+    assert_eq!(nick.answer_read(&ask, &answer, 0, after_leaving).1, vec![KEPT; 8]);
+    assert_eq!(nick.shown(NOW), (21..=28).rev().collect::<Vec<u16>>());
+    assert!(nick.room.spent(0));
+}
+
 /// A HOSTILE PEER THAT SPENT ITS COUNT TAKES NOTHING FROM AN HONEST ONE
 /// BESIDE IT. Peer 0 leads the device down with lines the judge drops
 /// until it is shut. Peer 1, which was there, is asked as before: its
