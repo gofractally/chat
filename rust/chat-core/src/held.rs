@@ -218,7 +218,14 @@
 //! ANSWERING ([`HeldRoom::answer_to`]). Only what a page of the answerer
 //! reads: a line that is held and has not ended. To a first ask the pin
 //! note and the pinned line, before anything else. Then the wanted: the
-//! line; of one that was taken back, the delete note. Then the range's
+//! line; of one that was taken back, the delete note. WHERE THE ASK HAS
+//! A RANGE OF LINES TOO, THE WANTED LEAVE ROOM FOR IT: they go in only
+//! while a line of the largest size, and one line more by the count,
+//! still go in after them. (An ask names up to `MAX_ROOM_WANTED` ids,
+//! and seven long lines fill an answer: where the lines at an asker's
+//! floor name long lines far below, the wanted would else fill every
+//! answer, the range would bring nothing, and the asker's floor would
+//! stay where it is for good.) Then the range's
 //! lines, from its newest end; and the notes DATED inside the range: the
 //! pin note, the delete notes of lines this device held, those of lines
 //! it never held, each kind the newest first. No line after one that did
@@ -499,7 +506,8 @@ use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomImage, RoomKept,
     RoomKey, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow,
     RoomRowWhat, room_answers,
-    MAX_ANSWER_NOTES, MAX_ROOM_PARENTS, MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_KEEP,
+    MAX_ANSWER_LINES, MAX_ANSWER_NOTES, MAX_ROOM_ANSWER, MAX_ROOM_LINE, MAX_ROOM_PARENTS,
+    MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_KEEP,
     ROOM_LIVE_WINDOW_MS, ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
@@ -2755,6 +2763,8 @@ impl HeldRoom {
             given: BTreeSet::new(),
             no_lines: false,
             no_notes: false,
+            spare: false,
+            no_wanted: false,
         };
         // A line as a page reads it: held, and not ended.
         let shown = |key: &RoomKey| match self.slots.get(key) {
@@ -2771,7 +2781,9 @@ impl HeldRoom {
                 giving.line(key.id, line);
             }
         }
-        // The wanted.
+        // The wanted. They leave room for a line of the range, where the
+        // ask has a range of lines.
+        giving.spare = ask.range.is_some() && ask.most != 0;
         for id in &ask.wanted {
             let slot = self
                 .ids
@@ -2792,6 +2804,7 @@ impl HeldRoom {
                 }
             }
         }
+        giving.spare = false;
         if let Some(range) = ask.range {
             let notes_alone = ask.most == 0;
             // The range's lines, from its newest end. An ask for notes
@@ -3153,16 +3166,54 @@ struct Giving {
     /// A line did not go in: no line after it does. And so for the notes.
     no_lines: bool,
     no_notes: bool,
+    /// WHAT GOES IN NOW LEAVES ROOM FOR A LINE OF THE RANGE (the wanted
+    /// of an ask that has a range of lines): a line of the largest size
+    /// still packs after it, and one line more is under the most lines.
+    spare: bool,
+    /// A wanted record did not go in for that: none after it does. (It
+    /// is not counted as given: it may go in with the range, in its
+    /// turn.)
+    no_wanted: bool,
 }
 
+/// What a line takes of an answer at most: its own bytes, and its place
+/// in the answer's list.
+const LINE_IN_ANSWER: usize = MAX_ROOM_LINE + 8;
+
 impl Giving {
+    /// Whether the answer packs as it is; with `spare`, with room for a
+    /// line of the largest size after it.
+    fn packs(&self) -> bool {
+        let room = if self.spare { LINE_IN_ANSWER } else { 0 };
+        pack(&self.answer).is_ok_and(|bytes| bytes.len() + room <= MAX_ROOM_ANSWER)
+    }
+
+    /// A wanted record that leaves no room for the range stays out.
+    fn spared(&mut self) {
+        self.no_wanted = true;
+        self.answer.whole = false;
+    }
+
     fn line(&mut self, id: Id, line: &RoomLine) {
+        if self.spare {
+            if self.no_wanted || self.given.contains(&id) {
+                return;
+            }
+            let most = self.most.min(MAX_ANSWER_LINES);
+            self.answer.lines.push(line.clone());
+            if self.answer.lines.len() < most && self.packs() {
+                self.given.insert(id);
+                return;
+            }
+            self.answer.lines.pop();
+            return self.spared();
+        }
         if self.no_lines || !self.given.insert(id) {
             return;
         }
         if self.answer.lines.len() < self.most {
             self.answer.lines.push(line.clone());
-            if pack(&self.answer).is_ok() {
+            if self.packs() {
                 return;
             }
             self.answer.lines.pop();
@@ -3172,11 +3223,23 @@ impl Giving {
     }
 
     fn note(&mut self, id: Id, note: &RoomNote) {
+        if self.spare {
+            if self.no_wanted || self.given.contains(&id) {
+                return;
+            }
+            self.answer.notes.push(note.clone());
+            if self.packs() {
+                self.given.insert(id);
+                return;
+            }
+            self.answer.notes.pop();
+            return self.spared();
+        }
         if self.no_notes || !self.given.insert(id) {
             return;
         }
         self.answer.notes.push(note.clone());
-        if pack(&self.answer).is_ok() {
+        if self.packs() {
             return;
         }
         self.answer.notes.pop();

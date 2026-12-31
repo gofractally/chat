@@ -6299,3 +6299,72 @@ fn what_a_line_names_is_asked_of_a_peer_that_is_followed_down_too() {
     let read: Vec<u16> = (1..=20).chain(31..=43).collect();
     assert_eq!(nick.nick.shown(NOW), read);
 }
+
+// ------------------------------------------- the wanted leave room for the range
+
+/// Thirty lines as long as lines can be, of alice, a second apart: what a
+/// device that was there holds of them, and their ids, the oldest first.
+fn thirty_long() -> (Device, Vec<Id>) {
+    let alice = who(1);
+    let text = "x".repeat(MAX_ROOM_TEXT);
+    let mut peer = Device::new(256, true);
+    let mut ids = vec![];
+    for n in 1..=30u16 {
+        let line = texted(&alice, n, THEN + n as u64 * S, 0, &text);
+        assert_eq!(peer.line(&line, &reads(&alice, 0), History, NOW), (KEPT, false));
+        ids.push(id(&line));
+    }
+    (peer, ids)
+}
+
+/// THE WANTED LEAVE ROOM FOR THE RANGE. An ask names twenty long lines by
+/// their ids. By ids alone, seven fill the answer. With a range of lines
+/// too, the wanted go in only while a line of the largest size still goes
+/// in after them, and one more by the count: the answer brings a line of
+/// the range in its turn, whatever the ask names.
+#[test]
+fn an_answer_to_an_ask_with_a_range_keeps_room_for_a_line_of_it_whatever_the_ask_names() {
+    let (peer, ids) = thirty_long();
+    let gives = |wanted: &[Id], range: Option<(Option<RoomKey>, RoomKey)>, most: u32| {
+        let answer = peer.room.answer(&asks(wanted, range, most), 1, NOW, WAIT).unwrap();
+        let lines: Vec<usize> = answer.lines.iter().map(|line| ids.iter().position(|of| *of == id(line)).unwrap() + 1).collect();
+        (lines, answer.whole)
+    };
+    // By ids alone: seven, and the answer says that it is not whole.
+    assert_eq!(gives(&ids[..20], None, 64), ((1..=7).collect(), false));
+    // WITH THE RANGE: six of the wanted, and line 30, the newest of the range, in its turn.
+    let below = Some((None, RoomKey::LAST));
+    assert_eq!(gives(&ids[..20], below, 64), (vec![1, 2, 3, 4, 5, 6, 30], false));
+    // BY THE COUNT TOO: of at most three lines, two are of the wanted.
+    assert_eq!(gives(&ids[..20], below, 3), (vec![1, 2, 30], false));
+    // A wanted line that stands at the newest end of the range comes once, and the range goes on under it.
+    assert_eq!(gives(&ids[29..], below, 64), (vec![30, 29, 28, 27, 26, 25, 24], false));
+}
+
+/// A ROW OF LINES THAT NAME LONG LINES FAR BELOW DOES NOT HOLD A NEWCOMER'S
+/// FLOOR. Seventy short lines stand above thirty long ones, and each names
+/// one of the long ones. A newcomer's first answer ends among the seventy:
+/// the lines at its floor name thirty lines it does not know, and it asks
+/// for them with what lies below the floor. (Once seven of them filled the
+/// answer and nothing came in its turn: the floor stayed, the request was
+/// over, the other ids counted as asked in vain, and the newcomer read 71
+/// of the 100 lines with nothing left to ask.) Each answer now brings the
+/// floor down, and the newcomer reads the room whole.
+#[test]
+fn a_row_of_lines_that_name_long_lines_far_below_does_not_hold_a_newcomers_floor() {
+    let alice = who(1);
+    let (mut peer, ids) = thirty_long();
+    for k in 1..=70u16 {
+        let names = line(&alice, 40 + k, THEN + (40 + k) as u64 * S, &[ids[(k as usize - 1) % 30]]);
+        assert_eq!(peer.line(&names, &reads(&alice, 0), History, NOW), (KEPT, false));
+    }
+    let mut asker = Device::new(256, false);
+    let answers = asker.asks_down(&peer, 1, everyone);
+    assert_eq!(asker.page(NOW).len(), 100);
+    assert_eq!(asker.page(NOW), peer.page(NOW));
+    assert_eq!(asker.head().floor.map(|floor| floor.id), Some(ids[0]));
+    assert_eq!(asker.room.ask(1, NOW, 64), None);
+    // THIRTEEN ANSWERS. (More than the hundred lines fill: a long line that came by its id is given again
+    // when the floor comes down to it.)
+    assert_eq!(answers, 13);
+}
