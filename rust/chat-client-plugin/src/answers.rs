@@ -22,8 +22,9 @@
 use psibase_client_plugin::{Error, Result};
 use serde_json::Value;
 
-/// The most accounts one `keysOf` names (the service's bound).
-pub const MAX_KEYS: usize = 32;
+/// The most accounts one `keysOf` or `accountsOf` names: the figure the
+/// query service holds both to, named from where it stands.
+pub const MAX_KEYS: usize = chat_wire::limits::MAX_RECIPIENTS;
 /// The mails of one page of the inbox (the service's most).
 pub const INBOX_PAGE: u32 = 50;
 
@@ -251,20 +252,33 @@ mod vectors {
     //! each read with this module: the text it says is asked is the text
     //! written here, and the answer it says is given reads as the typed
     //! rows below. The service's tests hold the query service's answers
-    //! to the same files. THE STATE every file is of (each says it too):
+    //! to the same files. THE STATE a file is of (each says its own):
     //! alice, bob and carol set their keys once; mallory is an account
-    //! without keys; no account is named `nobody`; the chain's first two
-    //! mails are bob's, one from alice and one from carol.
+    //! without keys; no account is named `nobody`, with a number after
+    //! it or without; the chain's first two mails are bob's, one from
+    //! alice and one from carol. (One file is of another state: 51
+    //! mails for bob, for a page that is full.)
     use super::*;
     use chat_wire::limits::{DEFAULT_TTL, KEY_LEN};
 
-    /// The text a file says is asked, and the answer it says is given:
-    /// the bytes a host hands the plugin.
+    /// The text a file's step says is asked, and the answer it says is
+    /// given: the bytes a host hands the plugin.
+    fn step(step: &Value) -> (String, Vec<u8>) {
+        let query = step["query"].as_str().expect("a vector file says its query");
+        assert!(step["answer"].is_object(), "a vector file says its answer");
+        (query.to_string(), serde_json::to_vec(&step["answer"]).unwrap())
+    }
+
+    /// What a file says is asked and answered.
     fn vector(file: &str) -> (String, Vec<u8>) {
+        step(&serde_json::from_str(file).expect("a vector file is JSON"))
+    }
+
+    /// What a file says is asked and answered NEXT (`next`), by the
+    /// same account in the same state.
+    fn next(file: &str) -> (String, Vec<u8>) {
         let file: Value = serde_json::from_str(file).expect("a vector file is JSON");
-        let query = file["query"].as_str().expect("a vector file says its query");
-        assert!(file["answer"].is_object(), "a vector file says its answer");
-        (query.to_string(), serde_json::to_vec(&file["answer"]).unwrap())
+        step(&file["next"])
     }
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -312,6 +326,24 @@ mod vectors {
         assert_eq!(read_keys(&answer), Ok(rows));
     }
 
+    /// AS MANY NAMES AS ONE QUESTION TAKES ([`MAX_KEYS`], the service's
+    /// own figure): the text written here for that many is the file's,
+    /// name for name, and its answer has a place for each.
+    #[test]
+    fn the_most_names_one_question_takes_are_asked_by_the_files_text_and_its_answer_is_read() {
+        let (query, answer) = vector(include_str!("../../chat-wire/vectors/keys-of-most.json"));
+        // Names nobody has, and carol in the eighth place.
+        let name = |n: usize| match n {
+            7 => "carol".to_string(),
+            _ => format!("nobody{n}"),
+        };
+        let most: Vec<String> = (0..MAX_KEYS).map(name).collect();
+        assert_eq!(keys_of(&most), query);
+        let mut rows = vec![None; MAX_KEYS];
+        rows[7] = Some(keys("carol", 2));
+        assert_eq!(read_keys(&answer), Ok(rows));
+    }
+
     #[test]
     fn who_exists_is_asked_by_the_files_text_and_its_answer_is_read() {
         let (query, answer) = vector(include_str!("../../chat-wire/vectors/accounts-of.json"));
@@ -353,6 +385,29 @@ mod vectors {
             end: Some("0000000000000002".into()),
         };
         assert_eq!(read_inbox(&answer), Ok(page));
+    }
+
+    /// A FULL PAGE, AND ITS CURSOR FOLLOWED. The file's first answer is
+    /// a page of as many mails as one page asks for, with the word that
+    /// there is another. The text written here FROM THE END THAT WAS
+    /// READ is the text the file says is asked next, and its answer is
+    /// the one mail left and the word that there is no more.
+    #[test]
+    fn a_full_page_says_there_is_another_and_the_text_from_its_end_is_the_files_next() {
+        let file = include_str!("../../chat-wire/vectors/inbox-full.json");
+        let (query, answer) = vector(file);
+        assert_eq!(inbox("bob", None, true), query);
+        let first = read_inbox(&answer).unwrap();
+        assert_eq!((first.mails.len(), first.more), (INBOX_PAGE as usize, true));
+        let (query, answer) = next(file);
+        assert_eq!(inbox("bob", first.end.as_deref(), true), query);
+        let second = read_inbox(&answer).unwrap();
+        assert_eq!((second.mails.len(), second.more), (1, false));
+        assert_eq!(second.end, Some("0000000000000033".into()));
+        // Every mail of the 51 once, in the order of the ids, each with its own ten bytes.
+        let all: Vec<MailRow> = first.mails.into_iter().chain(second.mails).collect();
+        let sealed = |id: u64| mail_row(id, "alice", format!("sealed {id:03}").as_bytes());
+        assert_eq!(all, (1..=51).map(sealed).collect::<Vec<MailRow>>());
     }
 
     #[test]

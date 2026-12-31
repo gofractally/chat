@@ -1731,10 +1731,21 @@ fn an_inbox_and_its_events_give_the_inbox_again(chain: psibase::Chain) -> Outcom
 /// answers is what the plugin reads, and neither side's tests are built
 /// from the other's code: the service is built from no reader of JSON.
 fn vector(file: &str) -> (String, serde_json::Value) {
+    step(&serde_json::from_str(file).expect("a vector file is JSON"))
+}
+
+/// What a file says is asked and answered NEXT (`next`), by the same
+/// account in the same state.
+fn next(file: &str) -> (String, serde_json::Value) {
     let file: serde_json::Value = serde_json::from_str(file).expect("a vector file is JSON");
-    let query = file["query"].as_str().expect("a vector file says its query");
-    assert!(file["answer"].is_object(), "a vector file says its answer");
-    (query.to_string(), file["answer"].clone())
+    step(&file["next"])
+}
+
+/// The text a file's step says is asked, and the answer it says is given.
+fn step(step: &serde_json::Value) -> (String, serde_json::Value) {
+    let query = step["query"].as_str().expect("a vector file says its query");
+    assert!(step["answer"].is_object(), "a vector file says its answer");
+    (query.to_string(), step["answer"].clone())
 }
 
 /// A mail of a file, at the chain's own time: it was sent at `sent`, and
@@ -1747,8 +1758,9 @@ fn sent_at(mail: &mut serde_json::Value, sent: u32) {
 }
 
 /// What the client plugin asks, the real query service answers AS THE
-/// FILES SAY: the key rows, who exists, a page of an inbox with its
-/// bodies, the page after a cursor without them, one mail, a mail that
+/// FILES SAY: the key rows (of three names, and of as many as one
+/// question takes), who exists, a page of an inbox with its bodies,
+/// the page after a cursor without them, one mail, a mail that
 /// is not there, a refusal, and what a subscription asks. Each answer is
 /// held to its file whole, as JSON values (asked as the plugin's host
 /// asks: the text compiled, the pql answer written as a GraphQL
@@ -1770,6 +1782,10 @@ fn what_a_client_asks_is_answered_as_the_files_say(chain: psibase::Chain) -> Out
     // The key directory, and who exists.
     let (query, said) = vector(include_str!("../../chat-wire/vectors/keys-of.json"));
     held(alice, &said, &query, "keys-of.json");
+    // THE MOST NAMES ONE QUESTION TAKES, as the plugin writes them: answered, a place for each.
+    let (query, said) = vector(include_str!("../../chat-wire/vectors/keys-of-most.json"));
+    assert_eq!(said["data"]["keysOf"].as_array().map(Vec::len), Some(MAX_RECIPIENTS));
+    held(alice, &said, &query, "keys-of-most.json");
     let (query, said) = vector(include_str!("../../chat-wire/vectors/accounts-of.json"));
     held(alice, &said, &query, "accounts-of.json");
 
@@ -1801,6 +1817,41 @@ fn what_a_client_asks_is_answered_as_the_files_say(chain: psibase::Chain) -> Out
     assert!(block > 0);
     said["data"]["headBlock"] = block.into();
     assert_eq!(reply, said, "pulse.json");
+    Ok(())
+}
+
+/// A FULL PAGE OF AN INBOX AND THE PAGE AFTER ITS CURSOR, AS THE FILE
+/// SAYS. Its state is its own: 51 mails for bob. The first answer holds
+/// as many mails as a page has at the most and says that there is
+/// another; what the file says is asked next (the text the plugin writes
+/// from the end cursor it read) is answered with the one mail left.
+#[psibase::test_case(packages("Chat"))]
+fn a_full_page_and_the_page_after_its_cursor_are_answered_as_the_file_says(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, ..] = people(&chain)?;
+    // THE STATE the file names: the first 51 mails of the chain are bob's, all from alice, ten bytes each.
+    let mut sent = vec![];
+    for n in 1..=51u64 {
+        sent.push(now(&chain));
+        let body = format!("sealed {n:03}");
+        assert_eq!(send(&chain, alice, &[bob], 0, body.as_bytes())?, n);
+        if n % 10 == 0 {
+            chain.start_block();
+        }
+    }
+    let file = include_str!("../../chat-wire/vectors/inbox-full.json");
+    let (query, mut said) = vector(file);
+    assert_eq!(said["data"]["inbox"]["pageInfo"]["hasNextPage"], true);
+    let mails = said["data"]["inbox"]["edges"].as_array_mut().unwrap();
+    assert_eq!(mails.len(), 50);
+    for (mail, sent) in mails.iter_mut().zip(&sent) {
+        sent_at(&mut mail["node"], *sent);
+    }
+    assert_eq!(ask(&chain, Some(bob), &query), said, "inbox-full.json");
+    let (query, mut said) = next(file);
+    sent_at(&mut said["data"]["inbox"]["edges"][0]["node"], sent[50]);
+    assert_eq!(ask(&chain, Some(bob), &query), said, "inbox-full.json, next");
     Ok(())
 }
 
