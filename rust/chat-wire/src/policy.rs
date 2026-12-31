@@ -19,16 +19,23 @@
 //! devices that come later off from older history: an act of the room's
 //! government.
 //!
-//! THE LOG ALWAYS REACHES BACK AT LEAST EIGHT DAYS before its newest
-//! change, or to the room's making. Two rules hold it there:
+//! HOW FAR THE LOG REACHES BACK before its newest change, where it does
+//! not reach the room's making: EIGHT DAYS AT THE LEAST WHEREVER NO SEAT
+//! ENDS, AND TWO DAYS AT THE LEAST WHATEVER IS DONE. Two rules hold the
+//! eight days:
 //! - ONE CALL TAKES ONE PLACE. A change of the seats is one entry that
 //!   holds THE SEATS AFTER IT, all of them ([`Change::Seats`]), however
 //!   many it gives and takes: sixteen seats changed at once are one
 //!   place, not sixteen.
 //! - A CHANGE THAT WOULD TAKE A PLACE IS REFUSED WHERE
 //!   [`POLICY_PLACES_A_DAY`] PLACES WERE TAKEN IN THE 24 HOURS BEFORE IT
-//!   ([`Refused::TooOften`]). So any nine changes lie more than a day
-//!   apart, and the 64 of a full log more than eight days.
+//!   ([`Refused::TooOften`]). So any nine changes that are counted so
+//!   lie a day apart at the least, and a log of 64 of them reaches back
+//!   eight days (to the change that was folded last).
+//!
+//! Two changes are never refused so, and each ends a seat: with them a
+//! day can hold more than eight entries, and the two days are what is
+//! left (below).
 //!
 //! OF THOSE PLACES, AN ADMINISTRATOR THAT IS NOT THE ROOM'S CREATOR TAKES
 //! ONE ONLY WHERE FEWER THAN [`POLICY_PLACES_OF_OTHERS`] WERE TAKEN: the
@@ -98,7 +105,11 @@ use psio::{JsonText, PsszPack, PsszUnpack, PsszView, ToPsszSchema};
 
 /// The changes a room's log holds: the newest this many.
 pub const POLICY_LOG: usize = 64;
-/// The places of the log that are taken in any 24 hours, at most.
+/// The entries of the 24 hours before it with which a counted change
+/// is refused: a change of the settings, or one of the seats that is
+/// not only an end of seats, takes a place only where fewer than this
+/// lie there. NOT THE MOST ENTRIES OF A DAY: what only ends seats is
+/// never refused, and a day can hold 23 (the module).
 pub const POLICY_PLACES_A_DAY: usize = 8;
 /// Of them, the places taken by administrators that are not the room's
 /// creator: such a one takes a place only where fewer than this were
@@ -229,7 +240,9 @@ pub enum Refused {
     /// It would take a place in the log, and as many places were taken
     /// in the 24 hours before it as may be, whoever took them:
     /// `POLICY_PLACES_A_DAY`, or `POLICY_PLACES_OF_OTHERS` where the one
-    /// that asks is not the room's creator.
+    /// that asks is not the room's creator. (Never said of an
+    /// administrator's own leaving, nor of the creator's change that
+    /// only takes seats away.)
     TooOften,
 }
 
@@ -965,11 +978,14 @@ mod tests {
         assert_eq!(policy.changed_ms() - policy.since_ms, 2 * POLICY_DAY_MS);
     }
 
-    /// THE LOG REACHES BACK AT LEAST EIGHT DAYS BEFORE ITS NEWEST CHANGE,
-    /// however fast a room is changed: for forty days its creator and
-    /// another administrator each try a change every ten minutes.
+    /// WHERE NO SEAT ENDS, THE LOG REACHES BACK AT LEAST EIGHT DAYS
+    /// BEFORE ITS NEWEST CHANGE, however fast the room's settings are
+    /// changed: for forty days its creator and another administrator
+    /// each try a change every ten minutes. (No seat ends here, by a
+    /// leaving or by the creator's taking. Where seats end it is two
+    /// days: the case of the 23 entries.)
     #[test]
-    fn however_fast_a_room_is_changed_its_log_reaches_back_eight_days() {
+    fn where_no_seat_ends_the_log_reaches_back_eight_days_however_fast_the_settings_are_changed() {
         let mut policy = Policy::new(MADE, OWNER);
         let mut n = 0u32;
         let (mut made, mut refused) = (0, 0);

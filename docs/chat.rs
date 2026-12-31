@@ -80,7 +80,7 @@ fn createRoom() {}
 /// @return No return value. Invalid requests abort the action.
 fn editRoom() {}
 
-/// Replace the full administrator list. The creator stays on it until ownership changes. A changed set of administrators takes one place in the room's policy log, however many seats it gives and takes, and is rejected when no place is free in the 24 hours before the call (see setTalkPolicy). Reordering the same administrators takes none.
+/// Replace the full administrator list. The creator stays on it until ownership changes. A changed set of administrators takes one place in the room's policy log, however many seats it gives and takes, and is rejected when no place is free in the 24 hours before the call (see setTalkPolicy). A call by the creator that only removes administrators is never rejected for that reason, though it takes a place. Reordering the same administrators takes none.
 /// @action setAdmins
 /// @param name Exact room name in the registry.
 /// @param admins One to 16 distinct members including the creator. The everyone room has no member rows and permits any accounts.
@@ -140,7 +140,7 @@ fn unban() {}
 /// @return No return value. Invalid requests abort the action.
 fn closeRoom() {}
 
-/// Set the rules a public room applies to its members' messages. Messages are never stored on chain. Each device checks them against this record as it stood at the message's own date. A change of adminsOnly, wait or timer takes one place in the room's log of 64 changes. A change is rejected once 8 places were taken in the 24 hours before the call; where an administrator other than the creator asks, once 4 were taken in that time, whoever took them. An administrator's own leaving takes a place and is never rejected for this, so 24 hours can hold more than 8 places where administrators leave (at most 23), and each leaving counts among the places taken for the changes asked after it. The interval takes no place and is never rejected for that reason. Settings already in force change nothing.
+/// Set the rules a public room applies to its members' messages. Messages are never stored on chain. Each device checks them against this record as it stood at the message's own date. A change of adminsOnly, wait or timer takes one place in the room's log of 64 changes. A change is rejected once 8 places were taken in the 24 hours before the call; where an administrator other than the creator asks, once 4 were taken in that time, whoever took them. Two changes take a place and are never rejected for this: an administrator's own leaving, and a setAdmins call by the creator that only removes administrators. So 24 hours can hold more than 8 places (at most 23: 8, and one for each of the 15 seats beside the creator's), each of them counts among the places taken for the changes asked after it, and the log reaches back at least two days before its newest change, or eight days where no seat ends. Once 8 places were taken in 24 hours, other administrators' leavings among them, the creator's changes of these settings and its additions of administrators wait until the oldest of the 8 is a day old. The creator can stop that by removing the administrators, which is never rejected. The interval takes no place and is never rejected for that reason. Settings already in force change nothing.
 /// @action setTalkPolicy
 /// @param name Exact room name in the registry.
 /// @param adminsOnly True when only administrators write messages. A member can still take back its own message.

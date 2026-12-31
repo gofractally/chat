@@ -1514,11 +1514,22 @@ pub mod service {
     ///
     /// A CHANGE THAT WOULD TAKE A PLACE IS REFUSED WHERE 8 PLACES WERE
     /// TAKEN IN THE 24 HOURS BEFORE IT (of the settings and of the seats
-    /// together: `setAdmins`, and an admin that leaves). So the log
-    /// reaches back at least eight days before its newest change. For an
-    /// admin that is not the room's creator it is refused where 4 were
-    /// taken: the other places are the creator's alone, who can so always
-    /// take a seat away. The interval is never refused by this.
+    /// together: `setAdmins`, and an admin that leaves). For an admin
+    /// that is not the room's creator it is refused where 4 were taken:
+    /// the other places are the creator's alone. The interval is never
+    /// refused by this.
+    ///
+    /// TWO CHANGES ARE NEVER REFUSED BY IT, and each takes a place all
+    /// the same: an admin's own leaving (`leaveRoom`), and the creator's
+    /// `setAdmins` that only takes admins away. So 24 hours hold at most
+    /// 23 changes (8, and one end for each of the 15 seats beside the
+    /// creator's), and the log reaches back at least two days before its
+    /// newest change, or to the room's making; eight days wherever no
+    /// seat ends. WHAT THE CREATOR LOSES BY IT: once 8 places were taken
+    /// in 24 hours, other admins' leavings among them, its changes of
+    /// these settings and its seatings wait until the oldest of the 8 is
+    /// a day old. It ends that by taking the admins away, which it is
+    /// never refused.
     ///
     /// WORK IS NOT SWITCHED ON: an effort other than 0 is refused until
     /// the chain gives a value that nobody knows before a window starts.
@@ -1582,9 +1593,9 @@ pub mod service {
     }
 
     /// The sender leaves the room; if it was an admin it is one no longer,
-    /// and its seat is taken away: one change of the room's log, refused
-    /// where the log has no place for it (see `setTalkPolicy`; the admin
-    /// leaves later, or the creator takes its seat away first).
+    /// and its seat ends: one change of the room's log, NEVER REFUSED for
+    /// what was changed in the 24 hours before, and one of the places
+    /// taken for whatever is asked after it (see `setTalkPolicy`).
     /// The creator cannot leave: it hands the room over or closes it.
     /// Nobody leaves the network's own room (not showing it is a setting
     /// of the client's).
