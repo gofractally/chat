@@ -493,13 +493,15 @@ pub mod tables {
 
     /// A public room's policy for what its members write. The lines and
     /// notes of a room are never on chain: each device judges them, and
-    /// this row is what its judge is handed. `policy`: the packed record
-    /// of `chat_wire::policy` (what is in force, and a bounded log of the
-    /// changes, with the seats given and taken, so that a line is judged
-    /// by what stood at its own date). The service changes it and a
-    /// device reads it with that module's functions: the rule is in one
-    /// place. Made with the room and removed with it. Public. At most
-    /// `chat_wire::policy::MAX_POLICY` bytes, whatever is done to a room.
+    /// this row is what its judge is handed. `policy`: the record of
+    /// `chat_wire::policy` (what is in force, and a bounded log of the
+    /// changes, with the seats after each change of them, so that a line
+    /// is judged by what stood at its own date), A TYPED MEMBER of the
+    /// row and no run of bytes: a query of the table shows its members.
+    /// The service changes it and a device reads it with that module's
+    /// functions: the rule is in one place. Made with the room and
+    /// removed with it. Public. At most `chat_wire::policy::MAX_POLICY`
+    /// bytes packed, whatever is done to a room.
     #[table(name = "TalkPolicyTable", index = 13)]
     #[derive(
         Debug,
@@ -515,7 +517,7 @@ pub mod tables {
     )]
     pub struct TalkPolicy {
         pub room: String,
-        pub policy: Vec<u8>,
+        pub policy: chat_wire::policy::Policy,
     }
     impl TalkPolicy {
         #[primary_key]
@@ -618,16 +620,13 @@ pub mod service {
         let Some(row) = table.get_index_pk().get(&room.name) else {
             abort_message("the room has no policy row")
         };
-        match Policy::unpack(&row.policy) {
-            Some(policy) => policy,
-            None => abort_message("the room's policy cannot be read"),
-        }
+        row.policy
     }
 
     fn put_policy(table: &TalkPolicyTable, room: &str, policy: &Policy) {
         stored(table.put(&TalkPolicy {
             room: room.to_string(),
-            policy: policy.pack(),
+            policy: policy.clone(),
         }));
     }
 

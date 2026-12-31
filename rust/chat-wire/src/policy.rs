@@ -55,7 +55,7 @@
 
 use crate::limits::MAX_ADMINS;
 use crate::Account;
-use psio::{PsszPack, PsszUnpack, ToPsszSchema};
+use psio::{JsonText, PsszPack, PsszUnpack, PsszView, ToPsszSchema};
 
 /// The changes a room's log holds: the newest this many.
 pub const POLICY_LOG: usize = 64;
@@ -83,7 +83,9 @@ pub const MAX_EFFORT: u32 = 40;
 pub const MAX_POLICY: usize = 16 * 1024;
 
 /// What a line is judged by, beside its writer's standing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, PsszView, ToPsszSchema, JsonText,
+)]
 pub struct Settings {
     /// Only administrators write lines.
     pub admins_only: bool,
@@ -98,7 +100,9 @@ pub struct Settings {
 
 /// An account's seat: the rights it holds as an administrator of the
 /// room. 0: none (in a change: the seat is taken away).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, PsszView, ToPsszSchema, JsonText,
+)]
 pub struct Seat {
     pub account: Account,
     pub rights: u32,
@@ -106,14 +110,14 @@ pub struct Seat {
 
 /// The seats of a room, all of them: at most `MAX_ADMINS`, each account
 /// once, none with no rights, in the order of the accounts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, PsszView, ToPsszSchema, JsonText)]
 pub struct Seats {
     #[psio(max = 16)]
     pub seats: Vec<Seat>,
 }
 
 /// What one entry of the log changed.
-#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, PsszView, ToPsszSchema, JsonText)]
 pub enum Change {
     /// The settings in force from then on.
     Settings(Settings),
@@ -123,7 +127,7 @@ pub enum Change {
 }
 
 /// One change, and the time from which it holds, in milliseconds.
-#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, PsszView, ToPsszSchema, JsonText)]
 pub struct Entry {
     pub at_ms: u64,
     pub what: Change,
@@ -138,8 +142,10 @@ pub enum By {
     Admin,
 }
 
-/// A room's policy as the chain keeps it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+/// A room's policy as the chain keeps it: a typed member of the row of
+/// the service's table 13, so that a query of the table shows these
+/// members and the service's schema holds this record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, PsszView, ToPsszSchema, JsonText)]
 pub struct Policy {
     /// The time the log reaches back to, in milliseconds: what is dated
     /// before it could not be checked.
@@ -725,6 +731,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// THE RECORD IS TYPED where the chain keeps it: its text names its
+    /// members, each with its value, and the record comes back from that
+    /// text. (Once the row held the packed record as a run of bytes: a
+    /// query showed numbers or hex, and no schema held the record.)
+    #[test]
+    fn the_policy_reads_as_its_members_in_text_and_comes_back_from_it() {
+        let mut policy = Policy::new(MADE, OWNER);
+        policy.set(MADE + S, settings(true, 30, 3600, 0), Creator).unwrap();
+        seat(&mut policy, MADE + 2 * S, ALICE, EVERY_RIGHT).unwrap();
+        policy.set_every(5000).unwrap();
+        let text = psio::to_json(&policy);
+        // (A change is written as its kind's number and what it holds: 0 the settings, 1 the seats.)
+        let expected = concat!(
+            r#"{"since_ms":1700000000000,"#,
+            r#""base":{"admins_only":false,"wait_s":0,"timer_s":0,"effort":0},"#,
+            r#""seats":[{"account":1,"rights":4294967295}],"#,
+            r#""log":[{"at_ms":1700000001000,"#,
+            r#""what":[0,{"admins_only":true,"wait_s":30,"timer_s":3600,"effort":0}]},"#,
+            r#"{"at_ms":1700000002000,"what":[1,{"seats":["#,
+            r#"{"account":1,"rights":4294967295},{"account":2,"rights":4294967295}]}]}],"#,
+            r#""every_ms":5000}"#,
+        );
+        assert_eq!(text, expected);
+        assert_eq!(psio::from_json::<Policy>(&text).ok(), Some(policy));
     }
 
     /// The largest policy there is: sixteen seats, and a full log of
