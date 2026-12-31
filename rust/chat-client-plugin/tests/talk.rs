@@ -6,8 +6,8 @@
 //! their turns.
 
 mod common;
-use chat_client_plugin::talk::{self, Answered, Read, Said};
-use chat_core::clear::{make_room_line, room_line_id, sign_room_line};
+use chat_client_plugin::talk::{self, Answered, Noted, Read, Said};
+use chat_core::clear::{make_room_line, make_room_note, room_line_id, sign_room_line};
 use chat_core::held::{Outcome, Reads, Why, Writer};
 use chat_core::room::{Dropped, Earlier, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
@@ -1421,4 +1421,165 @@ fn an_own_line_is_dated_no_earlier_than_the_chain_lets_it_stand() {
     let slow = by_hand("alice", &lifted.room, 3, NOW - 2000);
     assert_eq!(judges(&bob, &lifted, &slow, "alice", NOW), dropped(Dropped::AdminsOnly));
     assert_eq!(judges(&bob, &lifted, &own, "alice", NOW), (Outcome::Kept, true));
+}
+
+/// `user` writes a note on its device, whose clock says `now`.
+fn notes(
+    device: &Peer,
+    user: &'static str,
+    rows: &Rows,
+    now: u64,
+    said: Noted,
+) -> Result<(RoomNote, Outcome, bool), String> {
+    let rows = rows.clone();
+    device.on(move |host| {
+        host.run(async move {
+            talk::write_note(&rows.room, account(user), 1, &rows.of(user), now, said).await
+        })
+    })
+}
+
+/// A device whose clock says `now` is handed a note of `user` as it is
+/// written, with what the chain says for the note's own date.
+fn judges_note(device: &Peer, rows: &Rows, note: &RoomNote, user: &'static str, now: u64) -> (Outcome, bool) {
+    let (rows, note) = (rows.clone(), note.clone());
+    let took = device.on(move |host| {
+        host.run(async move {
+            let read = talk::reads(&rows.of(user), account(user), 1, note.note.at_ms);
+            let Reads::Writer(by) = read else {
+                panic!("{read:?}")
+            };
+            talk::take_note(&rows.room, &note, &by, now).await
+        })
+    });
+    took.unwrap()
+}
+
+/// A note of `user` dated `at_ms`, whatever any clock says.
+fn note_by_hand(user: &str, room: &RoomName, at_ms: u64, what: RoomNoteWhat) -> RoomNote {
+    make_room_note(&identity(user), room, account(user), 1, at_ms, what).unwrap()
+}
+
+/// A NOTE OF THE USER'S OWN IS WRITTEN BY ONE CALL, AND DATED SO THAT IT
+/// DOES WHAT IT SAYS. By a clock that is four seconds slow, a delete by a
+/// right that was given a moment ago is the note of one who held no
+/// right; a delete of a line that is dated ahead is older than its line
+/// and takes nothing back, with no word to its writer; a pin is older
+/// than a pin that is dated ahead and changes nothing. So a note written
+/// here is dated no earlier than the change that gave the right, a delete
+/// no earlier than the line it names, and a pin after the pin that
+/// holds. A member's delete of its own line shows the line to be its
+/// own, and needs no right.
+#[test]
+fn an_own_note_is_dated_no_earlier_than_its_seat_and_its_line_and_after_the_pin_that_holds() {
+    const MADE_S: u32 = ((NOW - 3_600_000) / 1000) as u32;
+    /// How far alice's clock is behind the chain's, all along. bob's is right.
+    const SLOW: u64 = 4000;
+    let made = u64::from(MADE_S) * 1000;
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    // The room's creator gave alice the rights to delete and to pin in the block of NOW.
+    let mut policy = Policy::new(made, account("dave"));
+    let seats = [
+        Seat {
+            account: account("dave"),
+            rights: u32::MAX,
+        },
+        Seat {
+            account: account("alice"),
+            rights: RIGHT_DELETE | RIGHT_PIN,
+        },
+    ];
+    policy.set_seats(NOW, &seats, By::Creator).unwrap();
+    let rows = Rows {
+        room: room("lobby"),
+        policy,
+        made_s: MADE_S,
+        joined_s: MADE_S,
+    };
+    open_as_made([&alice, &bob], &rows);
+    let lobby = &rows.room;
+    // Each device is handed a line as it is written, at the chain's time `at` by its own clock.
+    let both_take = |line: &RoomLine, user: &'static str, at: u64| {
+        assert_eq!(judges(&alice, &rows, line, user, at - SLOW), (Outcome::Kept, true));
+        assert_eq!(judges(&bob, &rows, line, user, at), (Outcome::Kept, true));
+    };
+    let by_right = |id: Id| RoomNoteWhat::Delete(RoomDelete { id, signed: None });
+    let left = |why: Why| (Outcome::Left(why), false);
+
+    // THE SEAT. A line of bob written ten seconds before she was seated; seated, she takes it back at once.
+    let old = by_hand("bob", lobby, 1, NOW - 10_000);
+    both_take(&old, "bob", NOW - 10_000);
+    let said = Noted::Delete(id(&old));
+    let (gone, what, pass_on) = notes(&alice, "alice", &rows, NOW - SLOW, said).unwrap();
+    assert_eq!((gone.note.at_ms, gone.note.tick, what, pass_on), (NOW, 0, Outcome::Kept, true));
+    assert_eq!(gone.note.what, by_right(id(&old)));
+    // Dated by her clock, the note is one of somebody who held no right; as it was written, it takes the
+    // line back.
+    let slow = note_by_hand("alice", lobby, NOW - SLOW, by_right(id(&old)));
+    let no_right = (Outcome::Dropped(Dropped::NoRight), false);
+    assert_eq!(judges_note(&bob, &rows, &slow, "alice", NOW), no_right);
+    assert_eq!(texts(&page(&bob, lobby, 0)), ["by hand 1"]);
+    assert_eq!(judges_note(&bob, &rows, &gone, "alice", NOW), (Outcome::Kept, true));
+    assert!(page(&bob, lobby, 0).lines.is_empty());
+
+    // THE LINE. A line of the creator dated a hundred seconds ahead of the chain's time (the judge's window
+    // lets it be). She takes it back: the note carries the line's own time.
+    let ahead = by_hand("dave", lobby, 2, NOW + 100_000);
+    both_take(&ahead, "dave", NOW + 5000);
+    let clock = NOW + 6000 - SLOW;
+    let (gone, what, _) = notes(&alice, "alice", &rows, clock, Noted::Delete(id(&ahead))).unwrap();
+    assert_eq!((gone.note.at_ms, gone.note.tick, what), (NOW + 100_000, 0, Outcome::Kept));
+    // Dated by her clock the note is older than its line: it takes back nothing, on any device.
+    let slow = note_by_hand("alice", lobby, clock, by_right(id(&ahead)));
+    assert_eq!(judges_note(&bob, &rows, &slow, "alice", NOW + 6000), left(Why::BeforeItsLine));
+    assert_eq!(judges_note(&bob, &rows, &gone, "alice", NOW + 6000), (Outcome::Kept, true));
+    assert!(page(&bob, lobby, 0).lines.is_empty());
+
+    // A MEMBER'S OWN LINE. bob holds no right. He writes a line and takes it back: the note shows the line
+    // to be his, and needs no right.
+    let (mine, what, _) = writes(&bob, "bob", &rows, NOW + 7000).unwrap();
+    assert_eq!((mine.line.at_ms, what), (NOW + 7000, Outcome::Kept));
+    assert_eq!(judges(&alice, &rows, &mine, "bob", NOW + 7000 - SLOW), (Outcome::Kept, true));
+    let said = Noted::Delete(id(&mine));
+    let (back, what, pass_on) = notes(&bob, "bob", &rows, NOW + 8000, said).unwrap();
+    assert_eq!((back.note.at_ms, what, pass_on), (NOW + 8000, Outcome::Kept, true));
+    let shows = matches!(&back.note.what, RoomNoteWhat::Delete(RoomDelete { signed: Some(_), .. }));
+    assert!(shows, "{:?}", back.note.what);
+    assert_eq!(judges_note(&alice, &rows, &back, "bob", NOW + 8000 - SLOW), (Outcome::Kept, true));
+    assert!(page(&alice, lobby, 0).lines.is_empty());
+    // Of another's line he takes nothing back: the note shows nothing, and his own device drops it.
+    let theirs = by_hand("dave", lobby, 3, NOW + 9000);
+    both_take(&theirs, "dave", NOW + 9000);
+    let said = Noted::Delete(id(&theirs));
+    let (note, what, pass_on) = notes(&bob, "bob", &rows, NOW + 10_000, said).unwrap();
+    assert_eq!((note.note.what, what, pass_on), (by_right(id(&theirs)), no_right.0, false));
+    assert_eq!(texts(&page(&bob, lobby, 0)), ["by hand 3"]);
+
+    // THE PIN. She pins that line, and in the same millisecond of her clock says that nothing is pinned: the
+    // second note stands after the first.
+    let pins = |clock: u64, message: Option<Id>| {
+        let (note, what, _) = notes(&alice, "alice", &rows, clock, Noted::Pin(message)).unwrap();
+        assert_eq!(what, Outcome::Kept);
+        ((note.note.at_ms, note.note.tick), note)
+    };
+    let clock = NOW + 11_000 - SLOW;
+    assert_eq!(pins(clock, Some(id(&theirs))).0, (clock, 0));
+    assert_eq!(page(&alice, lobby, 0).pinned, Some(id(&theirs)));
+    assert_eq!(pins(clock, None).0, (clock, 1));
+    assert_eq!(page(&alice, lobby, 0).pinned, None);
+    // The creator pins the line, dated ninety seconds ahead of the chain's time; both devices hold that note.
+    let ahead = note_by_hand("dave", lobby, NOW + 90_000, RoomNoteWhat::Pin(Some(id(&theirs))));
+    assert_eq!(judges_note(&alice, &rows, &ahead, "dave", NOW + 12_000 - SLOW), (Outcome::Kept, true));
+    assert_eq!(judges_note(&bob, &rows, &ahead, "dave", NOW + 12_000), (Outcome::Kept, true));
+    assert_eq!(page(&bob, lobby, 0).pinned, Some(id(&theirs)));
+    // Dated by her clock, a pin of hers is older than the one that holds and changes nothing; as it is
+    // written here it stands after that one, and holds on every device.
+    let clock = NOW + 13_000 - SLOW;
+    let slow = note_by_hand("alice", lobby, clock, RoomNoteWhat::Pin(None));
+    assert_eq!(judges_note(&bob, &rows, &slow, "alice", NOW + 13_000), left(Why::Older));
+    let (at, unpin) = pins(clock, None);
+    assert_eq!(at, (NOW + 90_000, 1));
+    assert_eq!(judges_note(&bob, &rows, &unpin, "alice", NOW + 13_000), (Outcome::Kept, true));
+    assert_eq!(page(&bob, lobby, 0).pinned, None);
 }

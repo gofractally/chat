@@ -9,9 +9,9 @@
 use super::common;
 use chat_core::clear::{
     make_room_line, make_room_note, room_line_id, room_line_id_of, room_line_signed, room_note_id,
-    sign_room_line, ClearError,
+    sign_room_line, sign_room_note, ClearError,
 };
-use chat_core::held::{HeldRoom, Outcome, Reads, Shown, Why, Writer, Writes, Writing};
+use chat_core::held::{HeldRoom, Noting, Outcome, Reads, Shown, Why, Writer, Writes, Writing};
 use chat_core::room::{
     missing, Arrival, Dropped, Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN,
 };
@@ -4774,6 +4774,97 @@ fn a_members_own_deletes_in_an_answer_are_held_to_its_rate_by_their_dates() {
     // NOTES BY A RIGHT are not counted so: 65 of an administrator's, a millisecond apart, are all kept.
     let (_, took) = answered(each(&|n| delete(&carol, NOW - n, [n as u8; 16])));
     assert_eq!(count(&took, KEPT), MAX_ANSWER_NOTES);
+}
+
+/// The note that `who` signs of what the value says a note written here
+/// carries.
+fn noted(who: &Who, noting: &Noting) -> RoomNote {
+    let note = RoomNoteSigned {
+        room: lobby().clone(),
+        author: who.account,
+        author_version: who.version,
+        at_ms: noting.at_ms,
+        tick: noting.tick,
+        what: noting.what.clone(),
+    };
+    sign_room_note(&who.id, note).unwrap()
+}
+
+/// A NOTE WRITTEN ON THIS DEVICE is dated by its clock, AND A DELETE
+/// NEVER BEFORE THE LINE IT NAMES: a line may be dated ahead of an honest
+/// clock by the judge's window, and a delete dated before its line takes
+/// back nothing, on any device, with no word to its writer. A PIN stands
+/// after the pin that holds. And a delete of the writer's own line shows
+/// it to be the writer's.
+#[test]
+fn a_delete_written_here_is_dated_no_earlier_than_its_line_and_a_pin_after_the_pin_that_holds() {
+    let (alice, carol) = (who(1), who(3));
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    let mut device = Device::new(8, false);
+    // Three lines of alice: one written a minute ago; one dated a minute and a half AHEAD of this device's
+    // clock (her clock runs ahead), and one more of that millisecond with a counter.
+    let old = line(&alice, 1, NOW - 60 * S, &[]);
+    let ahead = line(&alice, 2, NOW + 90 * S, &[]);
+    let counted = RoomLineSigned {
+        tick: 3,
+        ..line(&alice, 3, NOW + 90 * S, &[]).line
+    };
+    let counted = sign_room_line(&alice.id, counted).unwrap();
+    assert_eq!(device.line(&old, &reads(&alice, 0), History, NOW), (KEPT, false));
+    for line in [&ahead, &counted] {
+        assert_eq!(device.line(line, &reads(&alice, 0), Live, NOW), (KEPT, true));
+    }
+    let by_right = |id: Id| RoomNoteWhat::Delete(RoomDelete { id, signed: None });
+    let carries = |now: u64, who: &Who, line: Id| {
+        let noting = device.room.to_delete(now, who.account, line);
+        ((noting.at_ms, noting.tick), noting.what)
+    };
+    // BY THE CLOCK, of a line dated before it; of a line that is not held; and when the clock has passed the
+    // line that was ahead.
+    assert_eq!(carries(NOW, &carol, id(&old)), ((NOW, 0), by_right(id(&old))));
+    assert_eq!(carries(NOW, &carol, [7; 16]), ((NOW, 0), by_right([7; 16])));
+    assert_eq!(carries(NOW + 91 * S, &carol, id(&ahead)), ((NOW + 91 * S, 0), by_right(id(&ahead))));
+    // THE LINE'S OWN TIME, of a line dated after the clock: its millisecond, and its counter.
+    assert_eq!(carries(NOW, &carol, id(&ahead)), ((NOW + 90 * S, 0), by_right(id(&ahead))));
+    assert_eq!(carries(NOW, &carol, id(&counted)), ((NOW + 90 * S, 3), by_right(id(&counted))));
+    // THE WRITER'S OWN LINE: the note says who signed it. Of another's line it says nothing of that.
+    let own = RoomNoteWhat::Delete(RoomDelete {
+        id: id(&old),
+        signed: Some(room_line_signed(&old.line).unwrap()),
+    });
+    assert_eq!(carries(NOW, &alice, id(&old)), ((NOW, 0), own));
+    // THROUGH THE DOOR. Dated by the clock, a delete of the line that is ahead does nothing; as the value
+    // says to date it, it takes the line back.
+    let by_clock = delete(&carol, NOW, id(&ahead));
+    assert_eq!(device.note(&by_clock, &admin, Live, NOW), left(Why::BeforeItsLine));
+    for line in [&ahead, &counted] {
+        let note = noted(&carol, &device.room.to_delete(NOW, carol.account, id(line)));
+        assert_eq!(device.note(&note, &admin, Live, NOW), (KEPT, true));
+    }
+    assert_eq!(device.shown(NOW + 100 * S), [1]);
+    let own = noted(&alice, &device.room.to_delete(NOW, alice.account, id(&old)));
+    assert_eq!(device.note(&own, &reads(&alice, 0), Live, NOW), (KEPT, true));
+    assert!(device.shown(NOW).is_empty());
+
+    // THE PIN. With no pin held: the clock's time.
+    let says = |device: &Device, now: u64, message: Id| {
+        let noting = device.room.to_pin(now, Some(message));
+        ((noting.at_ms, noting.tick), noting.what)
+    };
+    let (x, y) = ([1; 16], [2; 16]);
+    assert_eq!(says(&device, NOW, x), ((NOW, 0), RoomNoteWhat::Pin(Some(x))));
+    // A pin note is held that is dated a minute ahead of this device's clock. Dated by the clock, a pin
+    // written here is older than it and does nothing; as the value says to date it, it holds.
+    let held = pin(&carol, NOW + 60 * S, Some(x));
+    assert_eq!(device.note(&held, &admin, Live, NOW), (KEPT, true));
+    assert_eq!(device.note(&pin(&carol, NOW, Some(y)), &admin, Live, NOW), left(Why::Older));
+    assert_eq!(says(&device, NOW, y), ((NOW + 60 * S, 1), RoomNoteWhat::Pin(Some(y))));
+    let newer = noted(&carol, &device.room.to_pin(NOW, Some(y)));
+    assert_eq!(device.note(&newer, &admin, Live, NOW), (KEPT, true));
+    assert_eq!(device.pinned(NOW).map(|(id, _)| id), Some(y));
+    // At the very time of the pin that holds: after it too. When the clock has passed it: the clock's time.
+    assert_eq!(says(&device, NOW + 60 * S, x).0, (NOW + 60 * S, 2));
+    assert_eq!(says(&device, NOW + 61 * S, x), ((NOW + 61 * S, 0), RoomNoteWhat::Pin(Some(x))));
 }
 
 // ----------------------------------- what the chain's log does not reach

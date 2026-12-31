@@ -81,18 +81,21 @@
 //! refuses an effort other than 0 until the chain's read of a final
 //! block's id is built.
 //!
-//! AN OWN LINE IS DATED NO EARLIER THAN THE CHAIN LETS IT STAND
-//! ([`write_line`]). The judge reads a record by what stood at its own
-//! date, and a device's clock may be behind the chain's: a line dated
-//! five seconds before its writer joined is the line of one who had not
-//! joined, on every device and for good. So the writer keeps the judge's
-//! rule on its own records ([`own_floor`]): no earlier than the room's
-//! making; no earlier than the newest change of the room's policy, from
-//! which on what is read for a date is what stands now; and no earlier
-//! than the writer's joining and the wait the room asks. WHERE THAT DATE
-//! LIES FURTHER AHEAD OF THE CLOCK THAN THE JUDGE'S WINDOW, NOTHING IS
-//! WRITTEN. Within the window the line is dated ahead of the device's
-//! clock, as the judge lets any writer date one.
+//! AN OWN RECORD IS DATED NO EARLIER THAN THE CHAIN LETS IT STAND
+//! ([`write_line`], [`write_note`]). The judge reads a record by what
+//! stood at its own date, and a device's clock may be behind the
+//! chain's: a line dated five seconds before its writer joined is the
+//! line of one who had not joined, on every device and for good. So the
+//! writer keeps the judge's rule on its own records ([`own_floor`]): no
+//! earlier than the room's making; no earlier than the newest change of
+//! the room's policy, from which on what is read for a date is what
+//! stands now (a seat given is such a change); and, but for a note made
+//! by a right, no earlier than the writer's joining and the wait the
+//! room asks. A DELETE IS DATED NO EARLIER THAN THE LINE IT NAMES, AND
+//! A PIN AFTER THE PIN THAT HOLDS (`chat_core::held`). WHERE THE DATE
+//! THE CHAIN ASKS FOR LIES FURTHER AHEAD OF THE CLOCK THAN THE JUDGE'S
+//! WINDOW, NOTHING IS WRITTEN. Within the window the record is dated
+//! ahead of the device's clock, as the judge lets any writer date one.
 //!
 //! No clock runs here either: every call is handed the time, and a room
 //! asks its peers when one comes ([`peer_came`]), never by a timer.
@@ -100,18 +103,18 @@
 use crate::engine::identity;
 use crate::rand;
 use crate::store::{self, Talk};
-use chat_core::clear::{room_line_work_of, sign_room_line};
+use chat_core::clear::{room_line_work_of, sign_room_line, sign_room_note};
 use chat_core::held::{HeldRoom, Outcome, Reads, Writer, Writes};
 use chat_core::keys::{Key, PinnedKey};
-use chat_core::room::{Earlier, Standing, Start, WorkAsked};
+use chat_core::room::{Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
-    RoomRow, RoomRowWhat, RoomWork, ROOM_LIVE_WINDOW_MS, ROOM_ROWS,
+    RoomNoteSigned, RoomRow, RoomRowWhat, RoomWork, ROOM_LIVE_WINDOW_MS, ROOM_ROWS,
 };
 use chat_core::work::Work;
 use chat_core::{Id, Identity};
 use chat_wire::keys::{named, KeyRow, Named};
-use chat_wire::policy::{Policy, Read as Stood};
+use chat_wire::policy::{Policy, Read as Stood, Seat};
 use psibase_client_plugin::{Batch, Error, Result};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -440,19 +443,33 @@ pub async fn take_note(
     .await
 }
 
-/// THE EARLIEST DATE AN OWN LINE OF AN ACCOUNT MAY CARRY, by what the
-/// chain says now, in milliseconds. The judge reads a line by what stood
-/// at the line's date, and its writer makes it by what stands now. So:
-/// NO EARLIER THAN THE ROOM'S MAKING, AND THAN THE NEWEST CHANGE OF THE
-/// ROOM'S POLICY (a wait or admins-only set or lifted, work asked, a
-/// seat given), from which on what is read for a date is what stands
-/// now; AND NO EARLIER THAN THE ACCOUNT'S JOINING AND THE WAIT the room
-/// asks for now. In the network's own room there is neither joining nor
-/// wait ([`membership`]).
-fn own_floor(chain: &Chain) -> u64 {
+/// THE EARLIEST DATE AN OWN RECORD OF `account` MAY CARRY, by what the
+/// chain says now, in milliseconds. The judge reads a record by what
+/// stood at the record's date, and its writer makes it by what stands
+/// now. So: NO EARLIER THAN THE ROOM'S MAKING, AND THAN THE NEWEST
+/// CHANGE OF THE ROOM'S POLICY (a wait or admins-only set or lifted,
+/// work asked, a seat given), from which on what is read for a date is
+/// what stands now; AND NO EARLIER THAN THE ACCOUNT'S JOINING AND THE
+/// WAIT the room asks for now. In the network's own room there is
+/// neither joining nor wait ([`membership`]).
+///
+/// `right`: for a note, the right that lets one be made of another's
+/// message. OF AN ACCOUNT THAT HOLDS IT NOW the judge asks neither
+/// membership nor a wait, and neither is asked here. (An account that
+/// does not hold it makes a note only of a line of its own, as a
+/// member.)
+fn own_floor(chain: &Chain, account: Account, right: Option<u32>) -> u64 {
     let made_ms = u64::from(chain.made_s) * 1000;
     let floor = made_ms.max(chain.policy.changed_ms());
-    let (_, joined_s, wait_s) = membership(chain, chain.policy.now().0.wait_s);
+    let (settings, seats) = chain.policy.now();
+    let holds = |right: u32| {
+        let its = |seat: &Seat| seat.account == account && seat.rights & right != 0;
+        seats.iter().any(its)
+    };
+    if right.is_some_and(holds) {
+        return floor;
+    }
+    let (_, joined_s, wait_s) = membership(chain, settings.wait_s);
     floor.max(u64::from(joined_s) * 1000 + u64::from(wait_s) * 1000)
 }
 
@@ -499,7 +516,7 @@ pub async fn write_line(
 ) -> Result<(RoomLine, Outcome, bool)> {
     let identity = identity()?;
     let nonce = rand::bytes::<16>()?;
-    let at_ms = dated(own_floor(chain), now_ms)?;
+    let at_ms = dated(own_floor(chain, author, None), now_ms)?;
     let write = look(room, |held| held.to_write(at_ms)).await?;
     let Reads::Writer(by) = reads(chain, author, author_version, write.at_ms) else {
         return Err(Error::new(
@@ -559,6 +576,66 @@ pub struct Said {
     pub image: Option<RoomImage>,
     /// Seconds after which the line ends by its writer's wish; 0: none.
     pub expire: u32,
+}
+
+/// What the user says in a note of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Noted {
+    /// The line with this id is taken back.
+    Delete(Id),
+    /// This message is the pinned one; none: nothing is pinned.
+    Pin(Option<Id>),
+}
+
+/// A NOTE OF THE USER'S OWN, written now: a line is taken back, or the
+/// pin is set. Dated as the room says (`HeldRoom::to_delete`,
+/// `HeldRoom::to_pin`): by the clock handed in, and no earlier than
+/// what the chain says lets a note of this account stand
+/// ([`own_floor`]); A DELETE NEVER BEFORE THE LINE IT NAMES, a pin after
+/// the pin that holds. A delete of a line of the user's own that the
+/// device holds shows the line to be the user's and needs no right;
+/// every other note is made by a right, which the judge reads for the
+/// note's date. Signed with the chat key, and taken as any other note
+/// is: what the judge said of it is in the result (a note by a right
+/// that the account does not hold is dropped here, as on every device).
+/// The note, to be handed to the neighbours if it was kept and passed
+/// on.
+pub async fn write_note(
+    room: &RoomName,
+    author: Account,
+    author_version: u32,
+    chain: &Chain<'_>,
+    now_ms: u64,
+    said: Noted,
+) -> Result<(RoomNote, Outcome, bool)> {
+    let identity = identity()?;
+    let right = match said {
+        Noted::Delete(_) => RIGHT_DELETE,
+        Noted::Pin(_) => RIGHT_PIN,
+    };
+    let at_ms = dated(own_floor(chain, author, Some(right)), now_ms)?;
+    let noting = look(room, |held| match said {
+        Noted::Delete(id) => held.to_delete(at_ms, author, id),
+        Noted::Pin(message) => held.to_pin(at_ms, message),
+    })
+    .await?;
+    let Reads::Writer(by) = reads(chain, author, author_version, noting.at_ms) else {
+        return Err(Error::new(
+            "the chain does not say what holds for a note of this account written now",
+        ));
+    };
+    let note = RoomNoteSigned {
+        room: room.clone(),
+        author,
+        author_version,
+        at_ms: noting.at_ms,
+        tick: noting.tick,
+        what: noting.what,
+    };
+    let note = sign_room_note(&identity, note)
+        .map_err(|_| Error::new("that cannot be a note of a public room"))?;
+    let (what, pass_on) = take_note(room, &note, &by, now_ms).await?;
+    Ok((note, what, pass_on))
 }
 
 /// The chain says that `author` is banned from the room, has left it or

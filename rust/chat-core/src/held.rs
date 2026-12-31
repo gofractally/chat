@@ -311,6 +311,20 @@
 //! later than the device's clock. That is the writer's rule: no line is
 //! refused for what it names (`crate::room`).
 //!
+//! A NOTE WRITTEN HERE ([`HeldRoom::to_delete`], [`HeldRoom::to_pin`]).
+//! Its time is the device's clock too, with two rules that a line does
+//! not have. A DELETE IS DATED NO EARLIER THAN THE LINE IT NAMES: a line
+//! may be dated ahead of an honest clock, by the judge's window, and a
+//! delete dated before its line takes back nothing, on any device, and
+//! its writer is told nothing. So where the value holds the line and
+//! the line is dated after the clock, the note carries the line's own
+//! time. A PIN STANDS AFTER THE PIN NOTE THAT HOLDS, for the same
+//! cause: of two the newer holds. And a delete of a held line of the
+//! writer's own shows its author to be the line's
+//! (`RoomDelete::signed`), which needs no right. A LIMIT: of a line the
+//! value does not hold it knows neither the time nor the author, and
+//! the note is dated by the clock and shows nothing.
+//!
 //! EVERY BOUND, and what holds it:
 //! - slots (lines, Gone, Ended together): `keep`, by the oldest leaving;
 //! - marks: `keep` made by a right and `keep` made by a member's own
@@ -400,7 +414,7 @@
 //! BOUND. At the bound the order tells: a line taken back after it was
 //! held keeps a slot, one taken back before it came keeps none.
 
-use crate::clear::{room_line_id, room_line_id_of, room_note_id};
+use crate::clear::{room_line_id, room_line_id_of, room_line_signed, room_note_id};
 use crate::keys::PinnedKey;
 use crate::room::{
     believe_note, earlier, judge_line, line_end, rate_interval, Accepted, Arrival, Asked, Before,
@@ -481,6 +495,15 @@ pub struct Writing {
     pub at_ms: u64,
     pub tick: u16,
     pub parents: Vec<Id>,
+}
+
+/// What a note written on this device carries: its time, and what it
+/// says ([`HeldRoom::to_delete`], [`HeldRoom::to_pin`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Noting {
+    pub at_ms: u64,
+    pub tick: u16,
+    pub what: RoomNoteWhat,
 }
 
 /// A reason of the holder's own not to take what the judge accepted.
@@ -1747,6 +1770,52 @@ impl HeldRoom {
             at_ms,
             tick,
             parents,
+        }
+    }
+
+    /// WHAT A DELETE WRITTEN ON THIS DEVICE AT `now_ms` CARRIES, by
+    /// `author`, of the line `id`. ITS TIME IS THE DEVICE'S CLOCK, AND
+    /// NEVER BEFORE THE LINE'S OWN: where the value holds the line and
+    /// the line is dated after the clock, the note carries the line's
+    /// time, its counter with it. WHERE THE LINE IS HELD AND IS
+    /// `author`'S OWN, the note shows it to be (`RoomDelete::signed`): a
+    /// member's own delete. Of any other line, and of one the value does
+    /// not hold, it shows nothing: a delete by a right, dated by the
+    /// clock. See the module.
+    pub fn to_delete(&self, now_ms: u64, author: Account, id: Id) -> Noting {
+        let held = self.ids.get(&id).and_then(|key| Some((key, &self.slots.get(key)?.1)));
+        let (time, signed) = match held {
+            Some((key, Slot::Line(line, _))) => {
+                let own = line.line.author == author;
+                let signed = room_line_signed(&line.line).ok().filter(|_| own);
+                (key.time().max((now_ms, 0)), signed)
+            }
+            _ => ((now_ms, 0), None),
+        };
+        Noting {
+            at_ms: time.0,
+            tick: time.1,
+            what: RoomNoteWhat::Delete(RoomDelete { id, signed }),
+        }
+    }
+
+    /// WHAT A PIN NOTE WRITTEN ON THIS DEVICE AT `now_ms` CARRIES:
+    /// `message` is the pinned one (none: nothing is pinned). ITS TIME IS
+    /// THE DEVICE'S CLOCK, AND AFTER THE PIN NOTE THAT HOLDS: where that
+    /// one is dated at the clock's time or later (its writer's clock is
+    /// ahead, or it was written in this very millisecond), the note
+    /// stands at the next counter after it. See the module.
+    pub fn to_pin(&self, now_ms: u64, message: Option<Id>) -> Noting {
+        let held = (self.pinned.at_ms, self.pinned.tick);
+        let time = match self.pin.is_some() && held >= (now_ms, 0) {
+            false => (now_ms, 0),
+            true if held.1 < u16::MAX => (held.0, held.1 + 1),
+            true => (held.0.saturating_add(1), 0),
+        };
+        Noting {
+            at_ms: time.0,
+            tick: time.1,
+            what: RoomNoteWhat::Pin(message),
         }
     }
 
