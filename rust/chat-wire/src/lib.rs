@@ -24,6 +24,7 @@ pub type Account = u64;
 /// the row's `title` and `picture` are stored and not shown.
 pub const DEFAULT_ROOM: &str = "everyone";
 
+pub mod keys;
 pub mod policy;
 
 /// The bounds of the service's inputs and what it keeps.

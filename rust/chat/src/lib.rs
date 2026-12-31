@@ -64,8 +64,10 @@
 //! its form before anything is read by it. Of the room actions, `setAdmins` reads at
 //! most 16 membership rows, and `closeRoom` and `sweepRoom` remove at most
 //! 64 rows of a room; every other one touches a fixed handful. A room's
-//! policy row (table 13) is one row of at most 4,096 bytes whatever is
-//! done to the room: its log of changes holds 64.
+//! policy row (table 13) is one row of at most 16 KiB whatever is done to
+//! the room: its log of changes holds 64, each at most the 16 seats. An
+//! account's key row (table 0) holds at most 8 versions of its keys, the
+//! one in force and the 7 before it, however often the keys are set.
 
 mod statement;
 pub use chat_wire as wire;
@@ -81,7 +83,8 @@ pub fn expired(expires: u32, now: u32) -> bool {
 pub mod tables {
     use psibase::AccountNumber;
 
-    /// An account's public chat keys. Public.
+    /// An account's public chat keys: the ones in force and, in the same
+    /// row, the versions before them that the chain keeps. Public.
     #[table(name = "KeysTable", index = 0)]
     #[derive(
         Debug,
@@ -106,6 +109,18 @@ pub mod tables {
         pub sign_key: Vec<u8>,
         /// The time of the block that set them, in seconds.
         pub set_at: u32,
+        /// THE VERSIONS BEFORE THIS ONE THAT THE CHAIN KEEPS, the oldest
+        /// first, each as the row said it (`chat_wire::keys::KeyRow`: its
+        /// version, its two keys, when it was set): typed members, and no
+        /// run of bytes. At most `chat_wire::keys::KEPT_VERSIONS` less
+        /// one, so eight versions in all; when one more is set the oldest
+        /// leaves. A line or a note of a public room names the version it
+        /// was signed under, and a device that comes later checks it
+        /// under that version's keys; an earlier version was replaced
+        /// when the one after it was set, and signs nothing dated from
+        /// then on. The rule is in `chat_wire::keys`, once: `setKeys`
+        /// keeps them with it and a device reads with it.
+        pub earlier: Vec<chat_wire::keys::KeyRow>,
     }
 
     /// The id of the last mail stored: one row.
@@ -1649,7 +1664,10 @@ pub mod service {
     /// Sets the sender's chat keys. `expectVersion`: the version of the
     /// keys it has now, 0 for none; the new keys have the next. Each key is
     /// 33 bytes, a compressed P-256 point (first byte 2 or 3); whether it
-    /// is on the curve is for whoever uses it to check.
+    /// is on the curve is for whoever uses it to check. THE KEYS THAT
+    /// WERE IN FORCE ARE KEPT in the row as an earlier version, with the
+    /// time they were set: the newest eight versions in all, and the
+    /// oldest leaves (`Keys::earlier`).
     #[action]
     fn setKeys(expectVersion: u32, encKey: Vec<u8>, signKey: Vec<u8>) {
         if !a_key(&encKey) || !a_key(&signKey) {
@@ -1657,22 +1675,32 @@ pub mod service {
         }
         let account = get_sender();
         let keys = KeysTable::new();
-        let version = keys
-            .get_index_pk()
-            .get(&account)
-            .map_or(0, |row| row.version);
+        let was = keys.get_index_pk().get(&account);
+        let version = was.as_ref().map_or(0, |row| row.version);
         if version != expectVersion {
             abort_message("the keys are not at the version expected");
         }
         let Some(version) = version.checked_add(1) else {
             abort_message("no more versions")
         };
+        let mut earlier = Vec::new();
+        if let Some(was) = was {
+            earlier = was.earlier;
+            let was = chat_wire::keys::KeyRow {
+                version: was.version,
+                enc_key: was.enc_key,
+                sign_key: was.sign_key,
+                set_at: was.set_at,
+            };
+            chat_wire::keys::replaced(&mut earlier, was);
+        }
         let row = Keys {
             account,
             version,
             enc_key: encKey,
             sign_key: signKey,
             set_at: now(),
+            earlier,
         };
         stored(keys.put(&row));
         let event = events::KeysChanged {

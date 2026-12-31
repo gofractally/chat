@@ -381,7 +381,8 @@ fn first_keys_are_version_1_and_each_change_is_the_next(chain: psibase::Chain) -
             version: 1,
             enc_key: key(1),
             sign_key: key(2),
-            set_at: at
+            set_at: at,
+            earlier: vec![],
         })
     );
 
