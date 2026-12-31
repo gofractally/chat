@@ -365,9 +365,14 @@
 //!   is let go, and NO WRITER THAT HAS ANYTHING ON ACCOUNT IS PUT OUT for
 //!   another: a live line or note of one more writer is not taken
 //!   ([`Why::Busy`]). So a writer has a burst again only when the rule
-//!   itself gives it one. (An interval of an hour keeps a writer on
-//!   account for up to ten hours: a device hears at most `ROOM_RATES`
-//!   writers live in that time.) The counts of the notes written by a
+//!   itself gives it one. SAID EXACTLY: a writer keeps its place from
+//!   its line until its count clears, which is one interval for one
+//!   line and ten for a burst. So within any ONE interval a device
+//!   hears at most `ROOM_RATES` writers live; and `ROOM_RATES` accounts
+//!   that each write one line an interval hold every place for as long
+//!   as they go on: every other writer is [`Why::Busy`] on every
+//!   device, and heard by nobody live. At an interval of an hour that
+//!   takes them 4,096 lines an hour. The counts of the notes written by a
 //!   right are kept apart, as many again; they clear within ten seconds,
 //!   so what members write never keeps an administrator's note out;
 //! - what is remembered of asking: the asks that are open, three and
@@ -1374,8 +1379,9 @@ impl HeldRoom {
 
     /// Whether what a live line or note would count in can be kept: its
     /// writer is on account there, or a place is free once the writers
-    /// with nothing on account are let go. `taken`: the judge's word, and
-    /// `was`: the writer's two rates before it.
+    /// with nothing on account are let go. `taken`: the judge's word,
+    /// with the writer's two counts as they stand after it: the one that
+    /// is not what the value keeps is the one that moved.
     fn has_rate(&mut self, writer: Account, by: &Writer, taken: &Accepted, now_ms: u64) -> bool {
         if taken.arrival != Arrival::Live {
             return true;
