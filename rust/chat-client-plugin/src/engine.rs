@@ -37,7 +37,7 @@ use chat_core::wire::{
 use chat_core::{conv, Id, Identity, PinnedKey};
 use chat_wire::limits::MAX_ACK;
 use psibase::AccountNumber;
-use psibase_client_plugin::{self as pcp, host, kind, Error, Notify, Result};
+use psibase_client_plugin::{self as pcp, host, kind, method, Error, MethodNumber, Notify, Result};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -3280,14 +3280,14 @@ enum Item {
     Message(Id),
 }
 
-fn actions(item: &Item) -> Vec<(&'static str, Vec<u8>)> {
+fn actions(item: &Item) -> Vec<(MethodNumber, Vec<u8>)> {
     match item {
         Item::Signal(to, parts) => parts
             .iter()
-            .map(|data| ("signal", carrier::signal_args(*to, data)))
+            .map(|data| (method!("signal"), carrier::signal_args(*to, data)))
             .collect(),
-        Item::Ack(ids) => vec![("ack", carrier::ack_args(ids))],
-        Item::Receipt(due, body) => vec![("send", carrier::send_args(&[due.to], body))],
+        Item::Ack(ids) => vec![(method!("ack"), carrier::ack_args(ids))],
+        Item::Receipt(due, body) => vec![(method!("send"), carrier::send_args(&[due.to], body))],
         Item::Message(id) => {
             with(|core| core.outbox.get(id).map(carrier::mailbox)).unwrap_or_default()
         }

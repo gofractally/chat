@@ -11,7 +11,7 @@ use chat_wire::{
     limits::{a_room_name, app_text, APP_HISTORY},
 };
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, live::Live, names::kept, Error, Result,
+    self as pcp, envelope, host, kind, live::Live, method, names::kept, Error, Result,
 };
 use psio::graphql::prepared::Answer;
 
@@ -160,8 +160,8 @@ impl rooms::ApiHandler for Rooms {
         review(&owner, &room, &text).await?;
         let proof = statement::public_line(&owner, &room, rooms::SERVICE, 0, &text).await?;
         let mut tx = host::transaction();
-        tx.add("postRoomAs", psio::to_pssz(&(owner_id, room, via, text, proof)));
-        Ok(tx.submit().await?.id)
+        tx.add(method!("postRoomAs"), psio::to_pssz(&(owner_id, room, via, text, proof)));
+        Ok(tx.submit().await?.id.map(psio::to_hex_lower).unwrap_or_default())
     }
 
     async fn reply_to_room(
@@ -176,8 +176,8 @@ impl rooms::ApiHandler for Rooms {
         review(&owner, &room, &text).await?;
         let proof = statement::public_line(&owner, &room, rooms::SERVICE, target, &text).await?;
         let mut tx = host::transaction();
-        tx.add("replyRoom", psio::to_pssz(&(owner_id, room, target, text, proof)));
-        Ok(tx.submit().await?.id)
+        tx.add(method!("replyRoom"), psio::to_pssz(&(owner_id, room, target, text, proof)));
+        Ok(tx.submit().await?.id.map(psio::to_hex_lower).unwrap_or_default())
     }
 
     async fn react_in_room(
@@ -192,8 +192,8 @@ impl rooms::ApiHandler for Rooms {
             return Err(Error::new("Invalid reaction"));
         }
         let mut tx = host::transaction();
-        tx.add("reactRoom", psio::to_pssz(&(owner_id, room, target, emoji)));
-        Ok(tx.submit().await?.id)
+        tx.add(method!("reactRoom"), psio::to_pssz(&(owner_id, room, target, emoji)));
+        Ok(tx.submit().await?.id.map(psio::to_hex_lower).unwrap_or_default())
     }
 
     async fn request_room_post(
@@ -247,8 +247,9 @@ impl rooms::ApiHandler for Rooms {
             Some(true) => {
                 let bytes = psio::to_pssz(&(owner_id, post.room, via, post.text, proof));
                 let action = host::Action {
-                    method: "postRoomAs".into(),
+                    method: method!("postRoomAs"),
                     data: bytes,
+                    service: None,
                 };
                 return host::proxy()
                     .tx_add_allowed(tx, vec![action], host::Allowed::Once as u8)

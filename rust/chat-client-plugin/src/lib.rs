@@ -35,7 +35,8 @@ use chat_core::wire::{
 use chat_core::{conv as ids, Id};
 use engine::{account, changed, hex, id_of, identity, lock, mine, name, state_key, with};
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result,
+    self as pcp, envelope, host, kind, method, Connection, Edge, Error, Page, PageInfo, Remote,
+    Result,
 };
 use std::collections::BTreeMap;
 use store::{code, ConvRow, Msg, CHUNK};
@@ -880,7 +881,7 @@ impl ApiHandler for Chat {
             let keys = identity.public();
             let mut transaction = host::transaction();
             transaction.add(
-                "setKeys",
+                method!("setKeys"),
                 carrier::set_keys_args(expect, &keys.enc, &keys.sign),
             );
             transaction.submit().await?;
@@ -1841,7 +1842,7 @@ mod profile_notice;
 mod calls;
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag, api::rooms::api::Tag, api::events::api::Tag, civility::api::Tag, civility::events::api::Tag, contact_settings::api::Tag],
     tables: [contact_settings::Stored, store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

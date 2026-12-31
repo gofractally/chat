@@ -28,6 +28,7 @@
 use crate::store::OutRow;
 use chat_core::wire::Account;
 use chat_wire::limits::{MAX_BODY, MAX_RECIPIENTS};
+use psibase_client_plugin::{method, MethodNumber};
 
 /// Which carrier takes a message now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,10 +68,10 @@ pub fn route(out: &OutRow, direct: bool) -> Route {
 /// The mailbox's actions for one message: `(method, packed arguments)` of
 /// the service `chat`. More than 32 recipients are two `send`s of the same
 /// envelope.
-pub fn mailbox(out: &OutRow) -> Vec<(&'static str, Vec<u8>)> {
+pub fn mailbox(out: &OutRow) -> Vec<(MethodNumber, Vec<u8>)> {
     out.to
         .chunks(MAX_RECIPIENTS)
-        .map(|to| ("send", send_args(to, &out.bytes)))
+        .map(|to| (method!("send"), send_args(to, &out.bytes)))
         .collect()
 }
 

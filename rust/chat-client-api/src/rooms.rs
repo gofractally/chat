@@ -1,7 +1,7 @@
 //! Chat public room client. Copy this binding unchanged into a pinned app
 //! that cannot link chat-client-api. Include statement.rs and the Psibase and PSIO crates.
 #![allow(dead_code)]
-use psibase_client_plugin::{self as pcp, host, live::Live, Error, Remote, Result};
+use psibase_client_plugin::{self as pcp, host, live::Live, method, Error, Remote, Result};
 use psio::{PsszPack, PsszUnpack};
 
 pub const LIVE: &[u8; 4] = b"AR01";
@@ -118,8 +118,13 @@ pub async fn get_or_create_post(room: String, text: String) -> Result<String> {
         return Err(Error::new("Account or network changed"));
     }
     let mut tx = host::transaction();
-    tx.add("postRoom", psio::to_pssz(&(room, text, proof)));
-    Ok(tx.submit().await?.id)
+    tx.add(method!("postRoom"), psio::to_pssz(&(room, text, proof)));
+    Ok(tx
+        .submit()
+        .await?
+        .id
+        .map(psio::to_hex_lower)
+        .unwrap_or_default())
 }
 
 /// Publish in another app's existing room. The broker holds the call while
@@ -150,5 +155,10 @@ pub async fn post_to_room(owner: String, room: String, text: String) -> Result<S
         let _ = tx.drop().await;
         return Err(Error::new("Account or network changed"));
     }
-    Ok(tx.submit().await?.id)
+    Ok(tx
+        .submit()
+        .await?
+        .id
+        .map(psio::to_hex_lower)
+        .unwrap_or_default())
 }
