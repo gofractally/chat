@@ -314,7 +314,18 @@
 //! that peer until then), and only then is the answer counted and does
 //! the floor come down. (A writer THE CHAIN DOES NOT HAVE is another
 //! matter: its record is refused and the answer is counted,
-//! [`Why::NoKey`].) IN THEIR TURN are the lines inside
+//! [`Why::NoKey`].) ONE ANSWER AN ASK, ALSO WHILE IT WAITS: the answer
+//! that waits so is the one answer of its peer to that ask. The value
+//! remembers which it was (a hash of its bytes, and of the ask's), and
+//! until it is counted takes that answer alone, handed in again: OF
+//! ANY OTHER ANSWER OF THAT PEER TO THAT ASK NOTHING IS JUDGED
+//! ([`Why::NotAsked`]), and the caller is asked of no writer for it.
+//! So a peer has the records of one answer judged for each ask that is
+//! made of it, and the asks made of it are counted (above): the caller
+//! keeps no count of its own. (What does not pack as an answer of the
+//! wire is no answer, and nothing of it is taken either.) What waits
+//! is forgotten when its peer leaves or comes. IN THEIR TURN are the
+//! lines inside
 //! a range that does not begin under the floor (an answer gives a range
 //! from its newest end) that were not asked for by their ids, and of a
 //! first answer not the line its pin note names: the floor comes down to
@@ -483,7 +494,9 @@
 //!   so what members write never keeps an administrator's note out;
 //! - what is remembered of asking: the asks that are open, two with
 //!   a bit a peer and four of each peer's own, of at most
-//!   `ROOM_ASK_PEERS` peers; the gaps passed over, at most one a slot
+//!   `ROOM_ASK_PEERS` peers; of an answer that waits for a writer the
+//!   caller has not read, two hashes for each ask that is open for its
+//!   peer; the gaps passed over, at most one a slot
 //!   and one; the
 //!   ids asked for in vain, which are ids that held lines name or the
 //!   pinned one, at most `keep` times `MAX_ROOM_PARENTS` and one, and
@@ -532,7 +545,8 @@
 //! that a risen edge passed. An answer taken writes what its notes and
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
 //! rates, what is remembered of asking (the asks that are open are
-//! part of it), the round of asking for notes, how many lines each
+//! part of it, and which answers wait), the round of asking for
+//! notes, how many lines each
 //! peer gave, where each was asked down to, the answers given to each
 //! peer and the asks made of each in its window, the ceiling the device
 //! came back with (it is the written one when the value is made), and
@@ -546,7 +560,7 @@
 //! held keeps a slot, one taken back before it came keeps none.
 
 use crate::clear::{room_line_id, room_line_id_of, room_line_signed, room_note_id};
-use crate::keys::PinnedKey;
+use crate::keys::{hash, PinnedKey};
 use crate::room::{
     believe_note, earlier, judge_line, line_end, rate_interval, Accepted, Arrival, Asked, Before,
     Dropped, Earlier, Judged, Pinned, Rate, Reception, Room, Standing, WorkAsked,
@@ -1009,8 +1023,34 @@ struct Down {
     wall: bool,
 }
 
-/// Which of the asks that are open an answer is to.
+/// THE ANSWER THAT WAITS: what a peer answered an ask with, while the
+/// caller reads of a writer in it. Which ask and which answer, each by
+/// the SHA-256 of its packed bytes (a hash with no label: nothing
+/// signs one, and these are compared with one another alone). In
+/// memory only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct First {
+    ask: [u8; 32],
+    answer: [u8; 32],
+}
+
+impl First {
+    /// None: one of the two does not pack as a record of the wire.
+    fn of(ask: &RoomAsk, answer: &RoomAnswer) -> Option<First> {
+        Some(First {
+            ask: hash(&pack(ask).ok()?),
+            answer: hash(&pack(answer).ok()?),
+        })
+    }
+
+    /// Whether `other` is ANOTHER ANSWER TO THE SAME ASK.
+    fn second(&self, other: &First) -> bool {
+        self.ask == other.ask && self.answer != other.answer
+    }
+}
+
+/// Which of the asks that are open an answer is to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     /// For what lies below the floor.
     Below,
@@ -1148,6 +1188,10 @@ pub struct HeldRoom {
     /// THE ANSWERS GIVEN TO EACH PEER, by its number, in the window of
     /// this device's clock that is open for it.
     answered: BTreeMap<u32, Counted>,
+    /// THE ANSWER THAT WAITS for a writer the caller has not read, of
+    /// each peer and each ask that is open for it: at most one a peer
+    /// and kind of ask.
+    first: BTreeMap<(u32, Kind), First>,
 }
 
 /// Under every line's place.
@@ -1199,6 +1243,7 @@ impl HeldRoom {
             down: BTreeMap::new(),
             asked: BTreeMap::new(),
             answered: BTreeMap::new(),
+            first: BTreeMap::new(),
         };
         let writes = Writes {
             put: vec![room.head()],
@@ -2587,6 +2632,7 @@ impl HeldRoom {
         self.down.remove(&from);
         self.asking.since.remove(&from);
         self.asking.came.remove(&from);
+        self.first.retain(|(peer, _), _| *peer != from);
         let mut asks = vec![self.notes_of(from)];
         asks.extend(self.newer_of(from, most));
         asks.extend(self.missing_of(from, now_ms, most));
@@ -2716,6 +2762,7 @@ impl HeldRoom {
         self.asking.since.remove(&from);
         self.asking.came.remove(&from);
         self.down.remove(&from);
+        self.first.retain(|(peer, _), _| *peer != from);
         if let Some(gave) = self.round.as_mut().and_then(|round| round.gave.get_mut(&from)) {
             gave.open = None;
         }
@@ -3083,7 +3130,11 @@ impl HeldRoom {
     /// The answer of peer number `from` (of the peers the ask went to) to
     /// an ask this value made: the caller hands the ask back with it.
     /// ONLY AN ANSWER TO AN ASK THAT IS OPEN IS TAKEN, of a peer the ask
-    /// went to, once: of any other, nothing ([`Why::NotAsked`]).
+    /// went to, once: of any other, nothing ([`Why::NotAsked`]). AND ONE
+    /// ANSWER AN ASK: while an answer waits for a writer the caller has
+    /// not read ([`Reads::NotYet`]), that answer handed in again is
+    /// taken, and of another answer of that peer to that ask nothing is
+    /// judged.
     /// `writer`: what the caller read of an author IN THIS ROOM, by its
     /// account and key version, for a record's date, and of the block a
     /// line names as what its work starts from (the last number; 0 for a
@@ -3101,8 +3152,18 @@ impl HeldRoom {
         let head = self.head();
         let mut writes = Writes::default();
         self.end_lines(now_ms, &mut writes);
-        let kind = self.opened(ask, from).filter(|_| answer.room == self.name);
-        let Some(kind) = kind else {
+        let open = self.opened(ask, from).filter(|_| answer.room == self.name);
+        // ONE ANSWER AN ASK. While the first answer of this peer to this
+        // ask waits for a writer the caller has not read, it is that
+        // answer that is taken, handed in again: of any other, nothing
+        // is judged. (Nor of what is no answer of the wire.)
+        let taken = open.and_then(|kind| {
+            let first = First::of(ask, answer)?;
+            let waits = self.first.get(&(from, kind));
+            let second = waits.is_some_and(|waits| waits.second(&first));
+            (!second).then_some((kind, first))
+        });
+        let Some((kind, first)) = taken else {
             let left = |records: usize| vec![Outcome::Left(Why::NotAsked); records];
             return AnswerTook {
                 notes: left(answer.notes.len()),
@@ -3181,6 +3242,11 @@ impl HeldRoom {
                 }
             });
         }
+        // (Which answer waits, while one does.)
+        match unknown {
+            true => self.first.insert((from, kind), first),
+            false => self.first.remove(&(from, kind)),
+        };
         // IN THEIR TURN: the lines inside such a range that were not asked
         // for by their ids, and of a first answer not the one its pin note
         // names. The floor comes down to the lowest of them that is held.

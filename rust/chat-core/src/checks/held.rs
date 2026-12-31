@@ -1724,17 +1724,17 @@ fn the_newest_gap_is_asked_first_and_one_that_every_peer_asked_left_as_it_was_is
     let second = asks(&[], Some((Some(k(2)), k(5))), 10);
     assert_eq!(device.ask(3), Some(second.clone()));
     // An answer with a note by a writer the caller knows nothing of is not counted: the peer has not answered
-    // until the caller has read of the writer and handed the answer in again.
+    // until the caller has read of the writer and handed the answer in again. (Two of the three answer so.)
     let inside = RoomAnswer {
         notes: vec![delete(&who(3), THEN + 3 * S, [3; 16])],
         ..nothing(false)
     };
-    for from in 0..3 {
+    for from in 1..3 {
         let took = device.answer_read(&second, &inside, from, |_, _, _, _| None);
         assert_eq!(took, (vec![Outcome::Left(Why::UnknownWriter)], vec![]));
     }
     assert_eq!(device.ask(3), None);
-    // A peer gives line 3, which stands in the gap, and not line 4. The gap that was asked is a gap no more:
+    // The third gives line 3, which stands in the gap, and not line 4. The gap that was asked is a gap no more:
     // the one that is left is asked at once, and the ask before it is open no longer.
     let some = RoomAnswer {
         lines: vec![made[&3].clone()],
@@ -2266,6 +2266,74 @@ fn nothing_is_taken_of_a_writer_the_caller_knows_nothing_of_until_it_does() {
     assert_eq!(device.answer(&ask, &answer, 0), (vec![Outcome::Left(Why::NotAsked)], vec![]));
 }
 
+/// ONE ANSWER AN ASK, ALSO WHILE IT WAITS. An answer that holds a record
+/// of a writer the caller has not read waits, and its ask stays open
+/// for its peer. Until that answer is handed in again and counted,
+/// nothing of another answer of that peer to that ask is judged: the
+/// caller is asked of no writer for it, and nothing is written.
+#[test]
+fn while_an_answer_waits_for_a_writer_no_other_answer_of_its_peer_to_that_ask_is_judged() {
+    let (alice, bob, carol) = (who(1), who(2), who(3));
+    let not_asked = Outcome::Left(Why::NotAsked);
+    let unknown = Outcome::Left(Why::UnknownWriter);
+    let lone = line(&alice, 50, THEN + 50 * S, &[]);
+    // What the caller has read: of bob only where the check says so. And how often it was asked of a writer.
+    let read = std::cell::Cell::new(0u32);
+    let bob_is = bob.account;
+    let knows = |bob_too: bool| {
+        let read = &read;
+        move |author: Account, version: u32, at_ms: u64, block: u32| {
+            read.set(read.get() + 1);
+            everyone(author, version, at_ms, block).filter(|_| bob_too || author != bob_is)
+        }
+    };
+    let mut device = Device::new(8, false);
+    device.line(&lone, &reads(&alice, 0), History, NOW);
+    let ask = device.ask(2).unwrap();
+    // THE FIRST ANSWER of peer 0 holds a line of bob, of whom the caller knows nothing yet: it waits, and the
+    // ask waits for both peers still.
+    let first = RoomAnswer {
+        lines: vec![line(&bob, 40, THEN + 40 * S, &[])],
+        ..nothing(false)
+    };
+    assert_eq!(device.answer_read(&ask, &first, 0, knows(false)), (vec![], vec![unknown]));
+    assert_eq!((read.get(), device.room.goes_to(&ask)), (1, 0b11));
+    // ANOTHER ANSWER of that peer to that ask, every record of which the device would take: nothing of it is
+    // judged, whatever the caller has read by now. It is asked of no writer, and nothing is written.
+    let second = RoomAnswer {
+        notes: vec![delete(&carol, THEN + 45 * S, [7; 16])],
+        lines: vec![line(&alice, 41, THEN + 41 * S, &[])],
+        ..nothing(false)
+    };
+    let stored = device.stored();
+    for bob_too in [false, true] {
+        let took = device.answer_read(&ask, &second, 0, knows(bob_too));
+        assert_eq!(took, (vec![not_asked], vec![not_asked]));
+    }
+    assert_eq!((read.get(), device.room.goes_to(&ask)), (1, 0b11));
+    assert!(device.stored() == stored && device.shown(NOW) == [50]);
+    // THE OTHER PEER IS HELD BY NONE OF THAT: the same answer is its one answer to the ask, and is taken.
+    assert_eq!(device.answer_read(&ask, &second, 1, knows(false)), (vec![KEPT], vec![KEPT]));
+    assert_eq!((read.get(), device.shown(NOW)), (3, vec![41, 50]));
+    // THE FIRST ANSWER, HANDED IN AGAIN once the caller has read of bob: taken, and counted.
+    assert_eq!(device.answer_read(&ask, &first, 0, knows(true)), (vec![], vec![KEPT]));
+    assert_eq!((device.shown(NOW), device.room.goes_to(&ask)), (vec![40, 41, 50], 0));
+    // (Once it is counted the ask is open for that peer no longer, as before.)
+    let took = device.answer_read(&ask, &second, 0, knows(true));
+    assert_eq!(took, (vec![not_asked], vec![not_asked]));
+
+    // A PEER THAT LEFT AND CAME AGAIN ANSWERS ANEW: what waited of it is forgotten with its leaving. The
+    // request that stands takes it in, and its answer to that, another than the one that waited, is taken.
+    let mut device = Device::new(8, false);
+    device.line(&lone, &reads(&alice, 0), History, NOW);
+    let ask = device.ask(1).unwrap();
+    assert_eq!(device.answer_read(&ask, &first, 0, knows(false)), (vec![], vec![unknown]));
+    device.peer_left(0);
+    assert!(device.room.peer_came(0, NOW, 10).contains(&ask));
+    assert_eq!(device.answer_read(&ask, &second, 0, knows(false)), (vec![KEPT], vec![KEPT]));
+    assert_eq!(device.shown(NOW), [41, 50]);
+}
+
 #[test]
 fn the_pinned_message_is_asked_for_by_its_id_until_an_answer_did_not_bring_it() {
     let (bob, carol) = (who(2), who(3));
@@ -2297,9 +2365,20 @@ fn the_pinned_message_is_asked_for_by_its_id_until_an_answer_did_not_bring_it() 
         device.answer_read(&wanted, &brings, 0, not_bob),
         (vec![], vec![Outcome::Left(Why::UnknownWriter)])
     );
-    // An answer does not bring it: it is asked for no more,
+    // (While that answer waits, another answer of the peer to the ask is none: the ask still waits for it.)
     assert_eq!(device.answer(&wanted, &nothing(false), 0), (vec![], vec![]));
-    assert_eq!(device.ask(1), None);
+    assert_eq!(device.room.goes_to(&wanted), 1);
+    // The caller reads that the chain has no keys of bob, and hands the answer in again: the line is refused
+    // and the answer is counted. It did not bring the pinned message: that is asked for no more,
+    let no_bob = |author: Account, version: u32, at_ms: u64, block: u32| match author == bob.account {
+        true => Reads::NoKey,
+        false => everyone(author, version, at_ms, block).told(at_ms),
+    };
+    assert_eq!(
+        device.answer_read(&wanted, &brings, 0, no_bob),
+        (vec![], vec![Outcome::Left(Why::NoKey)])
+    );
+    assert_eq!((device.room.goes_to(&wanted), device.ask(1)), (0, None));
     // until a peer comes: that peer is asked, by itself, for what lies below (the request that stands takes it
     // in) and for the id that was asked for in vain.
     let came = device.room.peer_came(0, NOW, 10);

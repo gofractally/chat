@@ -790,7 +790,11 @@ pub struct Answered {
 /// date, and of the block a line names (the last number; 0 for a note):
 /// what [`reads`] makes of the chain's rows, or that nothing is known of
 /// it yet ([`Reads::NotYet`]: the caller reads of it and hands the
-/// answer in again). Nothing of an answer is handed on.
+/// answer in again). ONE ANSWER AN ASK: while an answer waits so, it is
+/// that answer that is taken, and of another answer of that peer to
+/// that ask nothing is judged (`HeldRoom::take_answer`); the caller
+/// keeps no count of a peer's answers. Nothing of an answer is handed
+/// on.
 pub async fn take_answer(
     ask: &RoomAsk,
     answer: &RoomAnswer,
