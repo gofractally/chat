@@ -353,19 +353,21 @@ pub async fn at(room: &RoomName, now_ms: u64) -> Result<()> {
     change(room, |held| ((), held.at(now_ms))).await
 }
 
-/// A PEER CAME that was not asked: what to ask the `peers` peers there
-/// are now, each ask to each of them. In this order: the notes made
-/// since, the lines written since (at most `most` lines an answer), and
-/// what is missing or lies below what is held. Nothing here goes by a
-/// clock.
+/// A PEER CAME that was not asked, numbered `from` by the caller (a
+/// number under `chat_core::wire::ROOM_ASK_PEERS`, its own until it
+/// comes again): what to ask the `peers` peers there are now, each ask
+/// to each of them. In this order: the notes made since, the lines
+/// written since (at most `most` lines an answer), and what is missing
+/// or lies below what is held. Nothing here goes by a clock.
 pub async fn peer_came(
     room: &RoomName,
+    from: u32,
     peers: u32,
     now_ms: u64,
     most: u32,
 ) -> Result<Vec<RoomAsk>> {
     look(room, |held| {
-        held.peer_came();
+        held.peer_came(from);
         let notes = held.ask_notes(peers);
         let newer = held.ask_newer(peers, most);
         let earlier = held.ask(peers, now_ms, most);

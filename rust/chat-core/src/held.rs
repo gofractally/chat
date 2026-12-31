@@ -214,6 +214,9 @@
 //!   peers, three numbers; whether the lines written since were asked
 //!   for: one bit;
 //! - the delete note of a Gone slot or a mark: one each; the pin note: one;
+//! - which lines are whose, for the rate by their dates: one place a
+//!   Line slot; the lines taken from each peer: one number a peer, of at
+//!   most `ROOM_ASK_PEERS`;
 //! - the writers' rates: `ROOM_RATES`. A writer with nothing on account
 //!   is let go, and NO WRITER THAT HAS ANYTHING ON ACCOUNT IS PUT OUT for
 //!   another: a live line or note of one more writer is not taken
@@ -235,6 +238,27 @@
 //! most one slot or one mark, so a member writing as fast as its rate
 //! allows moves the bounds by nothing.
 //!
+//! HISTORY IS HELD TO ITS WRITER'S RATE BY THE LINES' OWN DATES. What
+//! comes live costs its writer its rate as it arrives (`crate::room`).
+//! What comes in an answer arrives when its giver likes, so it is held
+//! by what the value holds and by no clock: of one writer no more than
+//! `ROOM_RATE_BURST` lines, and then one for each interval, may stand in
+//! any stretch of time; a line that would make it more is left
+//! ([`Why::PastRate`]). The interval is the one in force now. So nobody
+//! puts more of its lines into a stretch of a room, through whatever
+//! peer, than it could have written there live. Said plainly: after the
+//! interval is made longer, a device that comes later is given of each
+//! writer's earlier lines only as many as the new interval allows.
+//! LIMITS: a line that was taken back or has ended is counted no more.
+//! And a writer whose own device was made again has its burst forgiven
+//! there (below): lines of a second burst stand on the devices that
+//! heard them live, and are left by those that come later.
+//! AND NO MORE LINES ARE TAKEN FROM ONE PEER, between two of its comings
+//! ([`HeldRoom::peer_came`]), than the value keeps: what it gives after
+//! that is left ([`Why::Enough`]), and it need be asked no more
+//! ([`HeldRoom::spent`]). A peer has a number under `ROOM_ASK_PEERS`,
+//! which is the caller's for it from its coming on.
+//!
 //! ROWS. Row 0 is the head; every slot and every mark is one row, at the
 //! lowest free number from 1; the head says the highest in use, so one
 //! room is read alone by its numbers. A call that takes a line or a note
@@ -243,7 +267,8 @@
 //! that a risen edge passed. An answer taken writes what its notes and
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
 //! rates, what is remembered of asking, the round of asking for notes,
-//! and whether the lines written since were asked for. A value made
+//! whether the lines written since were asked for, and how many lines
+//! each peer gave. A value made
 //! again has every writer with nothing on account (a burst is forgiven),
 //! and has asked nothing: its round is to begin, and it asks for the
 //! lines written since.
@@ -261,9 +286,10 @@ use crate::room::{
 };
 use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomImage, RoomKept,
-    RoomKey, RoomLine, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow, RoomRowWhat,
+    RoomKey, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow,
+    RoomRowWhat,
     MAX_ANSWER_NOTES, MAX_ROOM_PARENTS, MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_LIVE_WINDOW_MS,
-    ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_EVERY_MS,
+    ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
 use std::cmp::Reverse;
@@ -321,6 +347,12 @@ pub enum Why {
     BeyondKept,
     /// Live, and `ROOM_RATES` other writers are on account.
     Busy,
+    /// In an answer: with it, more lines of its writer would stand in a
+    /// stretch of time than the writer's rate allows there.
+    PastRate,
+    /// In an answer of a peer that gave, since it came, as many lines as
+    /// the value keeps.
+    Enough,
     /// A note that is not newer than the one that holds.
     Older,
     /// A delete dated before the line it names.
@@ -532,6 +564,8 @@ pub struct HeldRoom {
     /// Line slots that none names.
     named: BTreeMap<Id, u32>,
     tips: BTreeSet<RoomKey>,
+    /// The Line slots by their writers.
+    wrote: BTreeSet<(Account, RoomKey)>,
     /// The highest row number in use, and the free ones under it.
     top: u32,
     free: BTreeSet<u32>,
@@ -545,6 +579,9 @@ pub struct HeldRoom {
     round: Option<Round>,
     /// The lines written since were asked for, since a peer last came.
     newer: bool,
+    /// How many lines were taken from each peer since it came, by its
+    /// number.
+    taken: BTreeMap<u32, u32>,
 }
 
 impl HeldRoom {
@@ -569,6 +606,7 @@ impl HeldRoom {
             ends: BTreeSet::new(),
             named: BTreeMap::new(),
             tips: BTreeSet::new(),
+            wrote: BTreeSet::new(),
             top: 0,
             free: BTreeSet::new(),
             rates: BTreeMap::new(),
@@ -576,6 +614,7 @@ impl HeldRoom {
             asking: Asking::default(),
             round: None,
             newer: false,
+            taken: BTreeMap::new(),
         };
         let writes = Writes {
             put: vec![room.head()],
@@ -620,7 +659,7 @@ impl HeldRoom {
                 RoomRowWhat::Line(kept) => {
                     room.ends.extend(kept.end.map(|end| (end, kept.key)));
                     room.ids.insert(kept.key.id, kept.key);
-                    room.line_stands(kept.key, &kept.line.line.parents);
+                    room.line_stands(kept.key, &kept.line.line);
                     room.slots
                         .insert(kept.key, (row.n, Slot::Line(kept.line, kept.end)));
                 }
@@ -767,7 +806,7 @@ impl HeldRoom {
         match slot {
             Slot::Line(line, end) => {
                 self.ends.extend_remove(end, key);
-                self.line_left(*key, &line.line.parents);
+                self.line_left(*key, &line.line);
             }
             Slot::Gone(note_id, _) => {
                 self.notes.remove(&note_id);
@@ -777,13 +816,15 @@ impl HeldRoom {
         self.release(n, writes);
     }
 
-    /// A Line slot stands at `key`: what it names is named once more, and
-    /// it is a line that none names unless a held line names it.
-    fn line_stands(&mut self, key: RoomKey, parents: &[Id]) {
+    /// A Line slot stands at `key`: it is its writer's, what it names is
+    /// named once more, and it is a line that none names unless a held
+    /// line names it.
+    fn line_stands(&mut self, key: RoomKey, line: &RoomLineSigned) {
+        self.wrote.insert((line.author, key));
         if !self.named.contains_key(&key.id) {
             self.tips.insert(key);
         }
-        for parent in parents {
+        for parent in &line.parents {
             *self.named.entry(*parent).or_default() += 1;
             if let Some(at) = self.ids.get(parent) {
                 self.tips.remove(at);
@@ -792,11 +833,13 @@ impl HeldRoom {
     }
 
     /// The Line slot at `key` is a line no longer (it left, was taken
-    /// back, or ended): what it named is named once less, and a held line
-    /// that none names now is one of those again.
-    fn line_left(&mut self, key: RoomKey, parents: &[Id]) {
+    /// back, or ended): its writer has one less, what it named is named
+    /// once less, and a held line that none names now is one of those
+    /// again.
+    fn line_left(&mut self, key: RoomKey, line: &RoomLineSigned) {
+        self.wrote.remove(&(line.author, key));
         self.tips.remove(&key);
-        for parent in parents {
+        for parent in &line.parents {
             let Some(count) = self.named.get_mut(parent) else {
                 continue;
             };
@@ -876,7 +919,7 @@ impl HeldRoom {
                 continue;
             };
             if let Slot::Line(line, _) = was {
-                self.line_left(key, &line.line.parents);
+                self.line_left(key, &line.line);
             }
             self.put_slot(key, n, Slot::Ended, writes);
         }
@@ -941,6 +984,35 @@ impl HeldRoom {
         }
         kept.retain(|_, rate| rate.on_account(now_ms, every) > 0);
         kept.len() < ROOM_RATES
+    }
+
+    /// Whether one more line of `writer` dated `at_ms` leaves the lines
+    /// that stand of it WITHIN ITS RATE BY THEIR OWN DATES: in no stretch
+    /// of time more than `ROOM_RATE_BURST` and one for each interval of
+    /// the stretch. No clock is read.
+    ///
+    /// (With its lines in order, the k-th dated t(k), the rule is that no
+    /// t(i) - i * interval is more than a burst less one, times the
+    /// interval, over that of a later line. Only a pair with the new line
+    /// between its two, or as one of them, can be new.)
+    fn within_rate(&self, writer: Account, at_ms: u64, every_ms: u64) -> bool {
+        let every = i128::from(rate_interval(every_ms).max(1));
+        let first = RoomKey {
+            at_ms: 0,
+            tick: 0,
+            id: [0; 16],
+        };
+        let stands = self.wrote.range((writer, first)..=(writer, RoomKey::LAST));
+        let mut dates: Vec<u64> = stands.map(|(_, key)| key.at_ms).collect();
+        let place = dates.partition_point(|date| *date <= at_ms);
+        dates.insert(place, at_ms);
+        let level = |k: usize| i128::from(dates[k]) - k as i128 * every;
+        let high = (0..=place).map(level).max();
+        let low = (place..dates.len()).map(level).min();
+        let burst = i128::from(ROOM_RATE_BURST) - 1;
+        !high
+            .zip(low)
+            .is_some_and(|(high, low)| high - low > burst * every)
     }
 
     /// Kept: and what came live costs its writer its rate (`taken`: as the
@@ -1051,6 +1123,11 @@ impl HeldRoom {
         if self.edge.is_some_and(|edge| key <= edge) {
             return Outcome::Left(Why::BeyondKept);
         }
+        // History is held to its writer's rate by the lines' own dates.
+        let history = taken.arrival == Arrival::History;
+        if history && !self.within_rate(author, key.at_ms, by.every_ms) {
+            return Outcome::Left(Why::PastRate);
+        }
         // The slot that leaves for this one, where the value is full: the
         // oldest but the pinned line's, and never the pinned line itself.
         let full = self.slots.len() >= self.keep as usize;
@@ -1075,7 +1152,7 @@ impl HeldRoom {
         let end = line_end(&line.line, by.timer);
         self.ends.extend(end.map(|end| (end, key)));
         self.ids.insert(id, key);
-        self.line_stands(key, &line.line.parents);
+        self.line_stands(key, &line.line);
         let n = self.number();
         self.put_slot(key, n, Slot::Line(line.clone(), end), writes);
         self.charged(author, &taken)
@@ -1176,7 +1253,7 @@ impl HeldRoom {
                     match was {
                         Slot::Line(line, end) => {
                             self.ends.extend_remove(end, &key);
-                            self.line_left(key, &line.line.parents);
+                            self.line_left(key, &line.line);
                         }
                         Slot::Gone(held, _) => {
                             self.notes.remove(&held);
@@ -1464,13 +1541,23 @@ impl HeldRoom {
         })
     }
 
-    /// A peer came that was not asked: what was asked in vain may be
-    /// asked again, a round of asking for notes is to begin, and the
-    /// lines written since are to be asked for.
-    pub fn peer_came(&mut self) {
+    /// A peer came that was not asked, and the caller numbers it `from`:
+    /// what was asked in vain may be asked again, a round of asking for
+    /// notes is to begin, and the lines written since are to be asked
+    /// for. Of that peer, lines are taken again, as many as the value
+    /// keeps.
+    pub fn peer_came(&mut self, from: u32) {
         self.asking = Asking::default();
         self.round = None;
         self.newer = false;
+        self.taken.remove(&from);
+    }
+
+    /// Whether peer `from` gave, since it came, as many lines as the value
+    /// keeps, or has no number that is asked: no line of an answer of
+    /// its is taken until it comes again, and it need not be asked.
+    pub fn spent(&self, from: u32) -> bool {
+        from >= ROOM_ASK_PEERS || self.taken.get(&from).is_some_and(|gave| *gave >= self.keep)
     }
 
     // ---------------------------------------------- the lines written since
@@ -1812,11 +1899,17 @@ impl HeldRoom {
             });
             lines.push(if !asked {
                 Outcome::Left(Why::NotAsked)
+            } else if self.spent(from) {
+                Outcome::Left(Why::Enough)
             } else {
                 let block = signed.work.block;
                 match writer(signed.author, signed.author_version, signed.at_ms, block).into() {
                     Reads::Writer(by) => {
-                        self.line_in(line, &by, Arrival::History, now_ms, &mut writes)
+                        let what = self.line_in(line, &by, Arrival::History, now_ms, &mut writes);
+                        if what == Outcome::Kept {
+                            *self.taken.entry(from).or_default() += 1;
+                        }
+                        what
                     }
                     Reads::NotYet => {
                         unknown = true;

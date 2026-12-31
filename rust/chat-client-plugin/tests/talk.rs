@@ -291,7 +291,7 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     assert!(opens(&bob, &lobby, 512, false));
     let name = lobby.clone();
     let mut asks: Vec<RoomAsk> = bob
-        .on(move |host| host.run(async move { talk::peer_came(&name, 1, LATER, 64).await }))
+        .on(move |host| host.run(async move { talk::peer_came(&name, 0, 1, LATER, 64).await }))
         .unwrap();
     let mut answers = 0;
     while let Some(ask) = asks.pop() {
