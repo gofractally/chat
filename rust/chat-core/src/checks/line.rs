@@ -467,3 +467,182 @@ fn the_largest_record_of_each_kind_is_exactly_its_bound() {
     // What a device keeps of a line goes round as it was written.
     assert_eq!(unpack::<RoomRow>(&pack(&row).unwrap()), Ok(row));
 }
+
+// ------------------------------------------------------- fixed known answers
+
+/// The hex of these bytes, read back.
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).unwrap())
+        .collect()
+}
+
+fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    hash.finalize().into()
+}
+
+/// The identity of the fixed answers: this seed on this chain, as the
+/// author 0x0102030405060708 at version 7 of its key row.
+fn fixed() -> (chat_core::Identity, chat_core::keys::PinnedKey) {
+    let seed: Vec<u8> = (0..32).collect();
+    let identity = chat_core::Identity::from_seed(&seed.try_into().unwrap(), b"chat fixed answers");
+    let key = identity.pinned(0x0102_0304_0506_0708, 7);
+    (identity, key)
+}
+
+/// A line with every field set (but the reaction: a reaction has no text).
+fn fixed_line() -> RoomLineSigned {
+    let mut cid = [0xc1; 36];
+    cid[..4].copy_from_slice(&[1, 0x55, 0x12, 0x20]);
+    RoomLineSigned {
+        room: named("lobby").clone(),
+        nonce: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        author: 0x0102_0304_0506_0708,
+        author_version: 7,
+        at_ms: 1_700_000_000_123,
+        tick: 0x0203,
+        expire: 3600,
+        reaction: 0,
+        parents: vec![[0xa1; 16], [0xa2; 16]],
+        work: RoomWork {
+            block: 0x0102_0304,
+            nonce: 0x1112_1314_1516_1718,
+        },
+        text: "hello, room".into(),
+        reply_to: Some([0xb1; 16]),
+        image: Some(RoomImage {
+            cid,
+            size: 1024,
+            mime: "image/png".into(),
+        }),
+    }
+}
+
+/// A note with every field set: an own delete, with the 32 bytes shown.
+fn fixed_note() -> RoomNoteSigned {
+    RoomNoteSigned {
+        room: named("lobby").clone(),
+        author: 0x0102_0304_0506_0708,
+        author_version: 7,
+        at_ms: 1_700_000_000_456,
+        tick: 0x0405,
+        what: RoomNoteWhat::Delete(RoomDelete {
+            id: [0xd1; 16],
+            signed: Some([0xd2; 32]),
+        }),
+    }
+}
+
+/// THE BYTES OF A LINE AND OF A NOTE ARE FIXED: what is packed, the 32
+/// bytes that are signed, the id and the signature, written out. A room's
+/// ids and signatures are over the packed record, so a change of the
+/// packing (the format's layout, or a bound that moves a record into
+/// another width of offset) would give every line another id and make
+/// every kept signature bad, with every other check green: each side of
+/// every other comparison packs with the same code.
+///
+/// WHERE THESE ANSWERS ARE FROM. The packed bytes and the two signatures
+/// were MADE BY THIS CODE on 2026-12-31. They are not derived from the
+/// format's specification apart from the packer: they hold the bytes to
+/// "unchanged". The packed bytes were then read by hand against the
+/// format's rules, and read as below. The 32 signed bytes and the ids
+/// are not this code's word: they were computed from the packed bytes
+/// by another SHA-256 (Python's hashlib), with the labels spelled out.
+///
+/// THE LINE, 185 bytes. A record begins with the size of its fixed part
+/// (here 2 bytes, 55); then the fixed part, each member in its order: a
+/// number with its low byte first, bytes as they are, and for a member
+/// of no fixed size the place of its bytes, counted from the start of
+/// the fixed part (2 bytes each here):
+///   3700                      the fixed part is 55 bytes
+///   3700                      room: at 55
+///   01..10                    nonce, 16 bytes
+///   0807060504030201          author
+///   07000000                  author_version 7
+///   7b68e5cf8b010000          at_ms 1_700_000_000_123
+///   0302                      tick 0x0203
+///   100e0000                  expire 3600
+///   00                        reaction
+///   3c00 5c00 6900 7400 8400  parents at 60, work at 92, text at 105,
+///                             reply_to at 116, image at 132
+/// and then those bytes, with no lengths: "lobby"; the two ids named; the
+/// work (0c: its fixed part is 12 bytes; block; nonce); "hello, room";
+/// the 16 bytes replied to (an optional that is there is its bare
+/// bytes); the image (29: its fixed part is 41 bytes; the cid's 36;
+/// size 1024; 29: mime at 41; "image/png").
+///
+/// THE NOTE, 81 bytes, the same way with places of 1 byte: 18 (24);
+/// room at 24; author; version; at_ms 1_700_000_000_456; tick 0x0405;
+/// what at 29; "lobby"; 00: a delete; 11 (17); the id's 16; signed at
+/// 17; the 32 bytes.
+#[test]
+fn the_bytes_of_a_line_and_of_a_note_are_fixed() {
+    const LINE_PACKED: &str = concat!(
+        "370037000102030405060708090a0b0c0d0e0f100807060504030201070000007b68e5cf8b0100000302100e0000003c",
+        "005c006900740084006c6f626279a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a20c04",
+        "030201181716151413121168656c6c6f2c20726f6f6db1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b12901551220c1c1c1c1c1",
+        "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c10004000029696d6167652f706e67",
+    );
+    const LINE_SIGNED: &str = "21ccc8393451a12b113af6c567dcfb2b15249f72fcc38718bc11650cb540b746";
+    const LINE_ID: &str = "9528636c8271d77ecd6357fb699c3d33";
+    const LINE_SIG: &str = concat!(
+        "f2b98a1ab2d472d27afeab037a1362aa833bc00ecb90fa83b95d080ed5ad505e79175722b016efd9767f6159f0d9a66b",
+        "939111aadbe7688885d5dd5d01b82261",
+    );
+    const NOTE_PACKED: &str = concat!(
+        "1818080706050403020107000000c869e5cf8b01000005041d6c6f6262790011d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "11d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+    );
+    const NOTE_SIGNED: &str = "1b7df167ad483202e2c9dfd9d5df452758ed3f37bf7367d03c182718acfcc022";
+    const NOTE_ID: &str = "3ca4df11215fcc4d7ed84d6456d5b6fa";
+    const NOTE_SIG: &str = concat!(
+        "03350d25795d95ab425d009711ce2a7929532807234d294bd01b57ba7cddcb8b53d62c431ab2b1f3e58f101164c6ee8d",
+        "c3f7cd5acd6b6c28a007eaac0c414d30",
+    );
+    let (identity, key) = fixed();
+    let author = 0x0102_0304_0506_0708u64.to_le_bytes();
+
+    // THE LINE. What is packed; and the fixed bytes are the record again.
+    let line = fixed_line();
+    let packed = pack(&line).unwrap();
+    assert_eq!(hex(&packed), LINE_PACKED);
+    assert_eq!(unpack::<RoomLineSigned>(&unhex(LINE_PACKED)).unwrap(), line);
+    // What is signed: SHA-256 of the line's label and the packed bytes. Here from the FIXED bytes.
+    let signed = sha256(&[b"psibase chat/1/room-line", &unhex(LINE_PACKED)]);
+    assert_eq!(hex(&signed), LINE_SIGNED);
+    assert_eq!(room_line_signed(&line).unwrap(), signed);
+    // The id: the first 16 bytes of SHA-256 of the id's label, the author's 8 bytes and those 32.
+    let id = sha256(&[b"psibase chat/1/id-of-room-line", &author, &unhex(LINE_SIGNED)]);
+    assert_eq!(hex(&id[..16]), LINE_ID);
+    assert_eq!(hex(&room_line_id(&line).unwrap()), LINE_ID);
+    // The signature (deterministic: one value for a key and 32 bytes), and the fixed one is believed.
+    let made = sign_room_line(&identity, line.clone()).unwrap();
+    assert_eq!(hex(&made.sig), LINE_SIG);
+    let fixed = RoomLine {
+        line,
+        sig: unhex(LINE_SIG).try_into().unwrap(),
+    };
+    assert_eq!(line_believed(&fixed, &key), Ok(()));
+
+    // THE NOTE, the same way, under the notes' two labels.
+    let note = fixed_note();
+    assert_eq!(hex(&pack(&note).unwrap()), NOTE_PACKED);
+    assert_eq!(unpack::<RoomNoteSigned>(&unhex(NOTE_PACKED)).unwrap(), note);
+    let signed = sha256(&[b"psibase chat/1/room-note", &unhex(NOTE_PACKED)]);
+    assert_eq!(hex(&signed), NOTE_SIGNED);
+    let id = sha256(&[b"psibase chat/1/id-of-room-note", &author, &unhex(NOTE_SIGNED)]);
+    assert_eq!(hex(&id[..16]), NOTE_ID);
+    assert_eq!(hex(&room_note_id(&note).unwrap()), NOTE_ID);
+    let made = sign_room_note(&identity, note.clone()).unwrap();
+    assert_eq!(hex(&made.sig), NOTE_SIG);
+    let fixed = RoomNote {
+        note,
+        sig: unhex(NOTE_SIG).try_into().unwrap(),
+    };
+    assert_eq!(note_believed(&fixed, &key), Ok(()));
+}
