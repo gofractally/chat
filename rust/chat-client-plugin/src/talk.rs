@@ -853,8 +853,10 @@ pub async fn next_ask(room: &RoomName, peers: u32, now_ms: u64, most: u32) -> Re
 /// other room the device keeps, and its asks spend nothing of the peer
 /// that has its number there.)
 /// COUNTED: in one window of this device's clock (an hour) a peer is
-/// given no more answers than give it twice all that the device keeps
-/// (`HeldRoom::answer_to`), and its coming again gives none back.
+/// given no more answers than give it twice all that the device keeps,
+/// and never fewer than eight comings take (`HeldRoom::answer_to`,
+/// `chat_core::wire::room_window_answers`), and its coming again gives
+/// none back.
 /// Asking on, it is refused in one word, [`Refused::Enough`]: the
 /// caller hands the peer that word in place of an answer
 /// (`Refused::word`), and the peer asks this device nothing more until

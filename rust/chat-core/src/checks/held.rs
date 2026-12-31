@@ -5947,7 +5947,9 @@ fn a_record_of_a_writer_the_chain_does_not_have_is_refused_and_its_answer_is_cou
 
 /// AN ANSWER COSTS ITS GIVER WORK, AND AN ASK COSTS ITS ASKER NONE. So a
 /// peer is answered, in one window of the answering device's own clock,
-/// no more often than gives it twice all that the device keeps; after
+/// no more often than gives it twice all that the device keeps (here a
+/// device that keeps 65, the least for which that is more than the
+/// floor of the case after this one); after
 /// that it is refused in one word until the window has passed. THE LIMIT
 /// ITSELF: the answer after the last is refused, and the first ask of
 /// the next window is given. A COMING GIVES NOTHING BACK. The count is
@@ -5958,7 +5960,7 @@ fn a_record_of_a_writer_the_chain_does_not_have_is_refused_and_its_answer_is_cou
 #[test]
 fn a_peer_is_answered_in_one_window_no_more_often_than_gives_it_twice_what_the_device_keeps() {
     let alice = who(1);
-    let mut device = Device::new(8, false);
+    let mut device = Device::new(65, false);
     for n in 1..=3u16 {
         let line = line(&alice, n, THEN + n as u64 * S, &[]);
         assert_eq!(device.line(&line, &reads(&alice, 0), History, NOW), (KEPT, false));
@@ -5970,10 +5972,10 @@ fn a_peer_is_answered_in_one_window_no_more_often_than_gives_it_twice_what_the_d
         room: named("elsewhere").clone(),
         ..all.clone()
     };
-    // A device that keeps 8: six answers give all it can hold once, and twelve are given in a window of an hour.
-    let most = room_window_answers(8);
-    assert_eq!((room_answers(8), most, ROOM_ANSWER_WINDOW_MS), (6, 12, 3600 * S));
-    // PEER 5 asks the same again and again, a minute apart: twelve answers.
+    // A device that keeps 65: 21 answers give all it can hold once, and 42 are given in a window of an hour.
+    let most = room_window_answers(65);
+    assert_eq!((room_answers(65), most, ROOM_ANSWER_WINDOW_MS), (21, 42, 3600 * S));
+    // PEER 5 asks the same again and again, a minute apart: 42 answers.
     let minute = 60 * S;
     for n in 0..most as u64 {
         let at = NOW + n * minute;
@@ -5981,7 +5983,7 @@ fn a_peer_is_answered_in_one_window_no_more_often_than_gives_it_twice_what_the_d
         // (An ask for another room is refused in another word, and counts for nothing.)
         assert_eq!(device.room.answer_to(5, &elsewhere, 1, at, WAIT), Err(Refused::OtherRoom));
     }
-    // THE THIRTEENTH IS REFUSED, whatever it asks for: everything, the notes alone, a line by its id.
+    // THE 43RD IS REFUSED, whatever it asks for: everything, the notes alone, a line by its id.
     let then = NOW + most as u64 * minute;
     let notes_alone = asks(&[], Some(ALL), 0);
     let by_id = asks(&[id(&given.lines[0])], None, 64);
@@ -6001,7 +6003,7 @@ fn a_peer_is_answered_in_one_window_no_more_often_than_gives_it_twice_what_the_d
     let end = NOW + ROOM_ANSWER_WINDOW_MS;
     assert_eq!(device.room.answer_to(5, &all, 1, end - 1, WAIT), Err(Refused::Enough));
     assert_eq!(device.room.answer_to(5, &all, 1, end, WAIT).as_ref(), Ok(&given));
-    // The new window began with that answer: eleven more in it, and then none until an hour after it began.
+    // The new window began with that answer: 41 more in it, and then none until an hour after it began.
     for n in 1..most as u64 {
         assert!(device.room.answer_to(5, &all, 1, end + n, WAIT).is_ok(), "{n}");
     }
@@ -6029,6 +6031,76 @@ fn a_peer_is_answered_in_one_window_no_more_often_than_gives_it_twice_what_the_d
     assert_eq!(device.room.answer_to(5, &all, 1, end + minute, WAIT), Err(Refused::Enough));
     let mut again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
     assert_eq!(again.answer_to(5, &all, 1, end + minute, WAIT).as_ref(), Ok(&given));
+}
+
+/// What four comings of an honest peer in one hour take of a device.
+/// The device made the room and keeps `keep`, as the peer does; `first`
+/// lines were written before the peer first came and three more before
+/// each later coming, a quarter of an hour apart; the peer takes `most`
+/// lines an answer, asks at each coming until nothing is left to ask,
+/// and its link drops after each. NOT ONE ASK IS REFUSED, and after each
+/// coming the peer reads what the device reads. The answers each coming
+/// took.
+fn four_comings(keep: u32, first: u64, most: u32) -> [u32; 4] {
+    let alice = who(1);
+    let (mut there, mut nick) = (Device::new(keep, true), Device::new(keep, false));
+    let quarter = 900 * S;
+    let (mut n, mut answers) = (0u16, [0u32; 4]);
+    for coming in 0..4 {
+        let now = NOW + coming as u64 * quarter;
+        for before in (1..=if coming == 0 { first } else { 3 }).rev() {
+            n += 1;
+            there.writes(&alice, n, now - before * S);
+        }
+        // THE PEER COMES.
+        let mut asks = std::collections::VecDeque::from(nick.room.peer_came(0, now, most));
+        asks.extend(nick.room.ask(1, now, most));
+        while let Some(ask) = asks.pop_front() {
+            let answer = there.room.answer_to(0, &ask, 1, now, WAIT);
+            let answer = answer.unwrap_or_else(|why| panic!("coming {coming}, after {answers:?}: {why:?}"));
+            answers[coming] += 1;
+            assert!(answers[coming] < 20, "{ask:?}");
+            let took = nick.room.take_answer(&ask, &answer, 0, now, told(everyone));
+            nick.write(took.writes);
+            asks.extend(took.more);
+            asks.extend(nick.room.ask(1, now, most));
+        }
+        assert_eq!(nick.page(now), there.page(now), "{coming}");
+        // THE LINK DROPS.
+        let writes = nick.room.peer_left(0, now);
+        nick.write(writes);
+    }
+    answers
+}
+
+/// THE FLOOR OF A WINDOW. Twice what a device of 8 slots keeps is twelve
+/// answers, and a coming takes its asks whatever is kept. So a peer is
+/// given in one window NO FEWER ANSWERS THAN EIGHT COMINGS TAKE AT MOST,
+/// however little the device keeps. AN HONEST PEER WHOSE LINK DROPS
+/// THREE TIMES IN AN HOUR IS ANSWERED EVERY TIME ([`four_comings`]): by
+/// a device that keeps 8, where its page takes four lines an answer and
+/// that takes 13 answers; and by the device that keeps least, where
+/// whole pages take 12 and twice what it keeps gives ten.
+#[test]
+fn a_device_that_keeps_eight_answers_an_honest_peer_whose_link_drops_three_times_in_an_hour() {
+    // The floor: eight comings of five asks. It is what a device that keeps 64 or fewer gives; from 65 on,
+    // twice what it keeps is more.
+    assert_eq!((ROOM_WINDOW_COMINGS, ROOM_COMING_ASKS), (8, 5));
+    assert_eq!([2, 8, 64, 65, ROOM_KEEP].map(room_answers), [5, 6, 20, 21, 498]);
+    assert_eq!([2, 8, 64, 65, ROOM_KEEP].map(room_window_answers), [40, 40, 40, 42, 996]);
+    // A DEVICE THAT KEEPS 8, eight lines in the room at first, and a peer whose page takes four lines an
+    // answer: 13 answers, one more than twice what the device keeps gives.
+    let took = four_comings(8, 8, 4);
+    assert_eq!((took, took.iter().sum::<u32>()), ([4, 3, 3, 3], 13));
+    assert!(13 > 2 * room_answers(8));
+    // THE DEVICE THAT KEEPS LEAST, and a peer that takes whole pages. A coming takes three asks of it
+    // whatever is kept (the notes since; the lines since, or all of them; what lies lower): twelve, where
+    // twice what the device keeps gives ten.
+    let took = four_comings(2, 3, 64);
+    assert_eq!((took, took.iter().sum::<u32>()), ([3, 3, 3, 3], 12));
+    assert!(12 > 2 * room_answers(2));
+    // (And a peer that takes whole pages of a device that keeps 8 takes those twelve to the last.)
+    assert_eq!(four_comings(8, 3, 64), [3, 3, 3, 3]);
 }
 
 /// A room with a name as long as a name can be, and what is read of the

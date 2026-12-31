@@ -140,12 +140,35 @@ pub const fn room_answers(keep: u32) -> u32 {
 /// peer over it, and the device that asks counts what it asks of each
 /// peer over it, each by its own clock.
 pub const ROOM_ANSWER_WINDOW_MS: u64 = 3_600_000;
+/// THE ASKS A PEER'S COMING TAKES, at most (`crate::held`): for the
+/// notes made since, for the lines written since, the ask for a gap and
+/// the request that take it in, and its own for what was asked in vain.
+pub const ROOM_COMING_ASKS: u32 = 5;
+/// THE FLOOR OF A WINDOW'S ANSWERS, in comings: however little a device
+/// keeps, it answers one peer in one window as many asks as EIGHT
+/// comings take at most. (By what it keeps alone, a device that keeps 8
+/// gives 12 answers an hour, and one that keeps 2 gives 10. A coming
+/// takes its asks whatever is kept, and no coming gives anything back:
+/// four comings of an honest peer take 12 answers where it takes whole
+/// pages, and more where its page takes fewer lines an answer. So a
+/// peer whose link dropped three times in an hour would be refused,
+/// and would then ask that device nothing for an hour of its own
+/// clock.)
+pub const ROOM_WINDOW_COMINGS: u32 = 8;
 /// THE ANSWERS ONE PEER IS GIVEN IN ONE WINDOW by a device that keeps
-/// `keep`: EVERYTHING THE DEVICE KEEPS, TWICE AN HOUR. A peer that asks
-/// on after those is making work, and is refused until the window has
-/// passed.
+/// `keep`: EVERYTHING THE DEVICE KEEPS, TWICE AN HOUR, AND NEVER FEWER
+/// THAN EIGHT COMINGS TAKE (`ROOM_WINDOW_COMINGS` times
+/// `ROOM_COMING_ASKS`: 40, which is what a device that keeps 64 or
+/// fewer gives). A peer that asks on after those is making work, and
+/// is refused until the window has passed.
 pub const fn room_window_answers(keep: u32) -> u32 {
-    2 * room_answers(keep)
+    let twice = 2 * room_answers(keep);
+    let floor = ROOM_WINDOW_COMINGS * ROOM_COMING_ASKS;
+    if twice > floor {
+        twice
+    } else {
+        floor
+    }
 }
 
 // ----------------------------------------------------------------- records

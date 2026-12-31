@@ -245,7 +245,9 @@
 //! time each call is handed; an hour, `ROOM_ANSWER_WINDOW_MS`), and in
 //! one window gives a peer no more than give it TWICE everything the
 //! value keeps (`crate::wire::room_window_answers`; what gives it once
-//! is counted in `crate::wire::room_answers`). The window begins with
+//! is counted in `crate::wire::room_answers`), AND NEVER FEWER THAN
+//! EIGHT COMINGS TAKE, however little it keeps: the floor, below. The
+//! window begins with
 //! the first answer counted in it, and an ask at or after its end
 //! begins a new one. After those answers the peer is refused in one
 //! word ([`Refused::Enough`]) until the window has passed, whatever it
@@ -256,7 +258,20 @@
 //! WHAT IT BOUNDS, at the worst: 64 peer numbers, each given
 //! `room_window_answers(keep)` answers of at most `MAX_ROOM_ANSWER`
 //! (16,320) bytes in an hour, which for a device that keeps `ROOM_KEEP`
-//! is 996 answers a peer. WHO GETS A PEER NUMBER IS THE CALLER'S
+//! is 996 answers a peer: some 1.04 GB an hour.
+//! THE FLOOR. A coming takes its asks whatever the value keeps (three
+//! of an honest peer that takes whole pages, and up to five), and
+//! gives nothing back; twice what a value of 8 slots keeps is 12
+//! answers, and of 2 slots 10. So that an honest peer whose link drops
+//! three times in an hour is not refused by a device that keeps
+//! little, a peer is
+//! given in one window NO FEWER THAN EIGHT COMINGS TAKE AT MOST
+//! (`crate::wire::ROOM_WINDOW_COMINGS` times
+//! `crate::wire::ROOM_COMING_ASKS`: 40 answers), whatever is kept. It
+//! is what a value of 64 slots or fewer gives. AT THE FLOOR THE WORST
+//! IS 64 numbers times 40 answers of 16,320 bytes: some 42 MB an hour,
+//! where by what is kept alone it was 12.5 MB for 8 slots. WHO GETS A
+//! PEER NUMBER IS THE CALLER'S
 //! MATTER: the bound is one of numbers, and it holds a peer only if
 //! the caller gives one peer one number. (For the caller that links
 //! devices: a number is given to an ACCOUNT's device for as long as the
@@ -575,7 +590,7 @@ use crate::wire::{
     RoomKey, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRefusal,
     RoomRefused, RoomRow, RoomRowWhat, room_window_answers,
     MAX_ANSWER_LINES, MAX_ANSWER_NOTES, MAX_LINE_IN_ANSWER, MAX_ROOM_ANSWER, MAX_ROOM_PARENTS,
-    MAX_ROOM_WANTED, ROOM_ANSWER_WINDOW_MS, ROOM_ASK_PEERS, ROOM_KEEP,
+    MAX_ROOM_WANTED, ROOM_ANSWER_WINDOW_MS, ROOM_ASK_PEERS, ROOM_COMING_ASKS, ROOM_KEEP,
     ROOM_LIVE_WINDOW_MS, ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
@@ -671,7 +686,8 @@ pub enum Refused {
     OtherRoom,
     /// The peer was answered, in the window of this device's clock that
     /// is open for it, as often as gives it twice all that this device
-    /// keeps (`crate::wire::room_window_answers`), or it has no number
+    /// keeps, or as often as eight comings take where that is more
+    /// (`crate::wire::room_window_answers`), or it has no number
     /// that is counted. It is answered again when the window has
     /// passed, and not for coming again. THE PEER IS TOLD
     /// (`crate::wire::RoomRefused`), and asks this device nothing more
@@ -730,10 +746,10 @@ impl Counted {
 /// device may (`crate::wire::room_window_answers` of `ROOM_KEEP`).
 const PEER_ASKS: u32 = room_window_answers(ROOM_KEEP);
 
-/// The asks a peer's coming takes, at most: for the notes made since,
-/// for the lines written since, the ask for a gap and the request that
-/// take it in, and its own for what was asked in vain.
-const COMING_ASKS: u32 = 5;
+/// The asks a peer's coming takes, at most
+/// (`crate::wire::ROOM_COMING_ASKS`, where the floor of a window's
+/// answers is counted from it too).
+const COMING_ASKS: u32 = ROOM_COMING_ASKS;
 
 /// A reason of the holder's own not to take what the judge accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3053,7 +3069,8 @@ impl HeldRoom {
     /// caller's number for the peer that asks. IN ONE WINDOW OF THIS
     /// DEVICE'S CLOCK (`now_ms`; an hour, `ROOM_ANSWER_WINDOW_MS`) A PEER
     /// IS GIVEN NO MORE ANSWERS THAN GIVE IT TWICE ALL THAT THE VALUE
-    /// KEEPS (`crate::wire::room_window_answers`); asking on, it is
+    /// KEEPS, AND NEVER FEWER THAN EIGHT COMINGS TAKE
+    /// (`crate::wire::room_window_answers`); asking on, it is
     /// refused in one word, and so is a peer that has no number under
     /// `ROOM_ASK_PEERS`. The window begins with the first answer counted
     /// in it, and an ask at or after its end begins a new one. A PEER'S
