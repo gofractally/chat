@@ -11,9 +11,11 @@
 //! Nothing here reads a chain, a clock or a store.
 //!
 //! - [`judge_line`] and [`judge_note`]: accept, or drop with a reason. What
-//!   is dropped is not shown and NOT PASSED ON ([`Judged::passed_on`]), so
-//!   what a removed writer sends ends at the first honest device. They are
-//!   the one door: nothing else says that a line or a note is good.
+//!   is dropped is not shown and not passed on, so what a removed writer
+//!   sends ends at the first honest device. Of what is accepted ONLY WHAT
+//!   CAME LIVE IS PASSED ON ([`Judged::passed_on`]): history is taken
+//!   ([`Judged::accepted`]) and never handed to a neighbour. They are the
+//!   one door: nothing else says that a line or a note is good.
 //! - [`Pinned`]: of the pin notes a device believed, which one holds.
 //! - [`missing`] and [`earlier`]: the messages that held lines name and the
 //!   device does not hold, and what the page draws before the oldest
@@ -39,9 +41,19 @@
 //! dropped however it arrives. History is the past; a note dated next year
 //! would otherwise be the newest for a year.
 //!
-//! THE STANDING IS THE CALLER'S. A line is judged by the standing handed
-//! in. Whether that is the writer's standing now or at the line's time is
-//! the caller's to decide and to read.
+//! WHAT THE CALLER HANDS IN, AND FOR WHICH TIME. MEMBERSHIP AS IT IS NOW:
+//! whether the writer is a member and whether it was removed are read at
+//! the time of judging, so a removal wipes at once, notes included. A
+//! RIGHT AND THE ROOM'S SETTINGS AS THEY WERE AT THE RECORD'S OWN DATE:
+//! `Standing::rights` are the rights the account held at the time the
+//! line or the note is dated, and admins-only, the wait and the timer
+//! are those in force then, all read from the chain's bounded log of the
+//! room's changes. So a delete or a pin by an administrator stands for
+//! every device that comes later, also after the seat was taken away.
+//! WHERE THAT LOG DOES NOT REACH A RECORD'S DATE the caller refuses the
+//! record as history itself ("could not be checked") and hands nothing
+//! in: never a guess, and never "unknown means held". Only the interval
+//! of the rate is read now: no history is ever judged by it.
 //!
 //! THE ID IS COMPUTED. No line and no note carries an id: it is the first
 //! 16 bytes of a digest of its author and of what its author signed
@@ -64,14 +76,16 @@
 use crate::clear::{room_line_id_of, room_note_id, verify_room_line, verify_room_note, ClearError};
 use crate::keys::PinnedKey;
 use crate::wire::{
-    RoomDelete, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteSigned, RoomNoteWhat,
+    RoomDelete, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat,
     MAX_ROOM_RATE_EVERY_MS, ROOM_LIVE_WINDOW_MS, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
 use std::collections::BTreeSet;
 
-/// The right to take back anybody's message (a bit of [`Standing::rights`],
-/// as the chain keeps an administrator's rights).
+/// The right to take back anybody's message: a bit of
+/// [`Standing::rights`]. (The chain keeps a room's administrators and no
+/// separate rights: whoever reads it hands in every right for an
+/// administrator and for the owner, and none for anybody else.)
 pub const RIGHT_DELETE: u32 = 2;
 /// The right to say which message is the pinned one.
 pub const RIGHT_PIN: u32 = 16;
@@ -84,8 +98,9 @@ pub struct Standing {
     pub joined_ms: u64,
     /// Removed from the room: nothing of it is taken, whatever else is so.
     pub removed: bool,
-    /// Its rights as an administrator of the room; 0: it is none. The
-    /// room's owner is handed in with every right.
+    /// Its rights as an administrator of the room AT THE DATE OF THE
+    /// RECORD THAT IS JUDGED; 0: it was none then. The room's owner is
+    /// handed in with every right.
     pub rights: u32,
 }
 
@@ -117,17 +132,61 @@ pub enum Arrival {
     History,
 }
 
-/// A writer's rate in a room, kept by the receiver for each writer: the
-/// time by which the writer has nothing on account. `ROOM_RATE_BURST` at
-/// once, then one each interval of the room ([`Room::every_ms`]). The
-/// default: it wrote nothing.
+/// A writer's rate in a room, kept by the receiver for each writer: how
+/// many of its lines are on account, and the time that is counted from.
+/// `ROOM_RATE_BURST` at once, then one each interval. The default: it
+/// wrote nothing.
+///
+/// A COUNT, NOT A TIME, so that it reads alike at any interval: one on
+/// account clears each interval OF THE INTERVAL IN FORCE WHEN IT IS READ,
+/// counted from `since_ms`. So what is kept is never more than a burst of
+/// the interval in force now, whatever the interval was when it was
+/// counted: when a room's interval is made shorter its writers go on at
+/// the shorter one, and when it is made longer nobody has a fresh burst
+/// (what is on account clears at the longer one).
 ///
 /// THE JUDGE CHARGES NOTHING. It answers what the rate would be after the
 /// line; whoever holds the rate keeps that for what it took and passes on,
 /// and for nothing else.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rate {
-    pub clear_at_ms: u64,
+    /// How many were on account at `since_ms`.
+    pub count: u32,
+    /// When the oldest of them began to clear.
+    pub since_ms: u64,
+}
+
+impl Rate {
+    /// How many are on account at `now_ms` where one clears each
+    /// `every_ms`, and the time the oldest of them began to clear.
+    /// WHATEVER IS KEPT, it is read as no more than a burst, counted from
+    /// no later than `now_ms`.
+    fn read(&self, now_ms: u64, every_ms: u64) -> (u64, u64) {
+        let every = every_ms.max(1);
+        let since = self.since_ms.min(now_ms);
+        let count = u64::from(self.count).min(ROOM_RATE_BURST);
+        let cleared = (now_ms - since) / every;
+        if cleared >= count {
+            (0, now_ms)
+        } else {
+            (count - cleared, since + cleared * every)
+        }
+    }
+
+    /// How many are on account at `now_ms` where one clears each
+    /// `every_ms`: 0, and the writer has a burst at once.
+    pub fn on_account(&self, now_ms: u64, every_ms: u64) -> u64 {
+        self.read(now_ms, every_ms).0
+    }
+
+    /// The rate after one more at `now_ms`; none: a burst is on account.
+    fn one_more(&self, now_ms: u64, every_ms: u64) -> Option<Rate> {
+        let (on, since_ms) = self.read(now_ms, every_ms);
+        (on < ROOM_RATE_BURST).then_some(Rate {
+            count: on as u32 + 1,
+            since_ms,
+        })
+    }
 }
 
 /// What a device knows when a line or a note of a room reaches it.
@@ -144,7 +203,13 @@ pub struct Reception<'a> {
     /// Whether this device accepted a line or a note with this id before
     /// (its computed id: `crate::clear::room_line_id`, `room_note_id`).
     pub seen: bool,
+    /// The writer's rate, for its lines and for the notes it writes as
+    /// any member may (a delete of a line of its own).
     pub rate: Rate,
+    /// Its rate for the notes it writes BY A RIGHT IT HOLDS (a delete by
+    /// the right to delete, a pin): a count of its own, at the constant
+    /// second, whatever the room's interval.
+    pub by_right: Rate,
 }
 
 /// Why a line or a note was dropped.
@@ -172,24 +237,43 @@ pub enum Dropped {
     OutOfTime,
     /// A line at or past its end ([`line_end`]).
     Ended,
-    /// Live, and faster than its writer's rate.
+    /// Live, and faster than its writer's rate: the room's for a line and
+    /// for a note any member may write, the constant second's for a note
+    /// by a right.
     TooFast,
+}
+
+/// What the judge says of a line or a note it accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accepted {
+    /// How it arrived: only what came live is passed on.
+    pub arrival: Arrival,
+    /// The writer's two rates after it, for the caller to keep for the
+    /// writer's next. History moves neither; a line and a member's own
+    /// delete move `rate`; a note by a right moves `by_right`.
+    pub rate: Rate,
+    pub by_right: Rate,
 }
 
 /// What became of a line or a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Judged {
-    /// Shown and passed on. The writer's rate after it: the caller keeps it
-    /// for the writer's next.
-    Accepted(Rate),
+    /// Taken: shown, and kept by whoever keeps the room.
+    Accepted(Accepted),
     Dropped(Dropped),
 }
 
 impl Judged {
-    /// Whether the device hands it to its neighbours: what it accepted, and
-    /// nothing it dropped.
-    pub fn passed_on(&self) -> bool {
+    /// Whether it was taken.
+    pub fn accepted(&self) -> bool {
         matches!(self, Judged::Accepted(_))
+    }
+
+    /// Whether the device hands it to its neighbours: what it accepted
+    /// LIVE, and nothing else. HISTORY IS NEVER PASSED ON (whoever lacks
+    /// it asks for it), and nothing that was dropped is.
+    pub fn passed_on(&self) -> bool {
+        matches!(self, Judged::Accepted(taken) if taken.arrival == Arrival::Live)
     }
 }
 
@@ -214,7 +298,8 @@ pub fn line_end(line: &RoomLineSigned, timer: u32) -> Option<u64> {
 
 /// What every line and every note is held to, whoever wrote it and whatever
 /// it says. `end`: a line's end; a note has none. `right`: what is asked of
-/// a note's author beyond that.
+/// a note's author beyond that, and whether the note is written by a right
+/// its author holds (and not as any member may).
 fn judged(
     at: &Reception,
     room: &RoomName,
@@ -222,8 +307,8 @@ fn judged(
     signed: impl FnOnce() -> Result<(), ClearError>,
     line: bool,
     end: Option<u64>,
-    right: impl FnOnce() -> Result<(), Dropped>,
-) -> Result<Rate, Dropped> {
+    right: impl FnOnce() -> Result<bool, Dropped>,
+) -> Result<Accepted, Dropped> {
     if at.seen {
         return Err(Dropped::Seen);
     }
@@ -244,7 +329,7 @@ fn judged(
     if line && at.room.admins_only && at.standing.rights == 0 {
         return Err(Dropped::AdminsOnly);
     }
-    right()?;
+    let by_right = right()?;
     let live = at.arrival == Arrival::Live;
     if at_ms > at.now_ms.saturating_add(ROOM_LIVE_WINDOW_MS)
         || (live && at_ms.saturating_add(ROOM_LIVE_WINDOW_MS) < at.now_ms)
@@ -256,26 +341,40 @@ fn judged(
     if end.is_some_and(|end| at.now_ms >= end) {
         return Err(Dropped::Ended);
     }
-    if !live {
-        return Ok(at.rate);
-    }
-    let every = match at.room.every_ms {
-        0 => ROOM_RATE_EVERY_MS,
-        every => every.min(MAX_ROOM_RATE_EVERY_MS),
+    let mut taken = Accepted {
+        arrival: at.arrival,
+        rate: at.rate,
+        by_right: at.by_right,
     };
-    // What a writer may have on account and still write: a burst less one.
-    let credit = (ROOM_RATE_BURST - 1) * every;
-    if at.rate.clear_at_ms > at.now_ms.saturating_add(credit) {
-        return Err(Dropped::TooFast);
+    if !live {
+        return Ok(taken);
     }
-    Ok(Rate {
-        clear_at_ms: at.rate.clear_at_ms.max(at.now_ms).saturating_add(every),
-    })
+    // NOBODY WRITES WITHOUT A BOUND. A note by a right counts at the
+    // constant second, in a count of its own: the room's interval, which
+    // may be an hour, does not hold an administrator's hand, and its
+    // notes do not use up what it may write as a member.
+    if by_right {
+        let next = at.by_right.one_more(at.now_ms, ROOM_RATE_EVERY_MS);
+        taken.by_right = next.ok_or(Dropped::TooFast)?;
+        return Ok(taken);
+    }
+    let every = rate_interval(at.room.every_ms);
+    taken.rate = at.rate.one_more(at.now_ms, every).ok_or(Dropped::TooFast)?;
+    Ok(taken)
 }
 
-fn said(judged: Result<Rate, Dropped>) -> Judged {
+/// The interval a room's setting comes to ([`Room::every_ms`]): none is the
+/// second, and one over the longest is the longest.
+pub fn rate_interval(every_ms: u64) -> u64 {
+    match every_ms {
+        0 => ROOM_RATE_EVERY_MS,
+        every => every.min(MAX_ROOM_RATE_EVERY_MS),
+    }
+}
+
+fn said<T>(judged: Result<T, Dropped>, taken: impl FnOnce(&T) -> Accepted) -> Judged {
     match judged {
-        Ok(rate) => Judged::Accepted(rate),
+        Ok(what) => Judged::Accepted(taken(&what)),
         Err(why) => Judged::Dropped(why),
     }
 }
@@ -290,15 +389,40 @@ fn said(judged: Result<Rate, Dropped>) -> Judged {
 /// end ([`line_end`], by the room's timer handed in); and, live, it is
 /// within its writer's rate.
 pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
-    said(judged(
+    let judged = judged(
         at,
         &line.line.room,
         line.line.at_ms,
         || verify_room_line(line, at.key),
         true,
         line_end(&line.line, at.room.timer),
-        || Ok(()),
-    ))
+        || Ok(false),
+    );
+    said(judged, |taken| *taken)
+}
+
+/// A note that the judge accepted, as much of it as whoever acts on it
+/// needs. ONLY [`believe_note`] MAKES ONE: what is handed a `Believed`
+/// is handed nothing that the judge did not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Believed {
+    id: Id,
+    at_ms: u64,
+    tick: u16,
+    pin: Option<Option<Id>>,
+    taken: Accepted,
+}
+
+impl Believed {
+    /// The note's computed id.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    /// What the judge said as it took it.
+    pub fn taken(&self) -> Accepted {
+        self.taken
+    }
 }
 
 /// Judges a note on a message of a public room that reached this device.
@@ -317,10 +441,22 @@ pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
 /// 32 bytes give another id; so do those of another line. A device that
 /// came after the line was taken back believes the note all the same, and
 /// nothing waits for a line that no device has to give.
+///
+/// THE RATE. A note by a right its author holds (a pin; a delete by the
+/// right to delete, of its own line too) counts at the constant second
+/// in a count of its own ([`Reception::by_right`]). A delete that a
+/// member writes of its own line with no such right counts in that
+/// member's rate with its lines.
 pub fn judge_note(note: &RoomNote, at: &Reception) -> Judged {
+    said(believe_note(note, at), Believed::taken)
+}
+
+/// [`judge_note`], and what was accepted as a [`Believed`]: for whoever
+/// acts on the note ([`Pinned::take`]).
+pub fn believe_note(note: &RoomNote, at: &Reception) -> Result<Believed, Dropped> {
     let said_by = note.note.author;
     let rights = at.standing.rights;
-    said(judged(
+    let taken = judged(
         at,
         &note.note.room,
         note.note.at_ms,
@@ -328,16 +464,29 @@ pub fn judge_note(note: &RoomNote, at: &Reception) -> Judged {
         false,
         None,
         || match &note.note.what {
-            RoomNoteWhat::Delete(_) if rights & RIGHT_DELETE != 0 => Ok(()),
+            RoomNoteWhat::Delete(_) if rights & RIGHT_DELETE != 0 => Ok(true),
             RoomNoteWhat::Delete(RoomDelete {
                 id,
                 signed: Some(signed),
-            }) if room_line_id_of(said_by, signed) == *id => Ok(()),
+            }) if room_line_id_of(said_by, signed) == *id => Ok(false),
             RoomNoteWhat::Delete(_) => Err(Dropped::NoRight),
-            RoomNoteWhat::Pin(_) if rights & RIGHT_PIN != 0 => Ok(()),
+            RoomNoteWhat::Pin(_) if rights & RIGHT_PIN != 0 => Ok(true),
             RoomNoteWhat::Pin(_) => Err(Dropped::NoRight),
         },
-    ))
+    )?;
+    // (What was verified has a room's name, and so an id.)
+    let id = room_note_id(&note.note).map_err(Dropped::Unsigned)?;
+    let pin = match note.note.what {
+        RoomNoteWhat::Pin(message) => Some(message),
+        RoomNoteWhat::Delete(_) => None,
+    };
+    Ok(Believed {
+        id,
+        at_ms: note.note.at_ms,
+        tick: note.note.tick,
+        pin,
+        taken,
+    })
 }
 
 /// The room's pin as a device holds it: what the NEWEST pin note it
@@ -348,9 +497,9 @@ pub fn judge_note(note: &RoomNote, at: &Reception) -> Judged {
 /// note signs and the id is computed from it, so every device that believed
 /// the same notes holds the same pin, in whatever order they came.
 ///
-/// WHY A FORGER CANNOT MOVE IT. Only a note that [`judge_note`] accepted is
-/// handed here: one signed by an account that holds the right to pin by the
-/// chain's own word. Its time and its id cannot be changed by anybody else
+/// WHY A FORGER CANNOT MOVE IT. Only a note that the judge accepted can be
+/// handed here ([`Believed`]): one signed by an account that held the right
+/// to pin, by the chain's own word, when the note is dated. Its time and its id cannot be changed by anybody else
 /// (the signature), an accepted note is not taken twice (its id), and a
 /// note dated later than the receiver's time and the window is dropped
 /// however it arrives, so not even a holder of the right dates one so far
@@ -367,24 +516,20 @@ pub struct Pinned {
 }
 
 impl Pinned {
-    /// Takes a note that was ACCEPTED. Whether it holds now: it says which
+    /// Takes a note that was accepted. Whether it holds now: it says which
     /// message is pinned, or that none is, and it is newer than the one
     /// held.
-    pub fn take(&mut self, note: &RoomNoteSigned) -> bool {
-        let RoomNoteWhat::Pin(message) = note.what else {
+    pub fn take(&mut self, note: &Believed) -> bool {
+        let Some(message) = note.pin else {
             return false;
         };
-        // (An accepted note has an id.)
-        let Ok(id) = room_note_id(note) else {
-            return false;
-        };
-        if (note.at_ms, note.tick, id) <= (self.at_ms, self.tick, self.note) {
+        if (note.at_ms, note.tick, note.id) <= (self.at_ms, self.tick, self.note) {
             return false;
         }
         *self = Pinned {
             at_ms: note.at_ms,
             tick: note.tick,
-            note: id,
+            note: note.id,
             message,
         };
         true

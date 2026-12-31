@@ -1160,19 +1160,33 @@ fn a_rate_is_kept_for_4096_writers_at_once_and_history_takes_no_place_there() {
     ];
     // THE BOUND: 4096 writers are on account, and the history line took no place there.
     let places = device.room.on_account();
+    // NO WRITER ON ACCOUNT IS PUT OUT FOR ANOTHER, so none has a burst again but by the rule. `last` is held to
+    // its rate and to nothing more while the table is full and `late` knocks: nine more lines, and its
+    // eleventh is too fast.
+    let mut more = vec![];
+    for n in 2..=11 {
+        more.push(device.line(&line(&last, n, NOW, &[]), &reads(&last, 0), Live, NOW));
+        more.push(device.line(&line(&late, 9100 + n, NOW, &[]), &by, Live, NOW));
+    }
+    let as_said: Vec<(Outcome, bool)> = (2..=11)
+        .flat_map(|n| {
+            let own = if n < 11 { (KEPT, true) } else { dropped(Dropped::TooFast) };
+            [own, left(Why::Busy)]
+        })
+        .collect();
+    assert_eq!(more, as_said);
     assert_eq!(
         (
             full,
             places,
-            // A writer that is on account is held to its rate and to nothing more.
-            device.line(&line(&last, 2, NOW, &[]), &reads(&last, 0), Live, NOW),
+            device.room.on_account(),
             // A second later the others' time has come, and there is a place.
             device.line(&y, &by, Live, NOW + S)
         ),
         (
             [left(Why::Busy), left(Why::Busy), (KEPT, false)],
             4096,
-            (KEPT, true),
+            4096,
             (KEPT, true)
         )
     );
@@ -3681,4 +3695,151 @@ fn a_line_that_comes_again_is_not_passed_on_again() {
         .map(|line| device.line(line, &by, Live, NOW).1)
         .collect();
     assert_eq!(taken, [true, true, true, true, true, true, true, false]);
+}
+
+// --------------------------------------------- what bounds a writer's hand
+
+/// An administrator's notes at the holder: counted at the second, apart
+/// from what anybody writes as a member, whatever the room's interval.
+#[test]
+fn an_administrators_notes_are_counted_at_the_second_and_apart_from_the_writers_rate() {
+    let (alice, carol) = (who(1), who(3));
+    // A room whose interval is five minutes.
+    let slow = |who: &Who, rights: u32| Writer {
+        every_ms: 300_000,
+        ..reads(who, rights)
+    };
+    let admin = slow(&carol, RIGHT_DELETE);
+    let mut device = Device::new(64, false);
+    let lines: Vec<RoomLine> = (1..=30).map(|n| line(&alice, n, NOW - S, &[])).collect();
+    for line in &lines {
+        assert_eq!(device.line(line, &slow(&alice, 0), History, NOW), (KEPT, false));
+    }
+    // THIRTY DELETES by the administrator: eleven in one instant (ten are taken and passed on, one is too
+    // fast), and the rest one each second. Twenty seconds after the first nothing of the thirty is read.
+    let mut took = vec![];
+    for n in 0..11 {
+        let note = delete(&carol, NOW, id(&lines[n.min(9)]));
+        took.push(device.note(&note, &admin, Live, NOW));
+    }
+    // (The eleventh named the tenth's line again with the same date: the same note, seen.)
+    assert_eq!(took[..10], vec![(KEPT, true); 10][..]);
+    assert_eq!(took[10], dropped(Dropped::Seen));
+    let eleventh = delete(&carol, NOW, id(&lines[10]));
+    assert_eq!(device.note(&eleventh, &admin, Live, NOW), dropped(Dropped::TooFast));
+    for n in 10..30 {
+        let now = NOW + (n as u64 - 9) * S;
+        let note = delete(&carol, now, id(&lines[n]));
+        assert_eq!(device.note(&note, &admin, Live, now), (KEPT, true), "{n}");
+    }
+    assert_eq!(device.shown(NOW + 20 * S), Vec::<u16>::new());
+    // HER OWN LINES are judged by the writers' rate, which her notes did not touch: ten at once, and the
+    // eleventh is too fast at the room's five minutes.
+    let now = NOW + 20 * S;
+    let own: Vec<(Outcome, bool)> = (100..111)
+        .map(|n| device.line(&line(&carol, n, now, &[]), &admin, Live, now))
+        .collect();
+    assert_eq!(own, [vec![(KEPT, true); 10], vec![dropped(Dropped::TooFast)]].concat());
+    // And her lines did not touch her notes' count: ten are on account there since the thirtieth, so one more
+    // delete in the same instant is too fast, and a second later it goes.
+    let last = delete(&carol, now, id(&line(&carol, 100, now, &[])));
+    assert_eq!(device.note(&last, &admin, Live, now), dropped(Dropped::TooFast));
+    let last = delete(&carol, now + S, id(&line(&carol, 100, now, &[])));
+    assert_eq!(device.note(&last, &admin, Live, now + S), (KEPT, true));
+}
+
+/// LINES THAT NAME WHAT NEVER WAS do not hold the places of an ask
+/// against a line that is truly missing. The ids a line names are any 16
+/// bytes its writer likes and an ask names 64, so a writer can fill
+/// every place of ONE ask. But an ask is of one gap, the newest not yet
+/// passed, and a gap that an answer left as it was is passed over: each
+/// line that names what nobody holds costs a device that comes one ask,
+/// and then what stands under it is asked for. WHAT BOUNDS IT: one ask a
+/// held line that names a line not held, so at most as many asks a peer
+/// that comes as the room keeps lines; the writer pays its rate a line.
+#[test]
+fn lines_that_name_what_never_was_do_not_keep_a_missing_line_from_being_asked_for() {
+    let (alice, mallory) = (who(1), who(2));
+    let first = line(&alice, 1, THEN + S, &[]);
+    let second = line(&alice, 2, THEN + 2 * S, &[id(&first)]);
+    // Forty lines of mallory above them, each naming two ids that never were: 80 names.
+    let lies: Vec<RoomLine> = (0..40u16)
+        .map(|n| {
+            let never = |tag: u8| {
+                let mut id = [tag; 16];
+                id[..2].copy_from_slice(&n.to_le_bytes());
+                id
+            };
+            line(&mallory, 100 + n, THEN + (3 + n as u64) * S, &[never(0xee), never(0xef)])
+        })
+        .collect();
+    let by = |line: &RoomLine| everyone(line.line.author, 1, 0).unwrap();
+    let mut peer = Device::new(512, true);
+    let mut asker = Device::new(512, false);
+    for line in [&first, &second].into_iter().chain(&lies) {
+        assert_eq!(peer.line(line, &by(line), History, NOW), (KEPT, false));
+    }
+    // The asker took everything but alice's first line.
+    for line in std::iter::once(&second).chain(&lies) {
+        assert_eq!(asker.line(line, &by(line), History, NOW), (KEPT, false));
+    }
+    // Its first ask has every place taken by what never was.
+    let ask = asker.room.ask(1, NOW, 10).unwrap();
+    assert_eq!(ask.wanted.len(), MAX_ROOM_WANTED);
+    assert!(!ask.wanted.contains(&id(&first)));
+    // It asks on, and the line that is truly missing comes: within one ask a lying line and a few more.
+    asker.room.peer_came();
+    let mut asks = 0;
+    while let Some(ask) = asker.room.ask(1, NOW, 10) {
+        let answer = peer.room.answer(&ask, 0, NOW, WAIT).unwrap();
+        asker.answer(&ask, &answer, 0);
+        asks += 1;
+        assert!(asks <= 50, "{ask:?}");
+    }
+    assert_eq!(asker.shown(NOW), peer.shown(NOW));
+    assert_eq!(asker.shown(NOW)[..2], [1, 2]);
+    assert!(asks > 1);
+}
+
+/// MARKS ARE BOUNDED, AND THE OLDEST LEAVES. A delete of a line that the
+/// device does not hold is kept as a mark, so that the line stays out if
+/// it comes. A member's own delete is believed for any 32 bytes, so a
+/// member can make marks for lines that never were, one a note. They
+/// push out no line and no slot; they do push out the oldest marks.
+///
+/// KNOWN LIMIT, said plainly: once as many newer marks have come as the
+/// room keeps, a mark is gone, and its line is taken again IF A PEER
+/// STILL GIVES IT AS A LINE (one that never took the delete). What
+/// bounds it: a mark leaves only for a newer one of a full set (as many
+/// as the room keeps slots, 2,000 by default), each costs its writer
+/// its rate live, and a device that held the line when it was taken back
+/// keeps a slot for it, not a mark, and never gives the line again.
+#[test]
+fn a_mark_leaves_only_for_as_many_newer_ones_as_the_room_keeps_and_no_line_leaves_for_a_mark() {
+    let (alice, mallory, carol) = (who(1), who(2), who(3));
+    let admin = reads(&carol, RIGHT_DELETE);
+    let mut device = Device::new(4, false);
+    // Two lines are held, and a line of alice's that is not held was taken back by an administrator.
+    for n in [1, 2] {
+        device.line(&line(&alice, n, THEN + n as u64 * S, &[]), &reads(&alice, 0), History, NOW);
+    }
+    let gone = line(&alice, 3, THEN + 3 * S, &[]);
+    let taken_back = delete(&carol, THEN + 4 * S, id(&gone));
+    assert_eq!(device.note(&taken_back, &admin, History, NOW), (KEPT, false));
+    // Three deletes by mallory of lines of its own that never were: the set of four marks is full, the true
+    // mark stands, and the line stays out.
+    let never = |n: u16| own_delete(&mallory, THEN + (10 + n as u64) * S, &line(&mallory, 900 + n, THEN, &[]));
+    for n in 1..=3 {
+        assert_eq!(device.note(&never(n), &reads(&mallory, 0), History, NOW), (KEPT, false));
+    }
+    assert_eq!(device.line(&gone, &reads(&alice, 0), History, NOW), left(Why::TakenBack));
+    // A fourth: the oldest mark, the true one, leaves for it. No line left: the page is as it was.
+    assert_eq!(device.note(&never(4), &reads(&mallory, 0), History, NOW), (KEPT, false));
+    assert_eq!(device.shown(NOW), [1, 2]);
+    // THE LIMIT: the line is taken again from a peer that still gives it; and the delete, given again, takes
+    // it back again.
+    assert_eq!(device.line(&gone, &reads(&alice, 0), History, NOW), (KEPT, false));
+    assert_eq!(device.shown(NOW), [1, 2, 3]);
+    assert_eq!(device.note(&taken_back, &admin, History, NOW), (KEPT, false));
+    assert_eq!(device.shown(NOW), [1, 2]);
 }

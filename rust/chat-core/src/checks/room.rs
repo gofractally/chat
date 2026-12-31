@@ -5,12 +5,14 @@
 
 use super::common;
 use chat_core::clear::{
-    make_room_line, make_room_note, room_line_id, room_line_signed, room_note_id, ClearError,
+    make_room_line, make_room_note, room_line_id, room_line_signed, room_note_id, sign_room_note,
+    ClearError,
 };
 use chat_core::keys::{verify_digest, PinnedKey};
 use chat_core::room::{
-    earlier, judge_line, judge_note, line_end, missing, Arrival, Asked, Before, Dropped, Earlier,
-    Judged, Pinned, Rate, Reception, Room, Standing, RIGHT_DELETE, RIGHT_PIN,
+    believe_note, earlier, judge_line, judge_note, line_end, missing, Accepted, Arrival, Asked,
+    Before, Dropped, Earlier, Judged, Pinned, Rate, Reception, Room, Standing, RIGHT_DELETE,
+    RIGHT_PIN,
 };
 use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::*;
@@ -253,6 +255,33 @@ fn reception(key: &PinnedKey) -> Reception<'_> {
         now_ms: NOW,
         seen: false,
         rate: Rate::default(),
+        by_right: Rate::default(),
+    }
+}
+
+/// The judge's word on what it took live, its writer's rate after it this.
+fn live(rate: Rate) -> Judged {
+    Judged::Accepted(Accepted {
+        arrival: Arrival::Live,
+        rate,
+        by_right: Rate::default(),
+    })
+}
+
+/// The same on what it took as history: the rate is the one handed in.
+fn history(rate: Rate) -> Judged {
+    Judged::Accepted(Accepted {
+        arrival: Arrival::History,
+        rate,
+        by_right: Rate::default(),
+    })
+}
+
+/// This many on account since `NOW`.
+fn counted(count: u32) -> Rate {
+    Rate {
+        count,
+        since_ms: NOW,
     }
 }
 
@@ -278,8 +307,16 @@ fn note_at(by: &Who, at_ms: u64, what: RoomNoteWhat) -> RoomNote {
 
 /// The rate of a writer after one line at `NOW` and none before.
 fn once() -> Judged {
-    Judged::Accepted(Rate {
-        clear_at_ms: NOW + ROOM_RATE_EVERY_MS,
+    live(counted(1))
+}
+
+/// The same of a note by a right its author holds, written at `NOW`: the
+/// count of such notes moved, and the writer's rate did not.
+fn once_by_right() -> Judged {
+    Judged::Accepted(Accepted {
+        arrival: Arrival::Live,
+        rate: Rate::default(),
+        by_right: counted(1),
     })
 }
 
@@ -295,7 +332,7 @@ fn as_history(at: Reception) -> Reception {
 /// history: the same, but that no rate is counted.
 fn kept(live: Judged) -> Judged {
     match live {
-        Judged::Accepted(_) => Judged::Accepted(Rate::default()),
+        Judged::Accepted(_) => history(Rate::default()),
         dropped => dropped,
     }
 }
@@ -385,8 +422,21 @@ fn a_line_is_accepted_from_a_member_and_dropped_for_each_thing_that_is_not_so() 
 }
 
 #[test]
-fn what_is_dropped_is_not_passed_on() {
-    assert!(once().passed_on());
+fn only_what_was_accepted_live_is_passed_on() {
+    assert!(once().passed_on() && once().accepted());
+    // HISTORY IS TAKEN AND NEVER PASSED ON: the same line, judged as it comes from a device that kept it.
+    let alice = who(1);
+    let key = alice.pin();
+    let old = judge_line(&line(&alice, NOW), &as_history(reception(&key)));
+    assert_eq!(old, history(Rate::default()));
+    assert_eq!((old.accepted(), old.passed_on()), (true, false));
+    let own = line(&alice, NOW);
+    let note = judge_note(
+        &note_at(&alice, NOW, takes_back_own(&own)),
+        &as_history(reception(&key)),
+    );
+    assert_eq!((note.accepted(), note.passed_on()), (true, false));
+    assert!(!Judged::Dropped(Dropped::Seen).accepted());
     let passed: Vec<Dropped> = [
         Dropped::Seen,
         Dropped::Unsigned(ClearError::BadSignature),
@@ -441,7 +491,7 @@ fn a_line_written_sooner_after_joining_than_the_rooms_wait_is_dropped_by_its_own
             judge_line(&line(&alice, joined + wait - 1), &later)
         ],
         [
-            Judged::Accepted(Rate::default()),
+            history(Rate::default()),
             Judged::Dropped(Dropped::Waiting)
         ]
     );
@@ -499,9 +549,7 @@ fn a_live_line_is_held_to_the_receivers_clock_and_history_to_its_later_side_only
     );
     // HISTORY: a year old is taken, and the writer's rate is as it was; dated ahead of the clock and the window
     // it is dropped all the same.
-    let rate = Rate {
-        clear_at_ms: NOW + 5000,
-    };
+    let rate = counted(5);
     let history = Reception {
         arrival: Arrival::History,
         rate,
@@ -514,8 +562,8 @@ fn a_live_line_is_held_to_the_receivers_clock_and_history_to_its_later_side_only
             judged(NOW + window + 1, &history),
         ],
         [
-            Judged::Accepted(rate),
-            Judged::Accepted(rate),
+            self::history(rate),
+            self::history(rate),
             Judged::Dropped(Dropped::OutOfTime),
         ]
     );
@@ -537,7 +585,7 @@ fn run(by: &Who, start: Rate, times: &[u64]) -> (Vec<bool>, Rate) {
             };
             match judge_line(&line(by, now_ms), &at) {
                 Judged::Accepted(next) => {
-                    rate = next;
+                    rate = next.rate;
                     true
                 }
                 Judged::Dropped(why) => {
@@ -584,7 +632,7 @@ fn a_writer_has_ten_lines_at_once_and_then_one_a_second() {
     };
     assert_eq!(
         judge_line(&line(&alice, again), &history),
-        Judged::Accepted(rate)
+        self::history(rate)
     );
 }
 
@@ -664,7 +712,7 @@ fn a_line_at_or_past_its_end_is_dropped_live_and_as_history() {
             judge_line(&last, &as_history(at)),
             judge_line(&over, &as_history(at))
         ],
-        [Judged::Accepted(Rate::default()), ended]
+        [history(Rate::default()), ended]
     );
     // The line's own end, sooner than the room's. And one that asks for longer than the room allows is not
     // refused: it lives the room's time.
@@ -690,9 +738,7 @@ fn a_line_at_or_past_its_end_is_dropped_live_and_as_history() {
     // its end: out of time. At its end, from a writer whose rate is spent: ended, and it costs the writer
     // nothing.
     let old = line(&alice, NOW - ROOM_LIVE_WINDOW_MS - 1);
-    let spent = Rate {
-        clear_at_ms: NOW + ROOM_RATE_BURST * ROOM_RATE_EVERY_MS,
-    };
+    let spent = counted(ROOM_RATE_BURST as u32);
     assert_eq!(
         [
             judge_line(&old, &at),
@@ -704,7 +750,7 @@ fn a_line_at_or_past_its_end_is_dropped_live_and_as_history() {
     let delete = note_at(&alice, NOW - 86_400_000, takes_back_own(&last));
     assert_eq!(
         judge_note(&delete, &as_history(at)),
-        Judged::Accepted(Rate::default())
+        history(Rate::default())
     );
 }
 
@@ -786,19 +832,19 @@ fn a_note_is_believed_of_an_author_who_may_say_it() {
             "another's, with the right to delete",
             &anothers,
             with(RIGHT_DELETE),
-            once(),
+            once_by_right(),
         ),
         (
             "nothing shown, with the right to delete",
             &bare,
             with(RIGHT_DELETE),
-            once(),
+            once_by_right(),
         ),
         (
             "32 bytes of another line, with the right to delete",
             &crossed,
             with(RIGHT_DELETE),
-            once(),
+            once_by_right(),
         ),
         ("a pin, with no right", &pin, at, no),
         ("a pin by a moderator", &pin, with(MODERATOR), no),
@@ -806,14 +852,14 @@ fn a_note_is_believed_of_an_author_who_may_say_it() {
             "a pin, with the right to pin",
             &pin,
             with(RIGHT_PIN),
-            once(),
+            once_by_right(),
         ),
         ("no pin, by a moderator", &unpin, with(MODERATOR), no),
         (
             "no pin, with the right to pin",
             &unpin,
             with(RIGHT_PIN | MODERATOR),
-            once(),
+            once_by_right(),
         ),
     ] {
         assert_eq!(judge_note(note, &at), judged, "{what}");
@@ -855,7 +901,7 @@ fn a_delete_takes_back_a_line_and_never_a_note() {
         },
         ..at
     };
-    assert_eq!(judge_note(&of_a_note, &moderator), once());
+    assert_eq!(judge_note(&of_a_note, &moderator), once_by_right());
 }
 
 #[test]
@@ -880,9 +926,7 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
     let early = note_at(&alice, NOW - 1, takes_back_own(&good));
     let old = note_at(&alice, NOW - ROOM_LIVE_WINDOW_MS - 1, takes_back_own(&good));
     let ahead = note_at(&alice, NOW + ROOM_LIVE_WINDOW_MS + 1, takes_back_own(&good));
-    let spent = Rate {
-        clear_at_ms: NOW + ROOM_RATE_BURST * ROOM_RATE_EVERY_MS,
-    };
+    let spent = counted(ROOM_RATE_BURST as u32);
     for (what, note, at, why) in [
         (
             "its id was seen",
@@ -977,15 +1021,14 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
     ] {
         assert_eq!(judge_note(note, &at), Judged::Dropped(why), "{what}");
     }
-    // A note counts in its writer's one rate, as a line does; and as history it is taken whatever the rate.
+    // A member's own delete counts in its writer's rate, as a line does; and as history it is taken whatever
+    // the rate.
     assert_eq!(
         [
             judge_note(
                 &delete,
                 &Reception {
-                    rate: Rate {
-                        clear_at_ms: spent.clear_at_ms - 1000
-                    },
+                    rate: counted(ROOM_RATE_BURST as u32 - 1),
                     ..at
                 },
             ),
@@ -998,7 +1041,7 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
                 },
             ),
         ],
-        [Judged::Accepted(spent), Judged::Accepted(spent)]
+        [live(spent), history(spent)]
     );
 }
 
@@ -1017,6 +1060,20 @@ fn id_of(note: &RoomNoteSigned) -> [u8; 16] {
     room_note_id(note).unwrap()
 }
 
+/// The pin takes this note THROUGH THE JUDGE, as it does on a device: the
+/// note is signed by its author, who holds every right, and what the judge
+/// accepted is handed on. What the judge does not accept moves nothing.
+fn take(pin: &mut Pinned, note: &RoomNoteSigned) -> bool {
+    let by = who(1);
+    let key = by.id.pinned(note.author, note.author_version);
+    let Ok(signed) = sign_room_note(&by.id, note.clone()) else {
+        return false;
+    };
+    let mut at = as_history(reception(&key));
+    (at.standing.rights, at.now_ms) = (u32::MAX, note.at_ms);
+    believe_note(&signed, &at).is_ok_and(|believed| pin.take(&believed))
+}
+
 #[test]
 fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
     let (a, b, c) = ([1; 16], [2; 16], [3; 16]);
@@ -1031,7 +1088,7 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
         message,
     };
     let mut pin = Pinned::default();
-    let mut step = |note: &RoomNoteSigned| (pin.take(note), pin);
+    let mut step = |note: &RoomNoteSigned| (take(&mut pin, note), pin);
     assert_eq!(
         [
             step(&first),
@@ -1072,7 +1129,7 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
     ] {
         let mut pin = Pinned::default();
         for n in order {
-            pin.take(notes[n]);
+            take(&mut pin, notes[n]);
         }
         assert_eq!(pin, held(large, Some(says)), "{order:?}");
     }
@@ -1083,8 +1140,8 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
         ..pin_note(9000, RoomNoteWhat::Pin(Some(c)))
     };
     let mut pin = Pinned::default();
-    pin.take(&first);
-    assert_eq!((pin.take(&nameless), pin), (false, held(&first, Some(a))));
+    take(&mut pin, &first);
+    assert_eq!((take(&mut pin, &nameless), pin), (false, held(&first, Some(a))));
 }
 
 // --------------------------------------------------------- the computed id
@@ -1217,7 +1274,7 @@ fn a_copy_of_a_line_that_another_member_signs_is_another_line_and_shadows_nothin
                 ..reception(key)
             },
         );
-        if judged.passed_on() {
+        if judged.accepted() {
             accepted.insert(id);
         }
         judged
@@ -1470,7 +1527,12 @@ fn all_wrong(key: &PinnedKey) -> Reception<'_> {
         now_ms: NOW + ROOM_LIVE_WINDOW_MS + 1,
         seen: true,
         rate: Rate {
-            clear_at_ms: u64::MAX,
+            count: u32::MAX,
+            since_ms: u64::MAX,
+        },
+        by_right: Rate {
+            count: u32::MAX,
+            since_ms: u64::MAX,
         },
     }
 }
@@ -1532,7 +1594,10 @@ fn of_several_reasons_a_line_is_dropped_for_the_first_in_one_order() {
     at.now_ms = NOW;
     // (A note has no end: the room's timer is not asked of it.)
     assert_eq!(judge_note(&pin, &at), Judged::Dropped(Dropped::TooFast));
+    // (A note by a right has a count of its own: the writer's other rate is not asked of it.)
     at.rate = Rate::default();
+    assert_eq!(judge_note(&pin, &at), Judged::Dropped(Dropped::TooFast));
+    at.by_right = Rate::default();
     assert!(judge_note(&pin, &at).passed_on());
 }
 
@@ -1550,7 +1615,7 @@ fn the_interval_of_a_writers_rate_is_the_rooms_setting() {
                 (at.room.every_ms, at.now_ms, at.rate) = (every_ms, NOW + ms, rate);
                 match judge_line(&line(&alice, NOW + ms), &at) {
                     Judged::Accepted(next) => {
-                        rate = next;
+                        rate = next.rate;
                         true
                     }
                     Judged::Dropped(why) => {
@@ -1594,11 +1659,12 @@ fn the_interval_of_a_writers_rate_is_the_rooms_setting() {
     }
     // History is taken whatever the interval, and the rate is as it was.
     let spent = Rate {
-        clear_at_ms: u64::MAX,
+        count: u32::MAX,
+        since_ms: u64::MAX,
     };
     let mut at = as_history(reception(&key));
     (at.room.every_ms, at.rate) = (5000, spent);
-    assert_eq!(judge_line(&line(&alice, NOW), &at), Judged::Accepted(spent));
+    assert_eq!(judge_line(&line(&alice, NOW), &at), history(spent));
 }
 
 #[test]
@@ -1616,7 +1682,7 @@ fn of_two_pins_of_one_millisecond_the_later_counter_holds() {
     for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1], [1, 0, 3, 2]] {
         let mut pin = Pinned::default();
         for n in order {
-            pin.take(notes[n]);
+            take(&mut pin, notes[n]);
         }
         assert_eq!(
             pin,
@@ -1629,4 +1695,176 @@ fn of_two_pins_of_one_millisecond_the_later_counter_holds() {
             "{order:?}"
         );
     }
+}
+
+// ------------------------------------------------- the two rates, mended
+
+/// What one writer's records, each at its time after `NOW` (the
+/// receiver's clock; the record dated then), come to on a device that
+/// keeps the writer's two rates between them: for each, whether it was
+/// taken. `every_ms`: the room's interval at each.
+struct Kept<'a> {
+    key: &'a PinnedKey,
+    rights: u32,
+    rate: Rate,
+    by_right: Rate,
+}
+
+impl Kept<'_> {
+    fn at(&self, ms: u64, every_ms: u64) -> Reception<'_> {
+        let mut at = reception(self.key);
+        (at.room.every_ms, at.now_ms) = (every_ms, NOW + ms);
+        (at.standing.rights, at.rate, at.by_right) = (self.rights, self.rate, self.by_right);
+        at
+    }
+
+    fn keep(&mut self, judged: Judged) -> bool {
+        match judged {
+            Judged::Accepted(taken) => {
+                (self.rate, self.by_right) = (taken.rate, taken.by_right);
+                true
+            }
+            Judged::Dropped(why) => {
+                assert_eq!(why, Dropped::TooFast);
+                false
+            }
+        }
+    }
+
+    fn line(&mut self, by: &Who, ms: u64, every_ms: u64) -> bool {
+        let judged = judge_line(&line(by, NOW + ms), &self.at(ms, every_ms));
+        self.keep(judged)
+    }
+
+    fn note(&mut self, by: &Who, ms: u64, every_ms: u64, what: RoomNoteWhat) -> bool {
+        let judged = judge_note(&note_at(by, NOW + ms, what), &self.at(ms, every_ms));
+        self.keep(judged)
+    }
+}
+
+/// An administrator's notes are not held to the room's interval, which
+/// may be an hour, and nobody writes without a bound: a note by a right
+/// counts at the constant second in a count of its own. (Once every note
+/// counted in the writers' one rate at the room's interval: of thirty
+/// deletes in a room with a five-minute interval ten were taken, and the
+/// other twenty never came live again.)
+#[test]
+fn a_note_by_a_right_counts_at_the_second_in_a_count_of_its_own() {
+    const FIVE_MINUTES: u64 = 300_000;
+    let carol = who(3);
+    let key = carol.pin();
+    let mut device = Kept {
+        key: &key,
+        rights: RIGHT_DELETE | RIGHT_PIN,
+        rate: Rate::default(),
+        by_right: Rate::default(),
+    };
+    let delete = |n: u8| takes_back([n; 16]);
+    // THIRTY DELETES of others' lines, as fast as they are taken: ten at once, the eleventh in the same
+    // instant is too fast, and then one each second. All thirty are in within twenty seconds.
+    let mut taken_at = vec![];
+    let mut refused = 0;
+    let mut ms = 0;
+    while taken_at.len() < 30 {
+        if device.note(&carol, ms, FIVE_MINUTES, delete(taken_at.len() as u8)) {
+            taken_at.push(ms);
+        } else {
+            refused += 1;
+            ms += 250;
+        }
+        assert!(ms <= 60_000);
+    }
+    assert_eq!(taken_at[..11], [vec![0; 10], vec![1000]].concat()[..]);
+    assert_eq!((taken_at[29], refused), (20_000, 80));
+    // HER OWN LINES in between are judged by the writers' rate, which the notes did not touch: ten at once at
+    // the room's five minutes, and the eleventh five minutes after the first.
+    let lines: Vec<bool> = [[20_000; 11].as_slice(), &[FIVE_MINUTES + 19_999, FIVE_MINUTES + 20_000]]
+        .concat()
+        .into_iter()
+        .map(|ms| device.line(&carol, ms, FIVE_MINUTES))
+        .collect();
+    assert_eq!(lines, [vec![true; 10], vec![false, false, true]].concat());
+    // And the lines did not touch the notes' count: a pin goes at once, though her lines are spent.
+    assert!(device.note(&carol, FIVE_MINUTES + 20_000, FIVE_MINUTES, RoomNoteWhat::Pin(None)));
+    // A MEMBER'S OWN DELETE, by no right, stays in that member's writers' rate: ten at once, and the eleventh
+    // is too fast for five minutes, as its lines are.
+    let alice = who(1);
+    let key = alice.pin();
+    let mut device = Kept {
+        key: &key,
+        rights: 0,
+        rate: Rate::default(),
+        by_right: Rate::default(),
+    };
+    let own = |n: u64| takes_back_own(&line(&alice, NOW - n));
+    let took: Vec<bool> = [[0u64; 11].as_slice(), &[10_000, FIVE_MINUTES - 1, FIVE_MINUTES]]
+        .concat()
+        .into_iter()
+        .enumerate()
+        .map(|(n, ms)| device.note(&alice, ms, FIVE_MINUTES, own(n as u64)))
+        .collect();
+    assert_eq!(took, [vec![true; 10], vec![false, false, false, true]].concat());
+    assert_eq!(device.by_right, Rate::default());
+    assert!(!device.line(&alice, FIVE_MINUTES, FIVE_MINUTES));
+}
+
+/// A writer's rate is a count, read at the interval in force now. (Once
+/// it was a time, moved on by the interval in force when each line was
+/// taken: ten lines at an hour's interval held their writer for ten
+/// hours, whatever the interval was set to afterwards.)
+#[test]
+fn a_rate_is_read_at_the_interval_in_force_now() {
+    const HOUR: u64 = 3_600_000;
+    let alice = who(1);
+    let key = alice.pin();
+    let fresh = || Kept {
+        key: &key,
+        rights: 0,
+        rate: Rate::default(),
+        by_right: Rate::default(),
+    };
+    // THE INTERVAL IS MADE SHORTER. Ten lines at an hour's interval; an eleventh is too fast. The interval is
+    // set to one second: the next line, a minute later, is taken, and so are nine more at once (sixty
+    // intervals have passed: nothing is on account), and then one a second.
+    let mut device = fresh();
+    let ten: Vec<bool> = (0..11).map(|_| device.line(&alice, 0, HOUR)).collect();
+    assert_eq!(ten, [vec![true; 10], vec![false]].concat());
+    assert!(!device.line(&alice, 60_000, HOUR));
+    let after: Vec<bool> = [[60_000; 11].as_slice(), &[60_999, 61_000]]
+        .concat()
+        .into_iter()
+        .map(|ms| device.line(&alice, ms, 1000))
+        .collect();
+    assert_eq!(after, [vec![true; 10], vec![false, false, true]].concat());
+    // Only three seconds after the ten: seven are still on account at the second, so three go.
+    let mut device = fresh();
+    assert!((0..10).all(|_| device.line(&alice, 0, HOUR)));
+    let after: Vec<bool> = (0..4).map(|_| device.line(&alice, 3000, 1000)).collect();
+    assert_eq!(after, [true, true, true, false]);
+    // THE INTERVAL IS MADE LONGER. Ten lines at one second; five seconds later the interval is an hour.
+    // Nobody has a fresh burst: all ten are on account at the hour, and the next line goes an hour after
+    // the ten, not a millisecond sooner.
+    let mut device = fresh();
+    assert!((0..10).all(|_| device.line(&alice, 0, 1000)));
+    let after: Vec<bool> = [5000, 10_000, HOUR - 1, HOUR, HOUR + 1, 2 * HOUR]
+        .into_iter()
+        .map(|ms| device.line(&alice, ms, HOUR))
+        .collect();
+    assert_eq!(after, [false, false, false, true, false, true]);
+    // WHATEVER IS KEPT is read as no more than a burst: a count that no judge wrote holds a writer for ten
+    // intervals and no longer.
+    let mut device = fresh();
+    let wild = Rate {
+        count: u32::MAX,
+        since_ms: u64::MAX,
+    };
+    assert_eq!(wild.on_account(NOW, 1000), ROOM_RATE_BURST);
+    device.rate = Rate {
+        count: u32::MAX,
+        since_ms: NOW,
+    };
+    assert_eq!(
+        [device.line(&alice, 0, 1000), device.line(&alice, 999, 1000), device.line(&alice, 1000, 1000)],
+        [false, false, true]
+    );
 }

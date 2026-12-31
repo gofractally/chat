@@ -89,6 +89,7 @@ fn willing<'a>(room: &'a RoomName, key: &'a PinnedKey, now_ms: u64) -> Reception
         now_ms,
         seen: false,
         rate: Rate::default(),
+        by_right: Rate::default(),
     }
 }
 

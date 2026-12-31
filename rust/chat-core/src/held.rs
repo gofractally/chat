@@ -214,8 +214,15 @@
 //!   peers, three numbers; whether the lines written since were asked
 //!   for: one bit;
 //! - the delete note of a Gone slot or a mark: one each; the pin note: one;
-//! - the writers' rates: `ROOM_RATES`. A writer whose time has come is let
-//!   go; a live line or note of one more writer is not taken ([`Why::Busy`]);
+//! - the writers' rates: `ROOM_RATES`. A writer with nothing on account
+//!   is let go, and NO WRITER THAT HAS ANYTHING ON ACCOUNT IS PUT OUT for
+//!   another: a live line or note of one more writer is not taken
+//!   ([`Why::Busy`]). So a writer has a burst again only when the rule
+//!   itself gives it one. (An interval of an hour keeps a writer on
+//!   account for up to ten hours: a device hears at most `ROOM_RATES`
+//!   writers live in that time.) The counts of the notes written by a
+//!   right are kept apart, as many again; they clear within ten seconds,
+//!   so what members write never keeps an administrator's note out;
 //! - what is remembered of asking: one request, and the ids missed when
 //!   it was noted, at most `keep` times `MAX_ROOM_PARENTS`; the ids that
 //!   held lines name and the lines no held line names: as many again;
@@ -249,14 +256,14 @@
 use crate::clear::{room_line_id, room_note_id};
 use crate::keys::PinnedKey;
 use crate::room::{
-    earlier, judge_line, judge_note, line_end, Arrival, Asked, Before, Dropped, Earlier, Judged,
-    Pinned, Rate, Reception, Room, Standing,
+    believe_note, earlier, judge_line, line_end, rate_interval, Accepted, Arrival, Asked, Before,
+    Dropped, Earlier, Judged, Pinned, Rate, Reception, Room, Standing,
 };
 use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomImage, RoomKept,
     RoomKey, RoomLine, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow, RoomRowWhat,
     MAX_ANSWER_NOTES, MAX_ROOM_PARENTS, MAX_ROOM_WANTED, ROOM_ASK_PEERS, ROOM_LIVE_WINDOW_MS,
-    ROOM_NOTE_PAGES, ROOM_RATES,
+    ROOM_NOTE_PAGES, ROOM_RATES, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
 use std::cmp::Reverse;
@@ -477,6 +484,9 @@ pub struct HeldRoom {
     free: BTreeSet<u32>,
     // In memory only.
     rates: BTreeMap<Account, Rate>,
+    /// The counts of the notes written by a right, by writer
+    /// (`Reception::by_right`).
+    rights: BTreeMap<Account, Rate>,
     asking: Asking,
     /// None: the round of asking for notes is to begin.
     round: Option<Round>,
@@ -509,6 +519,7 @@ impl HeldRoom {
             top: 0,
             free: BTreeSet::new(),
             rates: BTreeMap::new(),
+            rights: BTreeMap::new(),
             asking: Asking::default(),
             round: None,
             newer: false,
@@ -535,7 +546,18 @@ impl HeldRoom {
         room.top = head.top;
         room.free = (1..=head.top).collect();
         if let Some(note) = head.pin {
-            room.pinned.take(&note.note);
+            // (A row holds what the judge accepted before it was written:
+            // the pin is as the note says, and a head with a pin note
+            // that says no pin, or has no id, is no head of this value.)
+            let RoomNoteWhat::Pin(message) = note.note.what else {
+                return None;
+            };
+            room.pinned = Pinned {
+                at_ms: note.note.at_ms,
+                tick: note.note.tick,
+                note: room_note_id(&note.note).ok()?,
+                message,
+            };
             room.pin = Some(note);
         }
         for row in rows {
@@ -819,15 +841,15 @@ impl HeldRoom {
 
     // ---------------------------------------------------------- taking in
 
-    fn judged(
+    fn judged<R>(
         &self,
         by: &Writer,
         arrival: Arrival,
         now_ms: u64,
         seen: bool,
         author: Account,
-        judge: impl FnOnce(&Reception) -> Judged,
-    ) -> Judged {
+        judge: impl FnOnce(&Reception) -> R,
+    ) -> R {
         judge(&Reception {
             room: Room {
                 name: &self.name,
@@ -842,25 +864,42 @@ impl HeldRoom {
             now_ms,
             seen,
             rate: self.rates.get(&author).copied().unwrap_or_default(),
+            by_right: self.rights.get(&author).copied().unwrap_or_default(),
         })
     }
 
-    /// Whether a writer's rate can be kept: it is on account, or a place
-    /// is free once the writers whose time has come are let go.
-    fn has_rate(&mut self, writer: Account, now_ms: u64) -> bool {
-        if self.rates.contains_key(&writer) || self.rates.len() < ROOM_RATES {
+    /// Whether what a live line or note would count in can be kept: its
+    /// writer is on account there, or a place is free once the writers
+    /// with nothing on account are let go. `taken`: the judge's word, and
+    /// `was`: the writer's two rates before it.
+    fn has_rate(&mut self, writer: Account, by: &Writer, taken: &Accepted, now_ms: u64) -> bool {
+        if taken.arrival != Arrival::Live {
             return true;
         }
-        self.rates.retain(|_, rate| rate.clear_at_ms > now_ms);
-        self.rates.len() < ROOM_RATES
+        // (Which of the two counts moved; a note by a right moves its own.)
+        let by_right = self.rights.get(&writer).copied().unwrap_or_default() != taken.by_right;
+        let (kept, every) = match by_right {
+            true => (&mut self.rights, ROOM_RATE_EVERY_MS),
+            false => (&mut self.rates, rate_interval(by.every_ms)),
+        };
+        if kept.contains_key(&writer) || kept.len() < ROOM_RATES {
+            return true;
+        }
+        kept.retain(|_, rate| rate.on_account(now_ms, every) > 0);
+        kept.len() < ROOM_RATES
     }
 
-    /// Kept: and what came live costs its writer its rate (`rate`: as the
-    /// judge said it is after this one). History costs nothing and takes
-    /// no place on account.
-    fn charged(&mut self, live: bool, writer: Account, rate: Rate) -> Outcome {
-        if live {
-            self.rates.insert(writer, rate);
+    /// Kept: and what came live costs its writer its rate (`taken`: as the
+    /// judge said its rates are after this one). History costs nothing and
+    /// takes no place on account.
+    fn charged(&mut self, writer: Account, taken: &Accepted) -> Outcome {
+        if taken.arrival == Arrival::Live {
+            if taken.rate != Rate::default() {
+                self.rates.insert(writer, taken.rate);
+            }
+            if taken.by_right != Rate::default() {
+                self.rights.insert(writer, taken.by_right);
+            }
         }
         Outcome::Kept
     }
@@ -934,7 +973,6 @@ impl HeldRoom {
         writes: &mut Writes,
     ) -> Outcome {
         let author = line.line.author;
-        let live = arrival == Arrival::Live;
         let id = room_line_id(&line.line);
         let held = id
             .as_ref()
@@ -945,11 +983,11 @@ impl HeldRoom {
         let seen = matches!(held, Some(Slot::Line(..) | Slot::Ended));
         let taken_back = matches!(held, Some(Slot::Gone(..)));
         let judged = self.judged(by, arrival, now_ms, seen, author, |at| judge_line(line, at));
-        let (rate, id) = match (judged, id) {
+        let (taken, id) = match (judged, id) {
             (Judged::Dropped(why), _) => return Outcome::Dropped(why),
             // (An accepted line has an id.)
             (Judged::Accepted(_), Err(why)) => return Outcome::Dropped(Dropped::Unsigned(why)),
-            (Judged::Accepted(rate), Ok(id)) => (rate, id),
+            (Judged::Accepted(taken), Ok(id)) => (taken, id),
         };
         let key = RoomKey::of(&line.line, id);
         let mark = self.marked.get(&id).copied();
@@ -969,7 +1007,7 @@ impl HeldRoom {
             self.raise_edge(key, writes);
             return Outcome::Left(Why::BeyondKept);
         }
-        if live && !self.has_rate(author, now_ms) {
+        if !self.has_rate(author, by, &taken, now_ms) {
             return Outcome::Left(Why::Busy);
         }
         if let Some(oldest) = oldest {
@@ -986,7 +1024,7 @@ impl HeldRoom {
         self.line_stands(key, &line.line.parents);
         let n = self.number();
         self.put_slot(key, n, Slot::Line(line.clone(), end), writes);
-        self.charged(live, author, rate)
+        self.charged(author, &taken)
     }
 
     fn note_in(
@@ -998,19 +1036,17 @@ impl HeldRoom {
         writes: &mut Writes,
     ) -> Outcome {
         let author = note.note.author;
-        let live = arrival == Arrival::Live;
         let id = room_note_id(&note.note);
         let is_pin = |id: &Id| self.pin.is_some() && self.pinned.note == *id;
         let seen = id
             .as_ref()
             .is_ok_and(|id| self.notes.contains(id) || is_pin(id));
-        let judged = self.judged(by, arrival, now_ms, seen, author, |at| judge_note(note, at));
-        let (rate, id) = match (judged, id) {
-            (Judged::Dropped(why), _) => return Outcome::Dropped(why),
-            // (An accepted note has an id.)
-            (Judged::Accepted(_), Err(why)) => return Outcome::Dropped(Dropped::Unsigned(why)),
-            (Judged::Accepted(rate), Ok(id)) => (rate, id),
+        let believed = self.judged(by, arrival, now_ms, seen, author, |at| believe_note(note, at));
+        let believed = match believed {
+            Ok(believed) => believed,
+            Err(why) => return Outcome::Dropped(why),
         };
+        let (taken, id) = (believed.taken(), believed.id());
         // NEWER: the later time, and of two of one time the larger id.
         let (at_ms, tick) = (note.note.at_ms, note.note.tick);
         let newer = |held: &RoomNote, held_id: &Id| {
@@ -1027,7 +1063,7 @@ impl HeldRoom {
         let change = match &note.note.what {
             RoomNoteWhat::Pin(_) => {
                 let mut next = self.pinned;
-                if !next.take(&note.note) {
+                if !next.take(&believed) {
                     return Outcome::Left(Why::Older);
                 }
                 Change::Pin(next)
@@ -1070,7 +1106,7 @@ impl HeldRoom {
                 }
             }
         };
-        if live && !self.has_rate(author, now_ms) {
+        if !self.has_rate(author, by, &taken, now_ms) {
             return Outcome::Left(Why::Busy);
         }
         match change {
@@ -1104,7 +1140,7 @@ impl HeldRoom {
                 self.put_mark(key, id, note.clone(), writes);
             }
         }
-        self.charged(live, author, rate)
+        self.charged(author, &taken)
     }
 
     // ------------------------------------------------------------ writing
