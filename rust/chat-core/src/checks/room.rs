@@ -1975,7 +1975,9 @@ fn the_interval_of_a_writers_rate_is_the_rooms_setting() {
 /// lines are due as soon as the shorter one says, one for each of the
 /// shorter intervals that passed; where it is made longer, as late as
 /// the longer one says, and nobody has a burst anew. Nothing is kept of
-/// the interval a count was made under.
+/// the interval a count was made under. (THIS CASE PINS WHAT STOOD: the
+/// judge read a count so before the case was written, and no line of it
+/// changed with the case.)
 #[test]
 fn a_count_kept_under_one_interval_is_read_by_the_interval_in_force_when_the_next_line_comes() {
     const MINUTE: u64 = 60_000;

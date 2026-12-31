@@ -3339,15 +3339,19 @@ fn a_peer_that_holds_the_most_notes_a_device_can_hold_gives_them_all_in_one_roun
     let mut device = Device::new(8, false);
     let mut next = device.room.ask_notes(1);
     let (mut answers, mut notes, mut last) = (0, 0, 0);
+    let mut given = std::collections::BTreeSet::new();
     while let Some(ask) = next.take().filter(|_| answers < 200) {
         let answer = peer.room.answer(&ask, 1, NOW, WAIT).unwrap();
         assert!(answer.lines.is_empty());
         (notes, last) = (notes + answer.notes.len(), answer.notes.len());
+        given.extend(answer.notes.iter().map(note_id));
         next = device.noted(&ask, &answer, 0).1;
         answers += 1;
     }
-    // EVERY NOTE WAS GIVEN, ONCE, IN ONE ROUND: 92 full answers and one of 21.
+    // EVERY NOTE WAS GIVEN, ONCE, IN ONE ROUND: 92 full answers and one of 21; 6,001 notes, and as many
+    // ids among them.
     assert_eq!((answers, notes, last), (ROOM_NOTE_PAGES, 6001, 21));
+    assert_eq!(given.len(), 6001);
     // The peer was done, so the round counts: the ceiling is the pin note's time, less the judge's window.
     assert_eq!(device.head().ceiling, Some(NOW - S - ROOM_LIVE_WINDOW_MS));
 }
@@ -6194,6 +6198,8 @@ fn an_answer_holds_seven_of_the_largest_lines_and_takes_of_its_frame_what_the_co
     );
     // SEVEN, AND NOT EIGHT: the eighth is over the frame.
     assert_eq!((MIN_ANSWER_LINES, packed(8, 0)), (7, Err(WireError::TooLarge)));
+    // (The next line restates the constant's own definition. What the constant is FOR is held below, by
+    // an answer that a device cut.)
     assert_eq!(MIN_CUT_ANSWER, MAX_ROOM_ANSWER - packed(1, 0).unwrap());
     // A DEVICE THAT HOLDS NINE OF THE LONGEST LINES A ROOM TAKES gives seven of them in one answer, the newest
     // first, and says that it left something out; the two others to the ask for what lies below the seventh.
@@ -6212,6 +6218,10 @@ fn an_answer_holds_seven_of_the_largest_lines_and_takes_of_its_frame_what_the_co
     let keys = |answer: &RoomAnswer| answer.lines.iter().map(key).collect::<Vec<RoomKey>>();
     let newest: Vec<RoomKey> = held.iter().rev().take(7).copied().collect();
     assert_eq!((keys(&first), first.whole), (newest, false));
+    // THAT ANSWER LEFT LINES OUT FOR THEIR SIZE, and holds more than `MIN_CUT_ANSWER` bytes of what was
+    // asked for: the figure that the count of a room's answers divides by.
+    let asked_for = pack(&first).unwrap().len() - ROOM_ANSWER_HEAD;
+    assert!(asked_for > MIN_CUT_ANSWER, "{asked_for}");
     let below = RoomAsk {
         room: room.clone(),
         ..asks(&[], Some((None, held[2])), 64)
@@ -6560,6 +6570,14 @@ fn a_peer_that_spent_its_count_is_shut_and_the_honest_peer_beside_it_is_asked_an
     let answer = there.room.answer_to(0, &below, 2, NOW, WAIT).unwrap();
     assert_eq!(nick.answer(&below, &answer, 1), (vec![], vec![]));
     assert_eq!((nick.room.ask(2, NOW, 64), nick.room.earlier(2, NOW, WAIT)), (None, Earlier::None));
+    // AND AN ASK BY IDS GOES TO PEER 1 ALONE. (That request would not have gone to peer 0 were it not
+    // shut either: it was followed down by itself. What a line names is asked of such a peer too, so it
+    // is this ask that holds a shut peer to be none of the peers there are to ask.)
+    let never = line(&alice, 90, NOW - 2 * S, &[]);
+    let names = line(&alice, 91, NOW - S, &[id(&never)]);
+    assert_eq!(nick.line(&names, &reads(&alice, 0), Live, NOW), (KEPT, true));
+    let by_id = nick.room.ask(2, NOW, 64).unwrap();
+    assert_eq!((by_id.wanted.clone(), nick.room.goes_to(&by_id)), (vec![id(&never)], 0b10));
 }
 
 /// ON THE WORD THAT A PEER ANSWERS NO MORE FOR NOW, the device asks that
@@ -6591,8 +6609,15 @@ fn on_the_word_a_peer_is_asked_nothing_for_a_window_and_then_as_one_that_came() 
     let answer = there.room.answer(&first, 2, NOW, WAIT).unwrap();
     assert_eq!(answer.lines.len(), 40);
     assert_eq!(nick.answer(&first, &answer, 0), (vec![], vec![Outcome::Left(Why::NotAsked); 40]));
-    let no_notes = nothing(false);
-    assert_eq!(nick.noted(&notes_ask(0, LAST), &no_notes, 0), (vec![], None));
+    // (A NOTE THAT WOULD BE TAKEN: an administrator's pin, dated inside what the ask of a coming asks for.
+    // Of the peer that said the word it is a note to an ask that is open no more. A device that asked a
+    // peer the same and heard no word takes that note of it.)
+    let pinning = pin(&who(3), NOW, Some(id(&answer.lines[0])));
+    let noted = noting(&[&pinning]);
+    assert_eq!(nick.noted(&notes_ask(0, LAST), &noted, 0), (vec![Outcome::Left(Why::NotAsked)], None));
+    let mut other = Device::new(64, false);
+    assert_eq!(other.room.peer_came(0, NOW, 64), [notes_ask(0, LAST)]);
+    assert_eq!(other.noted(&notes_ask(0, LAST), &noted, 0), (vec![KEPT], None));
     // PEER 1 IS ASKED AS BEFORE: its answer is taken, and what is due next goes to it alone.
     assert_eq!(nick.answer(&first, &answer, 1), (vec![], vec![KEPT; 40]));
     let below = nick.room.ask(2, word, 64).unwrap();
@@ -6614,6 +6639,56 @@ fn on_the_word_a_peer_is_asked_nothing_for_a_window_and_then_as_one_that_came() 
     assert_eq!(nick.room.goes_to(&below), 0b11);
     // Once: it is shut no longer, and nothing more is said for it.
     assert_eq!(nick.room.again(2, end + S, 64), vec![]);
+}
+
+/// THE MARGIN OF A COMING. A peer that has fewer asks left in its
+/// window than a coming takes at most is asked NOTHING at its coming,
+/// and is shut from then on: no coming is begun that the window would
+/// cut short. A device that holds nothing asks a peer that comes for
+/// the notes alone, one ask a coming: 992 comings are asked, and at the
+/// 993rd four asks are left where a coming takes up to five.
+#[test]
+fn a_peer_with_fewer_asks_left_than_a_coming_takes_is_asked_nothing_at_its_coming_and_is_shut() {
+    assert_eq!((PEER_ASKS, ROOM_COMING_ASKS), (996, 5));
+    let mut nick = Device::new(8, false);
+    for coming in 0..=PEER_ASKS - ROOM_COMING_ASKS {
+        assert_eq!(nick.room.peer_came(0, NOW, 64), [notes_ask(0, LAST)], "{coming}");
+    }
+    // THE NEXT COMING IS ASKED NOTHING, with four asks left of the window.
+    assert_eq!(nick.room.peer_came(0, NOW, 64), vec![]);
+    // AND THE PEER IS SHUT: nothing that is due goes to it, a page is told "not now", and when its window
+    // has passed it is asked as one that came.
+    let end = NOW + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(nick.room.ask(1, NOW, 64), None);
+    assert_eq!(nick.room.earlier(1, NOW, WAIT), Earlier::NotNow { again_ms: end });
+    assert_eq!(nick.room.again(1, end - 1, 64), vec![]);
+    assert_eq!(nick.room.again(1, end, 64)[0], (0, notes_ask(0, LAST)));
+}
+
+/// THE ASKER'S CLOCK WENT BACK. A peer is shut for one window of the
+/// device's own clock. Where that clock shows an earlier time than the
+/// window began at, the window is read as beginning at the time shown,
+/// AT THE MOMENT THE DEVICE ASKS WHAT IS DUE, whoever is there then: so
+/// the peer is shut for no longer than a window from that time, though
+/// it was not there when the clock was seen to have gone back.
+#[test]
+fn a_clock_that_went_back_shuts_a_peer_for_no_longer_than_a_window_from_the_time_it_shows() {
+    let mut nick = Device::new(8, false);
+    assert_eq!(nick.room.peer_came(0, NOW, 64), [notes_ask(0, LAST)]);
+    // PEER 0 SAYS THE WORD: it is shut for a window from now. Then it goes.
+    let writes = nick.room.refused(0, NOW);
+    nick.write(writes);
+    nick.peer_left(0);
+    let end = NOW + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(nick.room.peer_came(0, end - 1, 64), vec![]);
+    // THE CLOCK GOES BACK TWO HOURS, and the device asks what is due, with nobody there: nothing.
+    let back = NOW - 2 * ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(nick.room.again(0, back, 64), vec![]);
+    // A WINDOW FROM THE TIME SHOWN THEN, to the millisecond, the peer that comes is asked: an hour before
+    // the time it was shut at.
+    let then = back + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(nick.room.peer_came(0, then - 1, 64), vec![]);
+    assert_eq!(nick.room.peer_came(0, then, 64), [notes_ask(0, LAST)]);
 }
 
 /// WHILE EVERY PEER THERE IS TO ASK IS SHUT, WHAT LIES EARLIER IS "NOT
