@@ -6184,7 +6184,22 @@ fn a_peer_that_gives_a_refused_line_lower_in_every_answer_is_asked_as_often_as_o
     assert_eq!(nick.room.again(2, end, 10), back);
     assert_eq!(nick.room.again(2, end, 10), vec![]);
     assert_eq!(nick.led(0, &first, 4000, end).0 + 2, PEER_ASKS);
-    assert_eq!(nick.led(1, &first, 6000, end).0 + 2, PEER_ASKS);
+    // A PEER THAT IS SHUT IS NOT ASKED ON IN A ROUND OF NOTES EITHER. Peer 0, shut again, answers the ask for
+    // notes of its coming with a full answer, which is taken: no further page is asked of it. The same
+    // answer of peer 1, which has asks left, is asked on from, and that ask is counted like any other.
+    let page = (1..=MAX_ANSWER_NOTES as u64).map(|n| made_up(&who(2), end - n, 0, true));
+    let full = RoomAnswer {
+        notes: page.collect(),
+        whole: false,
+        ..nothing(false)
+    };
+    let took = nick.room.take_answer(&came[0], &full, 0, end, told(everyone));
+    assert_eq!((took.notes.len(), &took.notes[0], &took.more), (MAX_ANSWER_NOTES, &KEPT, &None));
+    nick.write(took.writes);
+    let took = nick.room.take_answer(&came[0], &full, 1, end, told(everyone));
+    assert!(took.more.is_some());
+    nick.write(took.writes);
+    assert_eq!(nick.led(1, &first, 6000, end).0 + 3, PEER_ASKS);
     // ONLY A PEER THAT IS THERE IS ASKED AGAIN: with one peer there is, number 0, peer 1 is not.
     let after = nick.room.again(1, end + ROOM_ANSWER_WINDOW_MS, 10);
     assert_eq!(after.iter().map(|(from, _)| *from).collect::<Vec<u32>>(), [0, 0]);
