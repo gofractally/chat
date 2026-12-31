@@ -285,7 +285,12 @@
 //! that stand, and for what was asked in vain. Nothing goes by a timer:
 //! the caller looks where it asks what is due, which is an event (an
 //! answer taken, a peer that came or left), and the peer's own coming
-//! after the window does the same. LIMITS: a peer that was shut while
+//! after the window does the same. WHAT A PAGE IS TOLD MEANWHILE
+//! ([`HeldRoom::earlier`]): while EVERY peer there is to ask is shut,
+//! "not now", with the earliest time of this device's clock at which
+//! one of them is asked again (`crate::room::Earlier::NotNow`); neither
+//! that there is more to ask for, nor that nothing earlier was given.
+//! LIMITS: a peer that was shut while
 //! it was followed down is followed down anew after its window, from
 //! the floor's request, as a peer that comes is. And two honest devices
 //! count by two clocks: a device that spent a whole window's asks on a
@@ -2330,7 +2335,12 @@ impl HeldRoom {
     }
 
     /// What lies below the floor (`crate::room::earlier`).
-    /// `peers`: the peers there are to ask.
+    /// `peers`: the peers there are to ask. WHILE EVERY ONE OF THEM IS
+    /// SHUT (by its count, or by its word: [`HeldRoom::refused`]) the
+    /// word is neither "more" nor "nothing earlier" but NOT NOW, with
+    /// the earliest time of this device's clock at which one of them is
+    /// asked again ([`HeldRoom::again`]). Nothing here asks at that
+    /// time: the caller does, at its next event after it.
     pub fn earlier(&self, peers: u32, now_ms: u64, wait_ms: u64) -> Earlier {
         let known = Before {
             missing: !self.missing(now_ms).is_empty(),
@@ -2338,8 +2348,24 @@ impl HeldRoom {
             peers,
             asked: self.request().map(Below::asked),
             not_kept: self.edge.is_some(),
+            again_ms: self.again_ms(peers, now_ms),
         };
         earlier(&known, now_ms, wait_ms)
+    }
+
+    /// Where every peer numbered under `peers` is shut: the earliest
+    /// time at which one of them is asked again, which is one window
+    /// after its window began ([`HeldRoom::again`] reads the same, and a
+    /// clock that went back as it does). None: one of them may be asked
+    /// now, or there is none.
+    fn again_ms(&self, peers: u32, now_ms: u64) -> Option<u64> {
+        let mut earliest: Option<u64> = None;
+        for from in 0..peers.min(ROOM_ASK_PEERS) {
+            let asked = self.asked.get(&from).filter(|asked| asked.count >= PEER_ASKS)?;
+            let ends = asked.began_ms.min(now_ms).saturating_add(ROOM_ANSWER_WINDOW_MS);
+            earliest = Some(earliest.map_or(ends, |at| at.min(ends)));
+        }
+        earliest
     }
 
     // ---------------------------------------------------------- asking

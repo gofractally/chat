@@ -563,6 +563,49 @@ fn on_a_peers_word_that_it_answers_no_more_the_device_asks_it_nothing_for_a_wind
     assert_eq!(after, [to(&notes, 0b01), to(&everything, 0b01)]);
 }
 
+/// WHILE EVERY PEER ANSWERS NO MORE FOR NOW, A PAGE IS TOLD "NOT NOW" AND
+/// THE TIME: not that there is more to ask for, and not that nothing
+/// earlier was given. The time is the earliest at which a peer is asked
+/// again, by this device's clock. A page that reads at that time is
+/// told "more" and nothing is asked by its reading; where the device
+/// asks what is due, the peer is asked, and the page reads that
+/// something is arriving.
+#[test]
+fn while_every_peer_answers_no_more_a_page_is_told_not_now_and_the_time() {
+    let world = World::new();
+    let bob = world.member("bob");
+    let lobby = room("lobby");
+    assert!(opens(&bob, &lobby, 64, false));
+    let read = |now_ms: u64| {
+        let name = lobby.clone();
+        let read = bob.on(move |host| host.run(async move { talk::page(&name, 1, now_ms, WAIT).await }));
+        read.unwrap().earlier
+    };
+    // One peer comes and is asked for everything: it is arriving.
+    let name = lobby.clone();
+    let asked = bob.on(move |host| host.run(async move { talk::peer_came(&name, 0, 1, LATER, 64).await }));
+    assert_eq!((asked.unwrap().len(), read(LATER)), (2, Earlier::Arriving));
+    // THE PEER SAYS THAT IT ANSWERS NO MORE FOR NOW. The request is over, and the peer gave nothing; it
+    // did not say that it has nothing.
+    let name = lobby.clone();
+    let taken = bob.on(move |host| {
+        host.run(async move {
+            let word = Refused::Enough.word(&name).unwrap();
+            talk::refused(&name, &word, 0, LATER).await
+        })
+    });
+    assert_eq!(taken, Ok(true));
+    let again_ms = LATER + ROOM_ANSWER_WINDOW_MS;
+    assert_eq!(read(LATER), Earlier::NotNow { again_ms });
+    assert_eq!(read(again_ms - 1), Earlier::NotNow { again_ms });
+    // AT THAT TIME: more. The reading asked nothing: what is due is asked where the device asks, and then
+    // the page reads that it is arriving.
+    assert_eq!(read(again_ms), Earlier::More);
+    let name = lobby.clone();
+    let due = bob.on(move |host| host.run(async move { talk::next_ask(&name, 1, again_ms, 64).await }));
+    assert_eq!((due.unwrap().len(), read(again_ms)), (2, Earlier::Arriving));
+}
+
 /// What was written before reaches a device in an answer to an ask the
 /// device made, and by no other door. A line dated in the past that comes
 /// by itself is out of its time; an answer to an ask the device did not

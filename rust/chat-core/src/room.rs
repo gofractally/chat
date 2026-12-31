@@ -757,6 +757,12 @@ pub struct Before {
     /// This device dropped messages of the room to stay within what it
     /// keeps, and takes nothing as old as them again.
     pub not_kept: bool,
+    /// EVERY PEER THERE IS TO ASK IS SHUT FOR NOW (`crate::held`: as
+    /// many asks were made of it in a window as are made of one peer,
+    /// or it said that it answers no more): the earliest time of the
+    /// caller's clock at which one of them may be asked again. None: a
+    /// peer may be asked now, or there is none.
+    pub again_ms: Option<u64>,
 }
 
 /// What the page draws before the oldest message it shows.
@@ -765,11 +771,21 @@ pub enum Earlier {
     /// There is more to ask for, or there may be: nothing was asked yet, or
     /// what was asked brought messages.
     More,
+    /// NOT NOW: EVERY PEER THERE IS TO ASK IS SHUT, so nothing earlier
+    /// can be asked for. `again_ms`: THE EARLIEST TIME OF THIS DEVICE'S
+    /// CLOCK AT WHICH ONE OF THEM MAY BE ASKED AGAIN. Said in the place
+    /// of MORE and of NONE, neither of which is known while nobody can
+    /// be asked: a peer's word that it answers no more for now is not a
+    /// word that it has nothing. NOTHING ASKS BY ITSELF AT THAT TIME:
+    /// the caller asks at its next event after it.
+    NotNow { again_ms: u64 },
     /// A request is open.
     Arriving,
     /// NOTHING EARLIER WAS TAKEN: no peer asked gave a message that this
     /// device took (each had none, or gave only what the judge refused,
-    /// or the wait ran out), or there is no peer to ask. A PEER THAT SAYS
+    /// or said that it answers no more for now, or the wait ran out),
+    /// or there is no peer to ask. (Where EVERY peer there is to ask is
+    /// shut, the word is NOT NOW.) A PEER THAT SAYS
     /// THE ROOM STARTS HERE is one that gave nothing: any peer can say
     /// that of any room, and a page is told no more for it than this.
     None,
@@ -799,6 +815,14 @@ pub enum Earlier {
 /// over: a peer gave messages, MORE (more may lie behind them); else a
 /// peer gave what could not be checked, UNCHECKED; else NONE.
 ///
+/// WHERE THAT COMES TO MORE OR TO NONE AND EVERY PEER THERE IS TO ASK IS
+/// SHUT (`Before::again_ms`): NOT NOW, with the earliest time at which
+/// one of them may be asked again, while that time lies ahead of
+/// `now_ms`; from that time on MORE, for a peer may be asked. (So a
+/// request that ended because every peer said that it answers no more
+/// is not read as "nothing earlier", and a device with nobody it may
+/// ask is not told that there is more to ask for.)
+///
 /// START IS SAID ON NO PEER'S WORD. A peer's answer that nothing is
 /// earlier cannot be checked by anything the device holds, and one peer
 /// can say it of any room: it is counted as an answer that gave nothing.
@@ -817,25 +841,29 @@ pub fn earlier(known: &Before, now_ms: u64, wait_ms: u64) -> Earlier {
     if known.made_here && !known.missing {
         return Earlier::Start;
     }
-    let Some(asked) = known.asked.filter(|asked| asked.peers > 0) else {
-        return if known.peers == 0 {
-            Earlier::None
-        } else {
-            Earlier::More
-        };
+    let came_to = match known.asked.filter(|asked| asked.peers > 0) {
+        None if known.peers == 0 => return Earlier::None,
+        None => Earlier::More,
+        Some(asked) => {
+            let answered = asked
+                .gave
+                .saturating_add(asked.empty)
+                .saturating_add(asked.unchecked);
+            if answered < asked.peers && now_ms.saturating_sub(asked.at_ms) < wait_ms {
+                return Earlier::Arriving;
+            }
+            match (asked.gave, asked.unchecked) {
+                (0, 0) => Earlier::None,
+                (0, _) => return Earlier::Unchecked,
+                _ => Earlier::More,
+            }
+        }
     };
-    let answered = asked
-        .gave
-        .saturating_add(asked.empty)
-        .saturating_add(asked.unchecked);
-    if answered < asked.peers && now_ms.saturating_sub(asked.at_ms) < wait_ms {
-        return Earlier::Arriving;
+    // (MORE or NONE is what the asking came to. Neither is said while
+    // nobody can be asked.)
+    match known.again_ms {
+        Some(again_ms) if again_ms > now_ms => Earlier::NotNow { again_ms },
+        Some(_) => Earlier::More,
+        None => came_to,
     }
-    if asked.gave > 0 {
-        return Earlier::More;
-    }
-    if asked.unchecked > 0 {
-        return Earlier::Unchecked;
-    }
-    Earlier::None
 }

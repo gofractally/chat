@@ -6372,6 +6372,12 @@ fn a_peer_that_gives_a_refused_line_lower_in_every_answer_is_asked_as_often_as_o
     assert_eq!(nick.room.peer_came(0, later, 10), vec![]);
     assert_eq!(nick.room.ask(2, later, 10), None);
     let end = NOW + ROOM_ANSWER_WINDOW_MS;
+    // WHAT A PAGE IS TOLD THEN: not that there is more to ask for, and not that nothing earlier was given,
+    // but "not now", with the time at which a peer is asked again. (With a third peer, which is not shut,
+    // somebody can be asked: the request to the two came to nothing.)
+    let not_now = Earlier::NotNow { again_ms: end };
+    assert_eq!((nick.room.earlier(2, later, WAIT), nick.room.earlier(2, end - 1, WAIT)), (not_now, not_now));
+    assert_eq!((nick.room.earlier(3, later, WAIT), nick.room.earlier(2, end, WAIT)), (Earlier::None, Earlier::More));
     assert_eq!(nick.room.again(2, end - 1, 10), vec![]);
     // WHEN THE WINDOW HAS PASSED, by the device's own clock, each is asked as one that came: for the notes
     // made since, and by the request that stands. And each is led as far again, less those two asks.
@@ -6536,6 +6542,65 @@ fn on_the_word_a_peer_is_asked_nothing_for_a_window_and_then_as_one_that_came() 
     assert_eq!(nick.room.goes_to(&below), 0b11);
     // Once: it is shut no longer, and nothing more is said for it.
     assert_eq!(nick.room.again(2, end + S, 64), vec![]);
+}
+
+/// WHILE EVERY PEER THERE IS TO ASK IS SHUT, WHAT LIES EARLIER IS "NOT
+/// NOW", WITH THE TIME. In the two places where a page was told
+/// something else: where no request was made, because nobody could be
+/// asked (it read "more"); and where the request ended because every
+/// peer said that it answers no more (it read "nothing earlier", of
+/// peers that had said only "not now"). The time is the earliest at
+/// which one of them is asked again, by this device's clock; from that
+/// time on the word is "more", and where the device then asks what is
+/// due, the peer is asked. Nothing asks by itself.
+#[test]
+fn while_every_peer_is_shut_what_lies_earlier_is_not_now_with_the_time_one_is_asked_again() {
+    // NO REQUEST WAS MADE. The one peer said the word before anything was asked for what lies below.
+    let mut nick = Device::new(64, false);
+    assert_eq!(nick.room.earlier(1, NOW, WAIT), Earlier::More);
+    let word = NOW + S;
+    let writes = nick.room.refused(0, word);
+    nick.write(writes);
+    assert_eq!(nick.room.ask(1, word, 64), None);
+    let end = word + ROOM_ANSWER_WINDOW_MS;
+    let not_now = Earlier::NotNow { again_ms: end };
+    assert_eq!(nick.room.earlier(1, word, WAIT), not_now);
+    assert_eq!(nick.room.earlier(1, end - 1, WAIT), not_now);
+    // (A clock that went back shuts no peer for longer than a window from the time it shows.)
+    let back = word - 10 * S;
+    assert_eq!(nick.room.earlier(1, back, WAIT), Earlier::NotNow { again_ms: back + ROOM_ANSWER_WINDOW_MS });
+    // WITH A PEER THAT IS NOT SHUT there is somebody to ask, and there may be more.
+    assert_eq!(nick.room.earlier(2, word, WAIT), Earlier::More);
+    // AT THAT TIME the word is "more"; reading asks nothing. Where the device asks what is due, the peer
+    // is asked as one that came, and then for everything: the request is open.
+    assert_eq!(nick.room.earlier(1, end, WAIT), Earlier::More);
+    assert_eq!(nick.room.again(1, end, 64), [(0, notes_ask(0, LAST))]);
+    assert_eq!(nick.room.ask(1, end, 64), Some(asks(&[], Some(ALL), 64)));
+    assert_eq!(nick.room.earlier(1, end, WAIT), Earlier::Arriving);
+
+    // THE REQUEST ENDED ON THE PEERS' WORD. Two peers are asked for everything; each says that it answers
+    // no more, a second apart. While one of them is waited for, the request is open.
+    let mut nick = Device::new(64, false);
+    let request = nick.room.ask(2, NOW, 64).unwrap();
+    assert_eq!((nick.room.goes_to(&request), nick.room.earlier(2, NOW, WAIT)), (0b11, Earlier::Arriving));
+    let writes = nick.room.refused(0, NOW + S);
+    nick.write(writes);
+    assert_eq!(nick.room.earlier(2, NOW + S, WAIT), Earlier::Arriving);
+    let writes = nick.room.refused(1, NOW + 2 * S);
+    nick.write(writes);
+    // It is over, and no peer gave anything: NOT "nothing earlier", for none of them said so. The time is
+    // the first peer's, which said the word first.
+    let end = NOW + S + ROOM_ANSWER_WINDOW_MS;
+    let not_now = Earlier::NotNow { again_ms: end };
+    assert_eq!(nick.room.earlier(2, NOW + 2 * S, WAIT), not_now);
+    assert_eq!(nick.room.earlier(2, end - 1, WAIT), not_now);
+    assert_eq!((nick.room.ask(2, end - 1, 64), nick.room.again(2, end - 1, 64)), (None, vec![]));
+    // At that time: more. The first peer is asked again where the device asks what is due, the second a
+    // second later; and with one of them asked the page reads what the asking comes to, not "not now".
+    assert_eq!(nick.room.earlier(2, end, WAIT), Earlier::More);
+    let again = nick.room.again(2, end, 64);
+    assert!(!again.is_empty() && again.iter().all(|(from, _)| *from == 0), "{again:?}");
+    assert!(!matches!(nick.room.earlier(2, end, WAIT), Earlier::NotNow { .. }));
 }
 
 // ------------------------------------- a peer's coming touches that peer alone

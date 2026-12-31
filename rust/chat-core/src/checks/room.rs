@@ -1512,7 +1512,7 @@ fn the_messages_held_lines_name_and_the_device_does_not_hold_are_missing() {
 }
 
 #[test]
-fn what_lies_before_the_oldest_held_message_is_one_of_six_states() {
+fn what_lies_before_the_oldest_held_message_is_one_of_seven_states() {
     let wait = 15_000;
     let known = Before {
         missing: false,
@@ -1520,6 +1520,7 @@ fn what_lies_before_the_oldest_held_message_is_one_of_six_states() {
         peers: 3,
         asked: None,
         not_kept: false,
+        again_ms: None,
     };
     let lacking = Before {
         missing: true,
@@ -1540,6 +1541,13 @@ fn what_lies_before_the_oldest_held_message_is_one_of_six_states() {
     let nobody = Before { peers: 0, ..known };
     let maker = Before {
         made_here: true,
+        ..known
+    };
+    // EVERY PEER THERE IS TO ASK IS SHUT, and the first of them is asked again a minute from now.
+    let again_ms = NOW + 60_000;
+    let not_now = Earlier::NotNow { again_ms };
+    let shut = |known: Before| Before {
+        again_ms: Some(again_ms),
         ..known
     };
     for (what, known, now_ms, state) in [
@@ -1675,6 +1683,79 @@ fn what_lies_before_the_oldest_held_message_is_one_of_six_states() {
             asked(lacking, 0, 0, 3),
             NOW + 1,
             Earlier::Unchecked,
+        ),
+        // NOT NOW: every peer there is to ask is shut. In the place of MORE and of NONE, with the time.
+        ("every peer is shut, and nothing was asked", shut(known), NOW, not_now),
+        (
+            "so, and a named message is missing",
+            shut(lacking),
+            NOW,
+            not_now,
+        ),
+        (
+            "it made the room, a named message is missing, and every peer is shut",
+            shut(Before {
+                missing: true,
+                ..maker
+            }),
+            NOW,
+            not_now,
+        ),
+        (
+            "the request ended with nothing, and every peer is shut",
+            shut(asked(known, 0, 3, 0)),
+            NOW + 1,
+            not_now,
+        ),
+        (
+            "the wait ran out with no answer, and every peer is shut",
+            shut(asked(known, 0, 0, 0)),
+            NOW + wait,
+            not_now,
+        ),
+        (
+            "one gave messages, and every peer is shut since",
+            shut(asked(known, 1, 2, 0)),
+            NOW + 1,
+            not_now,
+        ),
+        (
+            "a millisecond before the time one is asked again",
+            shut(asked(known, 0, 3, 0)),
+            again_ms - 1,
+            not_now,
+        ),
+        // AT THAT TIME a peer may be asked: more, whatever the request came to.
+        (
+            "at the time one is asked again, nothing asked",
+            shut(known),
+            again_ms,
+            Earlier::More,
+        ),
+        (
+            "at that time, after a request that ended with nothing",
+            shut(asked(known, 0, 3, 0)),
+            again_ms,
+            Earlier::More,
+        ),
+        // The other words stand, though every peer is shut.
+        (
+            "every peer is shut, and the request is open",
+            shut(asked(known, 0, 1, 0)),
+            NOW + 1,
+            Earlier::Arriving,
+        ),
+        (
+            "every peer is shut, and what one gave could not be checked",
+            shut(asked(known, 0, 2, 1)),
+            NOW + 1,
+            Earlier::Unchecked,
+        ),
+        (
+            "every peer is shut, and this device made the room",
+            shut(maker),
+            NOW,
+            Earlier::Start,
         ),
     ] {
         assert_eq!(earlier(&known, now_ms, wait), state, "{what}");

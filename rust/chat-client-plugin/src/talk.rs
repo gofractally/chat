@@ -943,6 +943,13 @@ pub struct Read {
 
 /// `peers` and `wait_ms`: the peers there are to ask, and how long a
 /// request stays open, as the caller reads them (no timer here).
+/// WHILE EVERY PEER THERE IS TO ASK IS SHUT (each was asked as often as
+/// one peer is asked in a window, or said that it answers no more:
+/// [`refused`]), `earlier` is `Earlier::NotNow` with the earliest time
+/// of this device's clock at which one of them is asked again: neither
+/// "more" nor "nothing earlier". A reading asks nothing, at that time
+/// or after: the caller asks what is due ([`next_ask`]) at its next
+/// event after it.
 pub async fn page(room: &RoomName, peers: u32, now_ms: u64, wait_ms: u64) -> Result<Read> {
     look(room, |held| Read {
         lines: held
