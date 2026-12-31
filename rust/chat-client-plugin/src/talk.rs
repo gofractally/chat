@@ -281,6 +281,14 @@ async fn load(identity: &Identity, room: &RoomName) -> Result<bool> {
 
 /// Something read of a room, or changed in what it only remembers; none:
 /// the device keeps nothing of it.
+///
+/// A READ WAITS FOR NO WRITE. Of a room that a call is changing, whose
+/// write has not come back ([`Ahead`]), what is read is the room as
+/// changed: what the judge made of the records. If that write fails,
+/// the room is read again from its rows, and a page or a peer was told,
+/// for that moment, of a change the device did not keep; the records
+/// are new to it when they come again. (A read waits for a turn only
+/// where the room is not in memory, to read its rows.)
 async fn look_if<R>(room: &RoomName, read: impl FnOnce(&mut HeldRoom) -> R) -> Result<Option<R>> {
     let mut place = place_of(&*identity()?, room);
     if !ROOMS.with(|rooms| rooms.borrow().contains_key(&place)) {

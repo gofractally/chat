@@ -767,7 +767,8 @@ pub enum Earlier {
     More,
     /// A request is open.
     Arriving,
-    /// NOTHING EARLIER WAS GIVEN: no peer asked gave any (each had none,
+    /// NOTHING EARLIER WAS TAKEN: no peer asked gave a message that this
+    /// device took (each had none, or gave only what the judge refused,
     /// or the wait ran out), or there is no peer to ask. A PEER THAT SAYS
     /// THE ROOM STARTS HERE is one that gave nothing: any peer can say
     /// that of any room, and a page is told no more for it than this.
