@@ -68,17 +68,30 @@
 //! and as history, and whatever keeps a line or passes it on asks the same
 //! function. A note has no end.
 //!
+//! WORK. A room may ask for work of every line (`crate::work`): a number
+//! that is dear to find, found for that line and from the id of a block
+//! of the chain. The effort is a setting, read for the line's own date as
+//! the others are; the block is the one the line names, read by the
+//! caller ([`WorkAsked`]). It is asked LAST, live and of history alike:
+//! it is the dearest check, and a line that is dropped for anything else
+//! costs the device no try. A note carries no work.
+//!
 //! A DELETE ACTS ON LINES ONLY. A line's id and a note's are made under
 //! two labels, so the 32 bytes of a note show nobody to be the writer of
 //! a line. A holder of the right to delete may name any id; a delete that
 //! names a note's id changes nothing.
 
-use crate::clear::{room_line_id_of, room_note_id, verify_room_line, verify_room_note, ClearError};
+use crate::clear::{
+    room_line_id_of, room_line_work_of, room_note_id, verify_room_line, verify_room_note,
+    ClearError,
+};
 use crate::keys::PinnedKey;
 use crate::wire::{
     RoomDelete, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteWhat,
     MAX_ROOM_RATE_EVERY_MS, ROOM_LIVE_WINDOW_MS, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
+    ROOM_WORK_WINDOW_MS,
 };
+use crate::work::Work;
 use crate::Id;
 use std::collections::BTreeSet;
 
@@ -104,6 +117,36 @@ pub struct Standing {
     pub rights: u32,
 }
 
+/// A block of the chain as the caller read it: the one a line names as
+/// what its work starts from (`RoomWork::block`).
+///
+/// THE CALLER HANDS IN ONLY A BLOCK THAT IS FINAL. One that can still be
+/// undone would be another block on another device, and the two would
+/// judge one line two ways.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Start {
+    /// Its number.
+    pub block: u32,
+    /// Its id: a value nobody had before the block was made.
+    pub id: [u8; 32],
+    /// When it was made, in milliseconds.
+    pub made_ms: u64,
+}
+
+/// The work a room asks of a line. The default: none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkAsked {
+    /// The effort, in leading zero bits of the work's digest
+    /// (`crate::work::meets`), AS IN FORCE AT THE LINE'S OWN DATE. 0: the
+    /// room asked for none then, and nothing of the line's work is read.
+    pub effort: u32,
+    /// The block the line names; none: the chain has no final block of
+    /// that number. (A caller whose node has not come that far reads
+    /// again before it has the line judged.) Not read where the effort
+    /// is 0.
+    pub start: Option<Start>,
+}
+
 /// The room, and the settings of it a line is judged by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room<'a> {
@@ -121,6 +164,8 @@ pub struct Room<'a> {
     /// ([`Rate`]); 0: the room says none, and `ROOM_RATE_EVERY_MS` holds.
     /// One over `MAX_ROOM_RATE_EVERY_MS` is held to that.
     pub every_ms: u64,
+    /// The work asked of a line, read for the line's date as the timer is.
+    pub work: WorkAsked,
 }
 
 /// How a line reached this device.
@@ -241,6 +286,12 @@ pub enum Dropped {
     /// for a note any member may write, the constant second's for a note
     /// by a right.
     TooFast,
+    /// The room asks for work and the line has none: the chain has no
+    /// such block as it names; or that block was made longer before the
+    /// line's own time than `ROOM_WORK_WINDOW_MS`, or later than that time
+    /// and the window of the clocks; or the number the line carries is no
+    /// work of the room's effort for this line from that block.
+    NoWork,
 }
 
 /// What the judge says of a line or a note it accepted.
@@ -299,7 +350,9 @@ pub fn line_end(line: &RoomLineSigned, timer: u32) -> Option<u64> {
 /// What every line and every note is held to, whoever wrote it and whatever
 /// it says. `end`: a line's end; a note has none. `right`: what is asked of
 /// a note's author beyond that, and whether the note is written by a right
-/// its author holds (and not as any member may).
+/// its author holds (and not as any member may). `work`: what is asked of
+/// a line's work; of a note nothing.
+#[allow(clippy::too_many_arguments)]
 fn judged(
     at: &Reception,
     room: &RoomName,
@@ -308,6 +361,7 @@ fn judged(
     line: bool,
     end: Option<u64>,
     right: impl FnOnce() -> Result<bool, Dropped>,
+    work: impl FnOnce() -> Result<(), Dropped>,
 ) -> Result<Accepted, Dropped> {
     if at.seen {
         return Err(Dropped::Seen);
@@ -346,21 +400,45 @@ fn judged(
         rate: at.rate,
         by_right: at.by_right,
     };
-    if !live {
-        return Ok(taken);
-    }
     // NOBODY WRITES WITHOUT A BOUND. A note by a right counts at the
     // constant second, in a count of its own: the room's interval, which
     // may be an hour, does not hold an administrator's hand, and its
     // notes do not use up what it may write as a member.
-    if by_right {
+    if live && by_right {
         let next = at.by_right.one_more(at.now_ms, ROOM_RATE_EVERY_MS);
         taken.by_right = next.ok_or(Dropped::TooFast)?;
-        return Ok(taken);
+    } else if live {
+        let every = rate_interval(at.room.every_ms);
+        taken.rate = at.rate.one_more(at.now_ms, every).ok_or(Dropped::TooFast)?;
     }
-    let every = rate_interval(at.room.every_ms);
-    taken.rate = at.rate.one_more(at.now_ms, every).ok_or(Dropped::TooFast)?;
+    // LAST, live and of history alike: the dearest check.
+    work()?;
     Ok(taken)
+}
+
+/// What a room that asks for work asks of a line. The block the line
+/// names is one the chain has; it was made no longer before the line's
+/// own time than the work's window (so the work was not done ahead) and
+/// no later than that time and the window of the clocks (a line names a
+/// block that was there when it was written; a device's clock may be
+/// that much behind the chain's); and the number the line carries is
+/// work of the effort, for this line, from that block's id.
+fn worked(line: &RoomLineSigned, asked: &WorkAsked) -> Result<(), Dropped> {
+    if asked.effort == 0 {
+        return Ok(());
+    }
+    let named = |start: &Start| start.block == line.work.block;
+    let start = asked.start.filter(named).ok_or(Dropped::NoWork)?;
+    if start.made_ms.saturating_add(ROOM_WORK_WINDOW_MS) < line.at_ms
+        || start.made_ms > line.at_ms.saturating_add(ROOM_LIVE_WINDOW_MS)
+    {
+        return Err(Dropped::NoWork);
+    }
+    let of = room_line_work_of(line).map_err(|_| Dropped::NoWork)?;
+    match Work::new(&start.id).holds(&of, line.work.nonce, asked.effort) {
+        true => Ok(()),
+        false => Err(Dropped::NoWork),
+    }
 }
 
 /// The interval a room's setting comes to ([`Room::every_ms`]): none is the
@@ -386,8 +464,9 @@ fn said<T>(judged: Result<T, Dropped>, taken: impl FnOnce(&T) -> Accepted) -> Ju
 /// joined at least the room's wait before it wrote, and is an administrator
 /// where only they write; it is not dated later than the receiver's time
 /// and the window; live, it is not dated earlier; it is not at or past its
-/// end ([`line_end`], by the room's timer handed in); and, live, it is
-/// within its writer's rate.
+/// end ([`line_end`], by the room's timer handed in); live, it is within
+/// its writer's rate; and where the room asks for work it carries it
+/// ([`WorkAsked`], [`Dropped::NoWork`]).
 pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
     let judged = judged(
         at,
@@ -397,6 +476,7 @@ pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
         true,
         line_end(&line.line, at.room.timer),
         || Ok(false),
+        || worked(&line.line, &at.room.work),
     );
     said(judged, |taken| *taken)
 }
@@ -473,6 +553,7 @@ pub fn believe_note(note: &RoomNote, at: &Reception) -> Result<Believed, Dropped
             RoomNoteWhat::Pin(_) if rights & RIGHT_PIN != 0 => Ok(true),
             RoomNoteWhat::Pin(_) => Err(Dropped::NoRight),
         },
+        || Ok(()),
     )?;
     // (What was verified has a room's name, and so an id.)
     let id = room_note_id(&note.note).map_err(Dropped::Unsigned)?;

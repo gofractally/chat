@@ -36,20 +36,29 @@
 //! line names a newer version than the one a caller holds, and never an
 //! earlier one (`chat_core::held::Writer`).
 //!
+//! WORK. Where a room asks for work, the caller also reads the block a
+//! line names as what its work starts from, and hands it in
+//! ([`Chain::start`]); the judge checks the work, no page does. A line
+//! of the user's own is given its work here, within a constant number
+//! of tries ([`WORK_TRIES`]). NO ROOM CAN ASK FOR WORK YET: the service
+//! refuses an effort other than 0 until the chain's read of a final
+//! block's id is built.
+//!
 //! No clock runs here either: every call is handed the time, and a room
 //! asks its peers when one comes ([`peer_came`]), never by a timer.
 
 use crate::engine::identity;
 use crate::rand;
 use crate::store::{self, Talk};
-use chat_core::clear::sign_room_line;
+use chat_core::clear::{room_line_work_of, sign_room_line};
 use chat_core::held::{HeldRoom, Outcome, Reads, Writer, Writes};
 use chat_core::keys::PinnedKey;
-use chat_core::room::{Arrival, Earlier, Standing};
+use chat_core::room::{Arrival, Earlier, Standing, Start, WorkAsked};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
     RoomRow, RoomRowWhat, RoomWork,
 };
+use chat_core::work::Work;
 use chat_core::{Id, Identity};
 use chat_wire::policy::{Policy, Read as Stood};
 use psibase_client_plugin::{Batch, Error, Result};
@@ -267,6 +276,12 @@ pub async fn take_note(
 /// other line is. `author_version`: the version of the user's key row
 /// that signs; `by`: what the chain says of the user as a writer. The
 /// line, to be handed to the neighbours if it was kept and passed on.
+///
+/// WHERE THE ROOM ASKS FOR WORK (`by.work`), the work is done here, over
+/// the line as it will be signed and from the block handed in: the
+/// newest final block the caller read. At most [`WORK_TRIES`] tries; if
+/// none of them is work, nothing is written and the caller may call
+/// again (a new line has other random bytes, so other tries).
 #[allow(clippy::too_many_arguments)]
 pub async fn write_line(
     room: &RoomName,
@@ -289,15 +304,36 @@ pub async fn write_line(
         expire: said.expire,
         reaction: said.reaction,
         parents: write.parents,
-        work: said.work,
+        work: RoomWork::default(),
         text: said.text,
         reply_to: said.reply_to,
         image: said.image,
     };
+    let line = worked(line, &by.work)?;
     let line = sign_room_line(&identity, line)
         .map_err(|_| Error::new("that cannot be a line of a public room"))?;
     let (what, pass_on) = take_line(&line, by, Arrival::Live, now_ms).await?;
     Ok((line, what, pass_on))
+}
+
+/// The tries one call makes to find a line's work: enough for an effort
+/// of 8 bits all but always, and for one of 12 about two times in three.
+pub const WORK_TRIES: u32 = 4096;
+
+/// The line with the work its room asks for; as it is where none is asked.
+fn worked(mut line: RoomLineSigned, asked: &WorkAsked) -> Result<RoomLineSigned> {
+    if asked.effort == 0 {
+        return Ok(line);
+    }
+    let Some(start) = asked.start else {
+        return Err(Error::new("the room asks for work and no block was read"));
+    };
+    line.work.block = start.block;
+    let of = room_line_work_of(&line)
+        .map_err(|_| Error::new("that cannot be a line of a public room"))?;
+    let found = Work::new(&start.id).find(&of, asked.effort, 0, WORK_TRIES);
+    line.work.nonce = found.ok_or_else(|| Error::new("no work was found in this call"))?;
+    Ok(line)
 }
 
 /// What the user says in a line of their own.
@@ -310,8 +346,6 @@ pub struct Said {
     pub image: Option<RoomImage>,
     /// Seconds after which the line ends by its writer's wish; 0: none.
     pub expire: u32,
-    /// The work, where the room asks for it.
-    pub work: RoomWork,
 }
 
 /// The time is `now_ms`: the lines whose end has come are lines no longer.
@@ -373,7 +407,8 @@ pub struct Answered {
 
 /// The answer of peer number `from` to an ask this device made: the ask is
 /// handed back with it. `writer`: what the chain says of an author, by its
-/// account and key version, for a record's own date ([`Reads`]: also that
+/// account and key version, for a record's own date, and of the block a
+/// line names (the last number; 0 for a note) ([`Reads`]: also that
 /// nothing is known of it yet, and the caller reads of it and hands the
 /// answer in again; or that the chain's log does not reach the date, and
 /// the record is refused). Nothing of an answer is handed on.
@@ -382,7 +417,7 @@ pub async fn take_answer<W: Into<Reads>>(
     answer: &RoomAnswer,
     from: u32,
     now_ms: u64,
-    writer: impl Fn(Account, u32, u64) -> W,
+    writer: impl Fn(Account, u32, u64, u32) -> W,
 ) -> Result<Answered> {
     change(&ask.room, |held| {
         let took = held.take_answer(ask, answer, from, now_ms, writer);
@@ -461,13 +496,18 @@ pub struct Chain<'a> {
     pub joined_s: u32,
     /// Whether the account is banned from the room now.
     pub banned: bool,
+    /// For a line, where the room asked for work at the line's date: the
+    /// block the line names, if the chain has a FINAL block of that
+    /// number (`chat_core::room::Start`). Else none.
+    pub start: Option<Start>,
 }
 
 /// WHAT THE JUDGE IS HANDED for a record of `account` dated `at_ms`:
 /// membership and the ban as they are now (a removal wipes at once), the
 /// room's settings and the account's rights as they stood at `at_ms`,
-/// and the interval of the rate as it is now. Dated before the policy's
-/// log reaches: it could not be checked, and nothing is guessed. The one
+/// the interval of the rate as it is now, and the work asked at
+/// `at_ms` with the block handed in. Dated before the policy's log
+/// reaches: it could not be checked, and nothing is guessed. The one
 /// place that turns the chain's rows into a [`Writer`].
 pub fn reads(chain: &Chain, account: Account, at_ms: u64) -> Reads {
     let Stood::Stood(stood) = chain.policy.at(account, at_ms) else {
@@ -485,5 +525,9 @@ pub fn reads(chain: &Chain, account: Account, at_ms: u64) -> Reads {
         wait_ms: u64::from(stood.settings.wait_s) * 1000,
         timer: stood.settings.timer_s,
         every_ms: u64::from(chain.policy.every_ms),
+        work: WorkAsked {
+            effort: stood.settings.effort,
+            start: chain.start,
+        },
     })
 }

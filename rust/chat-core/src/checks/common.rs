@@ -77,6 +77,7 @@ fn willing<'a>(room: &'a RoomName, key: &'a PinnedKey, now_ms: u64) -> Reception
             wait_ms: 0,
             timer: 0,
             every_ms: ROOM_RATE_EVERY_MS,
+            work: Default::default(),
         },
         key,
         standing: Standing {

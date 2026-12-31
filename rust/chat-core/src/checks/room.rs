@@ -5,17 +5,18 @@
 
 use super::common;
 use chat_core::clear::{
-    make_room_line, make_room_note, room_line_id, room_line_signed, room_note_id, sign_room_note,
-    ClearError,
+    make_room_line, make_room_note, room_line_id, room_line_signed, room_line_work_of,
+    room_note_id, sign_room_line, sign_room_note, ClearError,
 };
 use chat_core::keys::{verify_digest, PinnedKey};
 use chat_core::room::{
     believe_note, earlier, judge_line, judge_note, line_end, missing, Accepted, Arrival, Asked,
-    Before, Dropped, Earlier, Judged, Pinned, Rate, Reception, Room, Standing, RIGHT_DELETE,
-    RIGHT_PIN,
+    Before, Dropped, Earlier, Judged, Pinned, Rate, Reception, Room, Standing, Start, WorkAsked,
+    RIGHT_DELETE, RIGHT_PIN,
 };
 use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::*;
+use chat_core::work::Work;
 use common::*;
 use psibase_client_plugin::message::open_envelope;
 use sha2::{Digest, Sha256};
@@ -248,6 +249,7 @@ fn reception(key: &PinnedKey) -> Reception<'_> {
             wait_ms: 0,
             timer: 0,
             every_ms: ROOM_RATE_EVERY_MS,
+            work: Default::default(),
         },
         key,
         standing: member(),
@@ -1506,7 +1508,8 @@ fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
 /// Everything wrong at once with a line that is its author's: its id seen,
 /// another room, a removed author who is no member either, written before
 /// the wait was over, only administrators write, dated too far back, past
-/// the room's timer, and faster than the rate.
+/// the room's timer, faster than the rate, and without the work the room
+/// asks for.
 fn all_wrong(key: &PinnedKey) -> Reception<'_> {
     Reception {
         room: Room {
@@ -1515,6 +1518,10 @@ fn all_wrong(key: &PinnedKey) -> Reception<'_> {
             wait_ms: 1,
             timer: 60,
             every_ms: ROOM_RATE_EVERY_MS,
+            work: WorkAsked {
+                effort: 1,
+                start: None,
+            },
         },
         key,
         standing: Standing {
@@ -1543,7 +1550,7 @@ fn of_several_reasons_a_line_is_dropped_for_the_first_in_one_order() {
     let (key, other) = (alice.pin(), bob.pin());
     let good = line(&alice, NOW);
     // Each step mends the one thing the step before was dropped for, and nothing else.
-    let mends: [(Dropped, fn(&mut Reception)); 9] = [
+    let mends: [(Dropped, fn(&mut Reception)); 10] = [
         (Dropped::Seen, |at| at.seen = false),
         (Dropped::OtherRoom, |at| at.room.name = named(ROOM)),
         (Dropped::Removed, |at| at.standing.removed = false),
@@ -1553,6 +1560,8 @@ fn of_several_reasons_a_line_is_dropped_for_the_first_in_one_order() {
         (Dropped::OutOfTime, |at| at.now_ms = NOW + ROOM_LIVE_WINDOW_MS),
         (Dropped::Ended, |at| at.room.timer = 0),
         (Dropped::TooFast, |at| at.rate = Rate::default()),
+        // THE WORK IS ASKED LAST: it is the dearest check.
+        (Dropped::NoWork, |at| at.room.work = WorkAsked::default()),
     ];
     let mut at = all_wrong(&key);
     let mut said = vec![];
@@ -1867,4 +1876,166 @@ fn a_rate_is_read_at_the_interval_in_force_now() {
         [device.line(&alice, 0, 1000), device.line(&alice, 999, 1000), device.line(&alice, 1000, 1000)],
         [false, false, true]
     );
+}
+
+// ------------------------------------------------------------- the work
+
+/// The block the lines of these tests name: made two seconds ago.
+fn start() -> Start {
+    Start {
+        block: 40,
+        id: [3; 32],
+        made_ms: NOW - 2000,
+    }
+}
+
+/// A line by `by` at `at_ms` that names `start` and carries work of
+/// `effort` from it.
+fn worked(by: &Who, at_ms: u64, text: &str, start: &Start, effort: u32) -> RoomLine {
+    let mut line = RoomLineSigned {
+        room: named(ROOM).clone(),
+        nonce: SALT,
+        author: by.account,
+        author_version: by.version,
+        at_ms,
+        work: RoomWork {
+            block: start.block,
+            nonce: 0,
+        },
+        text: text.into(),
+        ..RoomLineSigned::default()
+    };
+    let of = room_line_work_of(&line).unwrap();
+    line.work.nonce = Work::new(&start.id).find(&of, effort, 0, 4096).unwrap();
+    sign_room_line(&by.id, line).unwrap()
+}
+
+/// What a device knows when a member's line reaches it live in a room
+/// that asks for work of `effort`, the block the line names read as `start`.
+fn asking(key: &PinnedKey, effort: u32, start: Option<Start>) -> Reception<'_> {
+    let mut at = reception(key);
+    at.room.work = WorkAsked { effort, start };
+    at
+}
+
+#[test]
+fn where_a_room_asks_for_work_a_line_without_it_is_dropped_live_and_as_history() {
+    const EFFORT: u32 = 5;
+    let alice = who(1);
+    let key = alice.pin();
+    let block = start();
+    let good = worked(&alice, NOW, "hello", &block, EFFORT);
+    let asked = asking(&key, EFFORT, Some(block));
+    let no_work = Judged::Dropped(Dropped::NoWork);
+    assert!(judge_line(&good, &asked).passed_on());
+    assert!(judge_line(&good, &as_history(asked)).accepted());
+    // A line with no work is dropped, however it arrives...
+    let plain = line(&alice, NOW);
+    assert_eq!(judge_line(&plain, &asked), no_work);
+    assert_eq!(judge_line(&plain, &as_history(asked)), no_work);
+    // ...and a room that asks for none takes it, and reads no line's work.
+    assert!(judge_line(&plain, &reception(&key)).passed_on());
+    assert!(judge_line(&good, &reception(&key)).passed_on());
+    assert!(judge_line(&good, &asking(&key, 0, None)).passed_on());
+    // THE EFFORT is the room's: less than the work has is met, more is not.
+    assert!(judge_line(&good, &asking(&key, 1, Some(block))).passed_on());
+    assert_eq!(judge_line(&good, &asking(&key, 30, Some(block))), no_work);
+    // A NOTE carries no work and is asked for none.
+    let pin = note_at(&alice, NOW, RoomNoteWhat::Pin(Some(MESSAGE)));
+    let mut at = asking(&key, EFFORT, None);
+    at.standing.rights = RIGHT_PIN;
+    assert!(judge_note(&pin, &at).passed_on());
+}
+
+/// The work is over everything the line signs. (Once it was over a
+/// receipt that named nothing of the line: a writer put another text in
+/// a line's place at no cost.)
+#[test]
+fn the_work_of_one_line_is_no_work_for_another_text_time_or_writer() {
+    const EFFORT: u32 = 6;
+    let alice = who(1);
+    let key = alice.pin();
+    let block = start();
+    let good = worked(&alice, NOW, "hello", &block, EFFORT);
+    let asked = asking(&key, EFFORT, Some(block));
+    assert!(judge_line(&good, &asked).passed_on());
+    let no_work = Judged::Dropped(Dropped::NoWork);
+    let changes: [(&str, fn(&mut RoomLineSigned)); 5] = [
+        ("text", |line| line.text = "HELLO".into()),
+        ("time", |line| line.at_ms += 1),
+        ("random bytes", |line| line.nonce[0] ^= 1),
+        ("reply", |line| line.reply_to = Some([8; 16])),
+        ("number", |line| line.work.nonce += 1),
+    ];
+    for (name, change) in changes {
+        let mut other = good.line.clone();
+        change(&mut other);
+        // (The number found for the first line is a try like any other
+        // for this one: it is work of six bits for one line in 64, and
+        // for none of these.)
+        let of = room_line_work_of(&other).unwrap();
+        assert!(!Work::new(&block.id).holds(&of, other.work.nonce, EFFORT), "{name}");
+        // Signed anew by its writer: it is its author's, and has no work.
+        let other = sign_room_line(&alice.id, other).unwrap();
+        assert_eq!(judge_line(&other, &asked), no_work, "{name}");
+    }
+    // ANOTHER WRITER'S COPY of the line, signed as its own, is judged by
+    // a try of its own: the first writer's number is work for it only as
+    // any number is, one time in 64. (Of these four copies it is for two,
+    // whose tries begin with six zero bits: each of those is a worked
+    // line of its own writer. The other two have no work.)
+    let mut dropped = vec![];
+    for n in 2..=5 {
+        let other = who(n);
+        let mut copy = good.line.clone();
+        (copy.author, copy.author_version) = (other.account, other.version);
+        let of = room_line_work_of(&copy).unwrap();
+        let own = Work::new(&block.id).holds(&of, copy.work.nonce, EFFORT);
+        let copy = sign_room_line(&other.id, copy).unwrap();
+        let pin = other.pin();
+        let judged = judge_line(&copy, &asking(&pin, EFFORT, Some(block)));
+        assert_eq!(judged.accepted(), own, "{n}");
+        if !own {
+            assert_eq!(judged, no_work, "{n}");
+            dropped.push(n);
+        }
+    }
+    assert_eq!(dropped, [4, 5]);
+}
+
+/// The block is the chain's, the one the line names, and made within the
+/// work's window before the line's own time: so nobody works ahead.
+#[test]
+fn work_starts_from_a_block_of_the_chain_made_shortly_before_the_line() {
+    const EFFORT: u32 = 5;
+    let alice = who(1);
+    let key = alice.pin();
+    let block = start();
+    let good = worked(&alice, NOW, "hello", &block, EFFORT);
+    let read = |start: Option<Start>| judge_line(&good, &asking(&key, EFFORT, start));
+    let no_work = Judged::Dropped(Dropped::NoWork);
+    assert!(read(Some(block)).passed_on());
+    // The chain has no such block.
+    assert_eq!(read(None), no_work);
+    // The caller read another block than the line names.
+    assert_eq!(read(Some(Start { block: 41, ..block })), no_work);
+    // The block's id is another: the work started from something else.
+    assert_eq!(read(Some(Start { id: [4; 32], ..block })), no_work);
+    // MADE LONGER BEFORE THE LINE'S TIME THAN THE WINDOW: the work could
+    // have been done ahead. At the window it is taken.
+    let made = |made_ms: u64| read(Some(Start { made_ms, ..block }));
+    assert!(made(NOW - ROOM_WORK_WINDOW_MS).passed_on());
+    assert_eq!(made(NOW - ROOM_WORK_WINDOW_MS - 1), no_work);
+    // MADE LATER THAN THE LINE'S TIME by more than clocks may differ: the
+    // line names a block that was not there when it says it was written.
+    assert!(made(NOW + ROOM_LIVE_WINDOW_MS).passed_on());
+    assert_eq!(made(NOW + ROOM_LIVE_WINDOW_MS + 1), no_work);
+    // AS HISTORY the same, by the line's own time and not the receiver's:
+    // a line that was worked in its day is taken a year later.
+    let year = 365 * 86_400_000;
+    let mut later = as_history(asking(&key, EFFORT, Some(block)));
+    later.now_ms = NOW + year;
+    assert!(judge_line(&good, &later).accepted());
+    later.room.work.start = Some(Start { made_ms: NOW - ROOM_WORK_WINDOW_MS - 1, ..block });
+    assert_eq!(judge_line(&good, &later), no_work);
 }

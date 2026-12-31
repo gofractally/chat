@@ -10,3 +10,4 @@ mod room;
 mod schema;
 mod seal;
 mod state_store;
+mod work;

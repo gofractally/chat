@@ -257,7 +257,7 @@ use crate::clear::{room_line_id, room_note_id};
 use crate::keys::PinnedKey;
 use crate::room::{
     believe_note, earlier, judge_line, line_end, rate_interval, Accepted, Arrival, Asked, Before,
-    Dropped, Earlier, Judged, Pinned, Rate, Reception, Room, Standing,
+    Dropped, Earlier, Judged, Pinned, Rate, Reception, Room, Standing, WorkAsked,
 };
 use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomImage, RoomKept,
@@ -297,6 +297,10 @@ pub struct Writer {
     pub wait_ms: u64,
     pub timer: u32,
     pub every_ms: u64,
+    /// The work asked of a line: the effort in force at the line's date,
+    /// and the block the line names as the chain has it
+    /// (`crate::room::WorkAsked`). For a note: the default.
+    pub work: WorkAsked,
 }
 
 /// What a line written on this device carries ([`HeldRoom::to_write`]):
@@ -906,6 +910,7 @@ impl HeldRoom {
                 wait_ms: by.wait_ms,
                 timer: by.timer,
                 every_ms: by.every_ms,
+                work: by.work,
             },
             key: &by.key,
             standing: by.standing,
@@ -1732,8 +1737,9 @@ impl HeldRoom {
     /// The answer of peer number `from` (of the peers the ask went to) to
     /// an ask this value made: the caller hands the ask back with it.
     /// `writer`: what the caller read of an author, by its account and
-    /// key version, for a record's date ([`Reads`]; none: it knows
-    /// nothing of it yet). Of an
+    /// key version, for a record's date, and of the block a line names
+    /// as what its work starts from (the last number; 0 for a note)
+    /// ([`Reads`]; none: it knows nothing of it yet). Of an
     /// answer to an ask for notes alone, what became of it says the next
     /// ask for that same peer ([`AnswerTook::more`]). See the module.
     pub fn take_answer<W: Into<Reads>>(
@@ -1742,7 +1748,7 @@ impl HeldRoom {
         answer: &RoomAnswer,
         from: u32,
         now_ms: u64,
-        writer: impl Fn(Account, u32, u64) -> W,
+        writer: impl Fn(Account, u32, u64, u32) -> W,
     ) -> AnswerTook {
         let head = self.head();
         let mut writes = Writes::default();
@@ -1785,7 +1791,7 @@ impl HeldRoom {
             notes.push(if !asked {
                 Outcome::Left(Why::NotAsked)
             } else {
-                match writer(signed.author, signed.author_version, signed.at_ms).into() {
+                match writer(signed.author, signed.author_version, signed.at_ms, 0).into() {
                     Reads::Writer(by) => {
                         self.note_in(note, &by, Arrival::History, now_ms, &mut writes)
                     }
@@ -1807,7 +1813,8 @@ impl HeldRoom {
             lines.push(if !asked {
                 Outcome::Left(Why::NotAsked)
             } else {
-                match writer(signed.author, signed.author_version, signed.at_ms).into() {
+                let block = signed.work.block;
+                match writer(signed.author, signed.author_version, signed.at_ms, block).into() {
                     Reads::Writer(by) => {
                         self.line_in(line, &by, Arrival::History, now_ms, &mut writes)
                     }

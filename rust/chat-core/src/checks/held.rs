@@ -12,7 +12,10 @@ use chat_core::clear::{
     sign_room_line, ClearError,
 };
 use chat_core::held::{HeldRoom, Outcome, Reads, Shown, Why, Writer, Writes, Writing};
-use chat_core::room::{missing, Arrival, Dropped, Earlier, Standing, RIGHT_DELETE, RIGHT_PIN};
+use chat_core::room::{
+    missing, Arrival, Dropped, Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN,
+};
+use chat_core::work::Work;
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
 use chat_core::{Id, Identity};
@@ -55,6 +58,7 @@ fn reads(who: &Who, rights: u32) -> Writer {
         wait_ms: 0,
         timer: 0,
         every_ms: ROOM_RATE_EVERY_MS,
+        work: Default::default(),
     }
 }
 
@@ -1265,7 +1269,7 @@ fn a_value_keeps_as_many_slots_as_it_was_made_for_and_never_fewer_than_two() {
 // ------------------------------- asking, answering, and an answer taken
 
 /// What the caller reads of the people of these tests, whenever it is asked: who(3) administers.
-fn everyone(author: Account, _version: u32, _at_ms: u64) -> Option<Writer> {
+fn everyone(author: Account, _version: u32, _at_ms: u64, _block: u32) -> Option<Writer> {
     let n = (author - 1000) as u8;
     let rights = if n == 3 { RIGHT_DELETE | RIGHT_PIN } else { 0 };
     Some(reads(&who(n), rights))
@@ -1361,7 +1365,7 @@ impl Device {
         ask: &RoomAsk,
         answer: &RoomAnswer,
         from: u32,
-        writer: impl Fn(Account, u32, u64) -> Option<Writer>,
+        writer: impl Fn(Account, u32, u64, u32) -> Option<Writer>,
     ) -> (Vec<Outcome>, Vec<Outcome>) {
         let took = self.room.take_answer(ask, answer, from, NOW, writer);
         self.write(took.writes);
@@ -1394,7 +1398,7 @@ fn the_newest_gap_is_asked_first_and_one_that_an_answer_left_as_it_was_is_passed
         notes: vec![delete(&who(3), THEN + 3 * S, [3; 16])],
         ..nothing(false)
     };
-    device.answer_read(&second, &strange, 0, |_, _, _| None);
+    device.answer_read(&second, &strange, 0, |_, _, _, _| None);
     assert_eq!(device.ask(3), Some(second.clone()));
     // A peer gives line 3, which stands in the gap, and not line 4: the gap is another now, and it is asked.
     let some = RoomAnswer {
@@ -1848,8 +1852,8 @@ fn nothing_is_taken_of_a_writer_the_caller_knows_nothing_of_until_it_does() {
         notes: vec![delete(&carol, THEN, [7; 16])],
         ..nothing(false)
     };
-    let only_alice = |author: Account, version: u32, at_ms: u64| {
-        everyone(author, version, at_ms).filter(|_| author == alice.account)
+    let only_alice = |author: Account, version: u32, at_ms: u64, block: u32| {
+        everyone(author, version, at_ms, block).filter(|_| author == alice.account)
     };
     assert_eq!(
         (
@@ -1894,8 +1898,8 @@ fn the_pinned_message_is_asked_for_by_its_id_until_an_answer_did_not_bring_it() 
         lines: vec![far.clone()],
         ..nothing(false)
     };
-    let not_bob = |author: Account, version: u32, at_ms: u64| {
-        everyone(author, version, at_ms).filter(|_| author != bob.account)
+    let not_bob = |author: Account, version: u32, at_ms: u64, block: u32| {
+        everyone(author, version, at_ms, block).filter(|_| author != bob.account)
     };
     assert_eq!(
         (
@@ -2233,8 +2237,8 @@ fn the_floor_comes_down_only_to_a_line_that_is_held_and_came_in_its_turn() {
     // A WRITER THE CALLER KNOWS NOTHING OF: line 40 is bob's. The floor stays, until the answer is taken whole.
     let mut unknown = holding();
     let theirs = lines(&[&l(&bob, 40), &thirty]);
-    let not_bob = |author: Account, version: u32, at_ms: u64| {
-        everyone(author, version, at_ms).filter(|_| author != bob.account)
+    let not_bob = |author: Account, version: u32, at_ms: u64, block: u32| {
+        everyone(author, version, at_ms, block).filter(|_| author != bob.account)
     };
     unknown.answer_read(&ask, &theirs, 0, not_bob);
     let stays = floor(&mut unknown);
@@ -2793,8 +2797,8 @@ fn an_answer_is_not_counted_for_the_round_until_the_caller_knows_of_every_writer
     let older = made_up(&mallory, gone.note.at_ms - 600 * S, 0, true);
     let answer = noting(&[&gone, &older]);
     let ask = device.room.ask_notes(1).unwrap();
-    let knows_carol = |author: Account, version: u32, at_ms: u64| {
-        everyone(author, version, at_ms).filter(|_| author == carol.account)
+    let knows_carol = |author: Account, version: u32, at_ms: u64, block: u32| {
+        everyone(author, version, at_ms, block).filter(|_| author == carol.account)
     };
     let before = (
         device.answer_read(&ask, &answer, 0, knows_carol).0,
@@ -3098,7 +3102,7 @@ fn kept_notes() -> (Device, Vec<RoomNote>) {
     ];
     notes.extend(pair);
     for note in &notes {
-        let by = everyone(note.note.author, note.note.author_version, note.note.at_ms).unwrap();
+        let by = everyone(note.note.author, note.note.author_version, note.note.at_ms, 0).unwrap();
         peer.note(note, &by, History, NOW);
     }
     (peer, notes)
@@ -3773,7 +3777,7 @@ fn lines_that_name_what_never_was_do_not_keep_a_missing_line_from_being_asked_fo
             line(&mallory, 100 + n, THEN + (3 + n as u64) * S, &[never(0xee), never(0xef)])
         })
         .collect();
-    let by = |line: &RoomLine| everyone(line.line.author, 1, 0).unwrap();
+    let by = |line: &RoomLine| everyone(line.line.author, 1, 0, 0).unwrap();
     let mut peer = Device::new(512, true);
     let mut asker = Device::new(512, false);
     for line in [&first, &second].into_iter().chain(&lies) {
@@ -3878,7 +3882,7 @@ fn what_is_dated_before_the_chains_log_reaches_is_refused_as_history() {
         let mut became: Vec<(u64, Outcome)> = vec![];
         for (from, peer) in [&peer, &stale].into_iter().enumerate() {
             let answer = peer.room.answer(&ask, 1, NOW, WAIT).unwrap();
-            let read = |author: Account, _version: u32, at_ms: u64| match at_ms < reach {
+            let read = |author: Account, _version: u32, at_ms: u64, _block: u32| match at_ms < reach {
                 true => beyond(),
                 false => Reads::Writer(known(author)),
             };
@@ -3913,4 +3917,79 @@ fn what_is_dated_before_the_chains_log_reaches_is_refused_as_history() {
     // request stays open; what could not be checked is refused and done with.
     let waiting = comes(THEN + 2 * S + 700, || Reads::NotYet);
     assert_eq!((&waiting.0, waiting.1), (&vec![3], Earlier::Arriving));
+}
+
+// --------------------------------------------------------------- the work
+
+/// A room that asks for work: the holder hands the judge the work that
+/// the caller read for the line, and an answer's line is read BY THE
+/// BLOCK THAT LINE NAMES. A line without the work is dropped: it is not
+/// held, and it is not shown.
+#[test]
+fn a_room_that_asks_for_work_holds_no_line_without_it_and_reads_each_line_by_its_own_block() {
+    const EFFORT: u32 = 4;
+    let alice = who(1);
+    let block = |n: u32| Start {
+        block: n,
+        id: [n as u8; 32],
+        made_ms: THEN - 2 * S,
+    };
+    let found = |text: &str, at_ms: u64, start: Start| {
+        let named = RoomWork {
+            block: start.block,
+            nonce: 0,
+        };
+        let mut line = worked(&alice, text, at_ms, named).line;
+        let of = chat_core::clear::room_line_work_of(&line).unwrap();
+        line.work.nonce = Work::new(&start.id).find(&of, EFFORT, 0, 4096).unwrap();
+        sign_room_line(&alice.id, line).unwrap()
+    };
+    // Two lines worked from two blocks, and one with no work.
+    let lines = [
+        found("one", THEN + S, block(40)),
+        found("two", THEN + 2 * S, block(41)),
+        worked(&alice, "none", THEN + 3 * S, RoomWork::default()),
+    ];
+    // What the caller reads where the room asks for work: of a line, the
+    // block it names, if the chain has it.
+    let asks = |named: u32| Writer {
+        work: WorkAsked {
+            effort: EFFORT,
+            start: [40, 41].contains(&named).then(|| block(named)),
+        },
+        ..reads(&alice, 0)
+    };
+    let mut device = Device::new(64, false);
+    assert_eq!(device.line(&lines[0], &asks(40), History, NOW), (KEPT, false));
+    // Handed another block than the line names: no work. Handed its own: kept.
+    assert_eq!(device.line(&lines[1], &asks(40), History, NOW), dropped(Dropped::NoWork));
+    assert_eq!(device.line(&lines[1], &asks(41), History, NOW), (KEPT, false));
+    assert_eq!(device.line(&lines[2], &asks(0), History, NOW), dropped(Dropped::NoWork));
+    assert_eq!(device.count("line"), 2);
+    // AN ANSWER. A peer that took all three when the room asked for none
+    // gives them; each is read by the block it names.
+    let mut peer = Device::new(64, true);
+    for line in &lines {
+        assert_eq!(peer.line(line, &reads(&alice, 0), History, NOW), (KEPT, false));
+    }
+    let mut asker = Device::new(64, false);
+    let ask = asker.room.ask(1, NOW, 10).unwrap();
+    let answer = peer.room.answer(&ask, 1, NOW, WAIT).unwrap();
+    let read = |_: Account, _: u32, _: u64, named: u32| Some(asks(named));
+    let took = asker.room.take_answer(&ask, &answer, 0, NOW, read);
+    let mut became: Vec<(String, Outcome)> = answer
+        .lines
+        .iter()
+        .map(|line| line.line.text.to_string())
+        .zip(took.lines.clone())
+        .collect();
+    became.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        became,
+        [
+            ("none".to_string(), Outcome::Dropped(Dropped::NoWork)),
+            ("one".to_string(), KEPT),
+            ("two".to_string(), KEPT),
+        ]
+    );
 }

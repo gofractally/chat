@@ -37,6 +37,10 @@ pub const ROOM_RATE_BURST: u64 = 10;
 pub const ROOM_RATE_EVERY_MS: u64 = 1000;
 /// The longest interval a room may set: an hour.
 pub const MAX_ROOM_RATE_EVERY_MS: u64 = 3_600_000;
+/// Where a room asks for work: the block a line's work starts from was
+/// made no longer than this before the line's own time (ten minutes). So
+/// the work of a line is done within this of its date, and not ahead.
+pub const ROOM_WORK_WINDOW_MS: u64 = 600_000;
 /// The ids an ask for a room's earlier messages names (`RoomAsk::wanted`).
 pub const MAX_ROOM_WANTED: usize = 64;
 /// The lines and the notes of one answer to such an ask, and the most
@@ -124,8 +128,9 @@ pub struct RoomImage {
 }
 
 /// The work a line carries where its room asks for work: the block it
-/// began from and the number found. Where the room asks for none nobody
-/// reads them, and nothing asks that they be zero.
+/// began from and the number found (`crate::work`; what the judge asks of
+/// them: `crate::room`). Where the room asks for none nobody reads them,
+/// and nothing asks that they be zero.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
 )]

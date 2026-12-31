@@ -30,6 +30,7 @@ pub mod seal;
 pub mod state;
 pub mod store;
 pub mod wire;
+pub mod work;
 
 pub use keys::{Identity, PinnedKey, PublicKeys};
 pub use wire::Account;

@@ -83,6 +83,9 @@ labels! {
     WorkInput = b"psibase chat/1/work-input",
     /// A try's digest, from what the function answered.
     WorkFinal = b"psibase chat/1/work-final",
+    /// The seed of the work's function, from the value the work starts
+    /// from (`crate::work::Work::new`).
+    WorkStart = b"psibase chat/1/work-start",
     /// THE CLIENT PLUGIN'S OWN. The place of a row in its sealed store.
     RowKey = b"psibase chat/1/rowkey",
     /// The key of an envelope held for a group not known yet.
