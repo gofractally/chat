@@ -9,9 +9,9 @@
 //! - THE STORE. One sealed table, `Talk`: a row is one `RoomRow` of one
 //!   room (its head, a slot or a mark), kept under the room's name and the
 //!   row's number. A room is read alone by its numbers: the head says the
-//!   highest in use, which is never more than twice what the room keeps
-//!   and two. What one call says to write is written together, or not at
-//!   all ([`Batch`]).
+//!   highest in use, which is never more than three times what the room
+//!   keeps and two. What one call says to write is written together, or
+//!   not at all ([`Batch`]).
 //! - MEMORY. A room that was read stays in memory; the store is what is
 //!   true. If a write fails the room is forgotten here and read again.
 //! - ONE CALL AT A TIME changes a room: a call that changes one waits
@@ -124,10 +124,10 @@ async fn read(identity: &Identity, room: &RoomName) -> Result<Option<HeldRoom>> 
     let RoomRowWhat::Head(said) = &head.what else {
         return Err(broken());
     };
-    // (As many slots as it keeps and as many marks, and the row a call
-    // puts before it drops another.)
+    // (As many slots as it keeps, as many marks of each of their two
+    // sets, and the row a call puts before it drops another.)
     let top = said.top;
-    if top > said.keep.saturating_mul(2).saturating_add(2) {
+    if top > said.keep.saturating_mul(3).saturating_add(2) {
         return Err(broken());
     }
     let mut rows = vec![head];

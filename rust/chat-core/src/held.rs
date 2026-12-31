@@ -32,13 +32,27 @@
 //! the oldest, and then the edge is at or above it.
 //!
 //! MARKS are what is known of deletes of lines the value never held: the
-//! delete note, by the note's time and then the line's id; at most `keep`
-//! of them, the oldest leaves first, and one at or under the edge is
-//! dropped. A mark shows a page nothing and takes no slot: a member that
-//! sends deletes of ids nobody holds, for as long as it likes, pushes out
-//! no line. While its mark is kept, the line is not taken if it comes.
+//! delete note, by the note's time and then the line's id. A mark shows
+//! a page nothing and takes no slot: a member that sends deletes of ids
+//! nobody holds, for as long as it likes, pushes out no line. While its
+//! mark is kept, the line is not taken if it comes. One at or under the
+//! edge is dropped.
+//! THERE ARE TWO SETS OF MARKS, each of at most `keep`. BY A RIGHT: the
+//! notes of accounts that held the right to delete. Of a full set the
+//! oldest leaves. A MEMBER'S OWN: the notes that show their author to be
+//! the line's (`RoomDelete::signed`), which any member makes at will,
+//! of lines that never were too. Of a full set the oldest OF THE SAME
+//! WRITER leaves; where that writer has none there, the oldest of all.
+//! So NO MEMBER'S NOTE PUTS OUT A MARK MADE BY A RIGHT, and a member
+//! that has marks puts out its own. EACH SET KEEPS ITS OWN NOTE OF A
+//! LINE, the newest of its kind: a line that its author and an
+//! administrator both took back has a mark in each, and stays out while
+//! either is dated at or after it. A member's own delete that comes in
+//! an answer and makes a mark is held to its writer's rate by its own
+//! date, as that writer's lines are and counted with them (below).
 //! THAT IS A LIMIT: a line the value never held can return when its mark
-//! has left as the oldest of `keep`.
+//! has left its set, for `keep` newer notes by a right or for later
+//! notes of its own author.
 //!
 //! A DELETE TAKES BACK A LINE DATED AT OR BEFORE THE NOTE, and one dated
 //! before its line does nothing, in whichever order the two come: a note
@@ -275,7 +289,9 @@
 //!
 //! EVERY BOUND, and what holds it:
 //! - slots (lines, Gone, Ended together): `keep`, by the oldest leaving;
-//! - marks: `keep`, by the oldest leaving;
+//! - marks: `keep` made by a right and `keep` made by a member's own
+//!   delete, by the oldest leaving (of a member's own: that writer's
+//!   oldest first);
 //! - the edge and the floor: one place each; the ceiling, the one the
 //!   device came back with, and the lowest that a peer brought: one
 //!   time each;
@@ -285,7 +301,8 @@
 //!   peers, a place and two numbers;
 //! - the delete note of a Gone slot or a mark: one each; the pin note: one;
 //! - which lines are whose, for the rate by their dates: one place a
-//!   Line slot; the lines taken from each peer: one number a peer, of at
+//!   Line slot; which marks are whose, and of which set: two places a
+//!   mark; the lines taken from each peer: one number a peer, of at
 //!   most `ROOM_ASK_PEERS`;
 //! - the writers' rates: `ROOM_RATES`. A writer with nothing on account
 //!   is let go, and NO WRITER THAT HAS ANYTHING ON ACCOUNT IS PUT OUT for
@@ -319,7 +336,10 @@
 //! by what the value holds and by no clock: of one writer no more than
 //! `ROOM_RATE_BURST` lines, and then one for each interval, may stand in
 //! any stretch of time; a line that would make it more is left
-//! ([`Why::PastRate`]). The interval is the one in force now. So nobody
+//! ([`Why::PastRate`]). The marks of that writer's own deletes count
+//! with its lines, and a mark that would make it more is left the same
+//! way: live, a line and an own delete cost the one rate. The interval
+//! is the one in force now. So nobody
 //! puts more of its lines into a stretch of a room, through whatever
 //! peer, than it could have written there live. Said plainly: after the
 //! interval is made longer, a device that comes later is given of each
@@ -335,8 +355,9 @@
 //! which is the caller's for it from its coming on.
 //!
 //! ROWS. Row 0 is the head; every slot and every mark is one row, at the
-//! lowest free number from 1; the head says the highest in use, so one
-//! room is read alone by its numbers. A call that takes a line or a note
+//! lowest free number from 1; the head says the highest in use (at most
+//! three times `keep` and two), so one room is read alone by its
+//! numbers. A call that takes a line or a note
 //! puts at most 2 rows and drops at most 2, and beyond those: one put for
 //! each line that ended by the time handed in, and one drop for each mark
 //! that a risen edge passed. An answer taken writes what its notes and
@@ -355,7 +376,7 @@
 //! BOUND. At the bound the order tells: a line taken back after it was
 //! held keeps a slot, one taken back before it came keeps none.
 
-use crate::clear::{room_line_id, room_note_id};
+use crate::clear::{room_line_id, room_line_id_of, room_note_id};
 use crate::keys::PinnedKey;
 use crate::room::{
     believe_note, earlier, judge_line, line_end, rate_interval, Accepted, Arrival, Asked, Before,
@@ -424,13 +445,14 @@ pub enum Why {
     BeyondKept,
     /// Live, and `ROOM_RATES` other writers are on account.
     Busy,
-    /// In an answer: with it, more lines of its writer would stand in a
-    /// stretch of time than the writer's rate allows there.
+    /// In an answer: with it, more lines of its writer (and marks of its
+    /// own deletes) would stand in a stretch of time than the writer's
+    /// rate allows there.
     PastRate,
     /// In an answer of a peer that gave, since it came, as many lines as
     /// the value keeps: it would else have been taken.
     Enough,
-    /// A note that is not newer than the one that holds.
+    /// A note that is not newer than the one of its kind that holds.
     Older,
     /// A delete dated before the line it names.
     BeforeItsLine,
@@ -698,9 +720,15 @@ pub struct HeldRoom {
     /// round of asking for notes begins.
     came_with: Option<u64>,
     pinned: Pinned,
-    /// A slot's place by its line's id; a mark's by its line's id.
+    /// A slot's place by its line's id; a mark's by its line's id and
+    /// its set (true: a member's own).
     ids: BTreeMap<Id, RoomKey>,
-    marked: BTreeMap<Id, RoomKey>,
+    marked: BTreeMap<(Id, bool), RoomKey>,
+    /// THE TWO SETS OF MARKS: those made by a right; and those made by a
+    /// member's own delete, by their places and by their writers.
+    righted: BTreeSet<RoomKey>,
+    owned: BTreeSet<RoomKey>,
+    own: BTreeSet<(Account, RoomKey)>,
     /// The ids of the delete notes held.
     notes: BTreeSet<Id>,
     /// The Line slots that end, by their end.
@@ -759,6 +787,9 @@ impl HeldRoom {
             pinned: Pinned::default(),
             ids: BTreeMap::new(),
             marked: BTreeMap::new(),
+            righted: BTreeSet::new(),
+            owned: BTreeSet::new(),
+            own: BTreeSet::new(),
             notes: BTreeSet::new(),
             ends: BTreeSet::new(),
             named: BTreeMap::new(),
@@ -833,8 +864,8 @@ impl HeldRoom {
                     room.slots.insert(key, (row.n, Slot::Ended));
                 }
                 RoomRowWhat::Mark(mark) => {
-                    room.marked.insert(mark.key.id, mark.key);
                     room.notes.insert(mark.note_id);
+                    room.mark_stands(mark.key, &mark.note);
                     room.marks
                         .insert(mark.key, (row.n, mark.note_id, mark.note));
                 }
@@ -1015,32 +1046,61 @@ impl HeldRoom {
     }
 
     fn remove_mark(&mut self, key: &RoomKey, writes: &mut Writes) {
-        if let Some((n, note_id, _)) = self.marks.remove(key) {
-            self.marked.remove(&key.id);
+        if let Some((n, note_id, note)) = self.marks.remove(key) {
+            self.marked.remove(&(key.id, own_delete(&note)));
             self.notes.remove(&note_id);
+            self.righted.remove(key);
+            self.owned.remove(key);
+            self.own.remove(&(note.note.author, *key));
             self.release(n, writes);
         }
     }
 
-    /// Whether a mark may stand at `key`: above the edge, and not older
-    /// than every one of a full set (it would leave as it comes).
-    fn mark_fits(&self, key: &RoomKey) -> bool {
-        let full = self.marks.len() >= self.keep as usize;
-        !self.edge.is_some_and(|edge| *key <= edge)
-            && !(full && self.marks.keys().next().is_some_and(|oldest| key < oldest))
+    /// A mark stands at `key`: it is of the set its note says.
+    fn mark_stands(&mut self, key: RoomKey, note: &RoomNote) {
+        let own = own_delete(note);
+        self.marked.insert((key.id, own), key);
+        if own {
+            self.owned.insert(key);
+            self.own.insert((note.note.author, key));
+        } else {
+            self.righted.insert(key);
+        }
     }
 
-    /// A mark stands at `key`; of a full set the oldest leaves for it.
+    /// The mark that leaves for one more of its set, where the set is
+    /// full. `own`: the writer of a member's own delete, and then that
+    /// writer's oldest, or the oldest of all where it has none; none: a
+    /// note by a right, and the oldest of those.
+    fn mark_leaves(&self, own: Option<Account>) -> Option<RoomKey> {
+        let keep = self.keep as usize;
+        let Some(writer) = own else {
+            return self.righted.first().copied().filter(|_| self.righted.len() >= keep);
+        };
+        let its = (writer, FIRST)..=(writer, RoomKey::LAST);
+        let its = self.own.range(its).next().map(|(_, key)| *key);
+        let oldest = its.or_else(|| self.owned.first().copied());
+        oldest.filter(|_| self.owned.len() >= keep)
+    }
+
+    /// Whether one more mark may stand at `key`, in the set that `own`
+    /// says: above the edge, and not older than the one that would leave
+    /// for it (it would leave as it comes).
+    fn mark_fits(&self, key: &RoomKey, own: Option<Account>) -> bool {
+        !self.edge.is_some_and(|edge| *key <= edge)
+            && !self.mark_leaves(own).is_some_and(|leaves| *key < leaves)
+    }
+
+    /// A mark stands at `key`; where its set is full, one leaves for it.
     fn put_mark(&mut self, key: RoomKey, note_id: Id, note: RoomNote, writes: &mut Writes) {
-        if self.marks.len() >= self.keep as usize {
-            if let Some(oldest) = self.marks.keys().next().copied() {
-                self.remove_mark(&oldest, writes);
-            }
+        let own = own_delete(&note).then_some(note.note.author);
+        if let Some(leaves) = self.mark_leaves(own) {
+            self.remove_mark(&leaves, writes);
         }
         let n = self.number();
         writes.put(self.mark_row(&key, n, &note_id, &note));
-        self.marked.insert(key.id, key);
         self.notes.insert(note_id);
+        self.mark_stands(key, &note);
         self.marks.insert(key, (n, note_id, note));
     }
 
@@ -1145,10 +1205,11 @@ impl HeldRoom {
         kept.len() < ROOM_RATES
     }
 
-    /// Whether one more line of `writer` dated `at_ms` leaves the lines
-    /// that stand of it WITHIN ITS RATE BY THEIR OWN DATES: in no stretch
-    /// of time more than `ROOM_RATE_BURST` and one for each interval of
-    /// the stretch. No clock is read.
+    /// Whether one more line of `writer` dated `at_ms`, or one more mark
+    /// of a delete of its own, leaves the lines and such marks that stand
+    /// of it WITHIN ITS RATE BY THEIR OWN DATES: in no stretch of time
+    /// more than `ROOM_RATE_BURST` and one for each interval of the
+    /// stretch. No clock is read.
     ///
     /// (With its lines in order, the k-th dated t(k), the rule is that no
     /// t(i) - i * interval is more than a burst less one, times the
@@ -1156,8 +1217,10 @@ impl HeldRoom {
     /// between its two, or as one of them, can be new.)
     fn within_rate(&self, writer: Account, at_ms: u64, every_ms: u64) -> bool {
         let every = i128::from(rate_interval(every_ms).max(1));
-        let stands = self.wrote.range((writer, FIRST)..=(writer, RoomKey::LAST));
+        let its = || (writer, FIRST)..=(writer, RoomKey::LAST);
+        let stands = self.wrote.range(its()).chain(self.own.range(its()));
         let mut dates: Vec<u64> = stands.map(|(_, key)| key.at_ms).collect();
+        dates.sort_unstable();
         let place = dates.partition_point(|date| *date <= at_ms);
         dates.insert(place, at_ms);
         let level = |k: usize| i128::from(dates[k]) - k as i128 * every;
@@ -1328,8 +1391,9 @@ impl HeldRoom {
             (Judged::Accepted(taken), Ok(id)) => (taken, id),
         };
         let key = RoomKey::of(&line.line, id);
-        let mark = self.marked.get(&id).copied();
-        if taken_back || mark.is_some_and(|mark| mark.time() >= key.time()) {
+        let marks = [false, true].map(|own| self.marked.get(&(id, own)).copied());
+        let marks = marks.into_iter().flatten();
+        if taken_back || marks.clone().any(|mark| mark.time() >= key.time()) {
             return Outcome::Left(Why::TakenBack);
         }
         if self.edge.is_some_and(|edge| key <= edge) {
@@ -1365,7 +1429,7 @@ impl HeldRoom {
             self.raise_edge(oldest, writes);
         }
         // (A delete dated before its line took back nothing: its mark goes.)
-        if let Some(mark) = mark {
+        for mark in marks {
             self.remove_mark(&mark, writes);
         }
         let end = line_end(&line.line, by.timer);
@@ -1407,8 +1471,8 @@ impl HeldRoom {
             Pin(Pinned),
             /// The slot of the line it takes back.
             Slot(RoomKey),
-            /// The mark it makes, and the one it takes the place of.
-            Mark(RoomKey, Option<RoomKey>),
+            /// The mark it makes, and those it takes the place of.
+            Mark(RoomKey, [Option<RoomKey>; 2]),
         }
         let change = match &note.note.what {
             RoomNoteWhat::Pin(_) => {
@@ -1443,15 +1507,34 @@ impl HeldRoom {
                             tick,
                             id: *line,
                         };
-                        let held = self.marked.get(line).copied();
+                        // Each set keeps its own note of a line: of two
+                        // of one kind, the newer.
+                        let own = own_delete(note);
+                        let held = self.marked.get(&(*line, own)).copied();
                         let holds = held.and_then(|held| self.marks.get(&held));
                         if holds.is_some_and(|(_, held, of)| !newer(of, held)) {
                             return Outcome::Left(Why::Older);
                         }
-                        if held.is_none() && !self.mark_fits(&key) {
+                        // (Two notes of one line that are dated alike, one
+                        // of each kind, have one place: the one by a right
+                        // has it.)
+                        let other = self.marked.get(&(*line, !own)).copied();
+                        let other = other.filter(|other| *other == key);
+                        if own && other.is_some() {
+                            return Outcome::Left(Why::Older);
+                        }
+                        let writer = own.then_some(author);
+                        if held.is_none() && !self.mark_fits(&key, writer) {
                             return Outcome::Left(Why::BeyondKept);
                         }
-                        Change::Mark(key, held)
+                        // In an answer, a member's own is held to its
+                        // writer's rate by its own date.
+                        let history = taken.arrival == Arrival::History;
+                        let more = own && held.is_none() && history;
+                        if more && !self.within_rate(author, at_ms, by.every_ms) {
+                            return Outcome::Left(Why::PastRate);
+                        }
+                        Change::Mark(key, [held, other])
                     }
                 }
             }
@@ -1484,7 +1567,7 @@ impl HeldRoom {
                 }
             }
             Change::Mark(key, held) => {
-                if let Some(held) = held {
+                for held in held.into_iter().flatten() {
                     self.remove_mark(&held, writes);
                 }
                 self.put_mark(key, id, note.clone(), writes);
@@ -1555,7 +1638,13 @@ impl HeldRoom {
     // ------------------------------------------------- what a page reads
 
     fn known(&self, id: &Id) -> bool {
-        self.ids.contains_key(id) || self.marked.contains_key(id)
+        self.ids.contains_key(id) || self.marks_of(id).next().is_some()
+    }
+
+    /// The marks that name the line `id`: at most one of each set.
+    fn marks_of(&self, id: &Id) -> impl Iterator<Item = &(u32, Id, RoomNote)> {
+        let both = self.marked.range((*id, false)..=(*id, true));
+        both.filter_map(|(_, key)| self.marks.get(key))
     }
 
     /// Every slot, the oldest first: its place; its line, if it is one
@@ -2106,8 +2195,7 @@ impl HeldRoom {
                 Some((_, Slot::Gone(note_id, note))) => giving.note(*note_id, note),
                 Some((_, Slot::Ended)) => {}
                 None => {
-                    let mark = self.marked.get(id).and_then(|key| self.marks.get(key));
-                    if let Some((_, note_id, note)) = mark {
+                    for (_, note_id, note) in self.marks_of(id) {
                         giving.note(*note_id, note);
                     }
                 }
@@ -2378,6 +2466,21 @@ impl HeldRoom {
             more,
         }
     }
+}
+
+/// Whether a delete note is A MEMBER'S OWN: it shows its author to be the
+/// author of the line it names (the id of the line that the note's
+/// author signed as those 32 bytes is the id it names). Every other
+/// delete that the judge accepted was made by a right.
+fn own_delete(note: &RoomNote) -> bool {
+    let RoomNoteWhat::Delete(RoomDelete {
+        id,
+        signed: Some(signed),
+    }) = &note.note.what
+    else {
+        return false;
+    };
+    room_line_id_of(note.note.author, signed) == *id
 }
 
 /// A note's place among the notes: its time, and then the id handed in

@@ -230,6 +230,22 @@ impl Device {
     fn count(&self, kind: &str) -> usize {
         self.kinds().split(' ').filter(|of| *of == kind).count()
     }
+
+    /// The marks in the store: how many say who signed the line they
+    /// name (a member's own, as these tests write them), and how many do
+    /// not (by a right).
+    fn marks(&self) -> (usize, usize) {
+        let signed = |row: &RoomRow| match &row.what {
+            RoomRowWhat::Mark(mark) => match &mark.note.note.what {
+                RoomNoteWhat::Delete(delete) => Some(delete.signed.is_some()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let own = self.store.values().filter_map(signed);
+        let own = own.filter(|own| *own).count();
+        (self.count("mark") - own, own)
+    }
 }
 
 /// The tests' own generator: the same numbers every run.
@@ -531,10 +547,11 @@ fn a_member_at_full_rate_sending_only_deletes_of_ids_nobody_holds_pushes_out_no_
         device.line(&l, &reads(&alice, 0), History, NOW);
     }
     let before = (device.shown(NOW), device.room.earlier(3, NOW, WAIT));
-    // Two a second for 150 seconds, each of a line that the member "wrote": 32 bytes of its choosing give an id.
+    // One a second for 300 seconds, which is its rate, each of a line that the member "wrote": 32 bytes of
+    // its choosing give an id. Every one is taken and passed on.
     let mut now = NOW;
     for n in 0..300u32 {
-        now += S / 2;
+        now += S;
         let mut signed = [0; 32];
         signed[..4].copy_from_slice(&n.to_le_bytes());
         let what = RoomDelete {
@@ -542,9 +559,10 @@ fn a_member_at_full_rate_sending_only_deletes_of_ids_nobody_holds_pushes_out_no_
             signed: Some(signed),
         };
         let delete = note(&mallory, now, RoomNoteWhat::Delete(what));
-        device.note(&delete, &reads(&mallory, 0), Live, now);
+        assert_eq!(device.note(&delete, &reads(&mallory, 0), Live, now), (KEPT, true), "{n}");
     }
-    // A page reads what it read; and of all those deletes the value knows as many as it keeps of anything.
+    // A page reads what it read; and of all those deletes the value keeps as many as its set of members' own
+    // marks holds: each put out the one before the last four.
     assert_eq!(
         (device.shown(now), device.room.earlier(3, now, WAIT)),
         before
@@ -1082,13 +1100,16 @@ fn the_value_made_again_from_the_rows_written_is_the_value() {
                 device.room.rows(),
                 "seed {seed}, step {step}"
             );
-            // EVERY BOUND HOLDS, whatever came: slots, marks, and the numbers the rows have.
+            // EVERY BOUND HOLDS, whatever came: slots, the marks of each
+            // set, and the numbers the rows have.
             let slots = device.count("line") + device.count("gone") + device.count("ended");
             let highest = *device.store.keys().last().unwrap();
+            let (by_right, own) = device.marks();
             assert!(
                 slots <= keep as usize
-                    && device.count("mark") <= keep as usize
-                    && highest <= 2 * keep,
+                    && by_right <= keep as usize
+                    && own <= keep as usize
+                    && highest <= 3 * keep,
                 "seed {seed}, step {step}: {}",
                 device.kinds()
             );
@@ -4191,22 +4212,24 @@ fn only_an_answer_to_an_ask_that_is_open_is_taken_and_once_of_each_peer() {
     assert_eq!(device.shown(NOW), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 }
 
-/// MARKS ARE BOUNDED, AND THE OLDEST LEAVES. A delete of a line that the
-/// device does not hold is kept as a mark, so that the line stays out if
-/// it comes. A member's own delete is believed for any 32 bytes, so a
-/// member can make marks for lines that never were, one a note. They
-/// push out no line and no slot; they do push out the oldest marks.
+/// THERE ARE TWO SETS OF MARKS. A delete of a line that the device does
+/// not hold is kept as a mark, so that the line stays out if it comes. A
+/// member's own delete is believed for any 32 bytes, so a member makes
+/// marks of lines that never were, one a note. They push out no line and
+/// no slot, AND NO MARK MADE BY A RIGHT: those are a set of their own.
+/// Of the members' set a writer's note puts out THAT WRITER'S oldest;
+/// only a writer with none there puts out the oldest of all. (Once there
+/// was one set, and the oldest mark of all left for any newer one.)
 ///
-/// KNOWN LIMIT, said plainly: once as many newer marks have come as the
-/// room keeps, a mark is gone, and its line is taken again IF A PEER
-/// STILL GIVES IT AS A LINE (one that never took the delete). What
-/// bounds it: a mark leaves only for a newer one of a full set (as many
-/// as the room keeps slots, 2,000 by default), each costs its writer
-/// its rate live, and a device that held the line when it was taken back
-/// keeps a slot for it, not a mark, and never gives the line again.
+/// KNOWN LIMIT, said plainly: a mark made by a right leaves for as many
+/// newer notes BY A RIGHT as the room keeps, and its line is then taken
+/// again IF A PEER STILL GIVES IT AS A LINE (one that never took the
+/// delete). A device that held the line when it was taken back keeps a
+/// slot for it, not a mark, and never gives the line again.
 #[test]
-fn a_mark_leaves_only_for_as_many_newer_ones_as_the_room_keeps_and_no_line_leaves_for_a_mark() {
-    let (alice, mallory, carol) = (who(1), who(2), who(3));
+fn no_members_note_puts_out_a_mark_made_by_a_right_and_a_member_puts_out_its_own() {
+    let (alice, mallory, carol, dave) = (who(1), who(2), who(3), who(4));
+    let (a, m, c, d) = (alice.account, mallory.account, carol.account, dave.account);
     let admin = reads(&carol, RIGHT_DELETE);
     let mut device = Device::new(4, false);
     // Two lines are held, and a line of alice's that is not held was taken back by an administrator.
@@ -4216,22 +4239,167 @@ fn a_mark_leaves_only_for_as_many_newer_ones_as_the_room_keeps_and_no_line_leave
     let gone = line(&alice, 3, THEN + 3 * S, &[]);
     let taken_back = delete(&carol, THEN + 4 * S, id(&gone));
     assert_eq!(device.note(&taken_back, &admin, History, NOW), (KEPT, false));
-    // Three deletes by mallory of lines of its own that never were: the set of four marks is full, the true
-    // mark stands, and the line stays out.
-    let never = |n: u16| own_delete(&mallory, THEN + (10 + n as u64) * S, &line(&mallory, 900 + n, THEN, &[]));
-    for n in 1..=3 {
-        assert_eq!(device.note(&never(n), &reads(&mallory, 0), History, NOW), (KEPT, false));
+    // The marks a device holds: the second each note is dated at, and its author.
+    let marks = |device: &Device| -> Vec<(u64, Account)> {
+        let of = |row: RoomRow| match row.what {
+            RoomRowWhat::Mark(mark) => Some(((mark.key.at_ms - THEN) / S, mark.note.note.author)),
+            _ => None,
+        };
+        let mut marks: Vec<(u64, Account)> = device.stored().into_iter().filter_map(of).collect();
+        marks.sort();
+        marks
+    };
+    // A member's delete of a line of its own that never was, dated `at` seconds in.
+    let never = |who: &Who, at: u64| own_delete(who, THEN + at * S, &line(who, 900 + at as u16, THEN, &[]));
+    let own = |device: &mut Device, who: &Who, at: u64| {
+        device.note(&never(who, at), &reads(who, 0), History, NOW)
+    };
+    // One of dave's and three of mallory's: the members' set of four is full.
+    assert_eq!(own(&mut device, &dave, 10), (KEPT, false));
+    for at in 11..=13 {
+        assert_eq!(own(&mut device, &mallory, at), (KEPT, false));
     }
+    assert_eq!(marks(&device), [(4, c), (10, d), (11, m), (12, m), (13, m)]);
+    // FORTY MORE of mallory's, each newer than the last: each puts out mallory's own oldest. The
+    // administrator's mark stands, and so does dave's, though it is the oldest of the members' set.
+    for at in 14..=53 {
+        assert_eq!(own(&mut device, &mallory, at), (KEPT, false));
+    }
+    assert_eq!(marks(&device), [(4, c), (10, d), (51, m), (52, m), (53, m)]);
+    // The line that was taken back stays out, and no line left for a mark.
     assert_eq!(device.line(&gone, &reads(&alice, 0), History, NOW), left(Why::TakenBack));
-    // A fourth: the oldest mark, the true one, leaves for it. No line left: the page is as it was.
-    assert_eq!(device.note(&never(4), &reads(&mallory, 0), History, NOW), (KEPT, false));
     assert_eq!(device.shown(NOW), [1, 2]);
-    // THE LIMIT: the line is taken again from a peer that still gives it; and the delete, given again, takes
-    // it back again.
+    // A WRITER WITH NO MARK THERE puts out the oldest of the members' set: alice's note, dave's mark.
+    assert_eq!(own(&mut device, &alice, 60), (KEPT, false));
+    assert_eq!(marks(&device), [(4, c), (51, m), (52, m), (53, m), (60, a)]);
+    // One of mallory's that is older than its own oldest would leave as it comes: it is not kept.
+    assert_eq!(own(&mut device, &mallory, 20), left(Why::BeyondKept));
+    // EACH SET KEEPS ITS OWN NOTE OF A LINE. mallory wrote a line and took it back, and an administrator took
+    // it back too: one mark in each set. mallory's later notes put out its own mark of that line and never
+    // the administrator's, so the line stays out.
+    let hers = line(&mallory, 70, THEN + 70 * S, &[]);
+    let (by_right, her_own) = (
+        delete(&carol, THEN + 71 * S, id(&hers)),
+        own_delete(&mallory, THEN + 72 * S, &hers),
+    );
+    assert_eq!(device.note(&her_own, &reads(&mallory, 0), History, NOW), (KEPT, false));
+    assert_eq!(device.note(&by_right, &admin, History, NOW), (KEPT, false));
+    assert_eq!(
+        marks(&device),
+        [(4, c), (52, m), (53, m), (60, a), (71, c), (72, m)]
+    );
+    for at in 73..=76 {
+        assert_eq!(own(&mut device, &mallory, at), (KEPT, false));
+    }
+    assert_eq!(
+        marks(&device),
+        [(4, c), (60, a), (71, c), (74, m), (75, m), (76, m)]
+    );
+    assert_eq!(device.line(&hers, &reads(&mallory, 0), History, NOW), left(Why::TakenBack));
+    // THE LIMIT: a mark made by a right leaves for as many newer notes BY A RIGHT as the room keeps. Then its
+    // line is taken again from a peer that still gives it; and the delete, given again, takes it back again.
+    for at in 80..=83u64 {
+        let other = delete(&carol, THEN + at * S, [at as u8; 16]);
+        assert_eq!(device.note(&other, &admin, History, NOW), (KEPT, false));
+    }
+    assert_eq!(
+        marks(&device),
+        [(60, a), (74, m), (75, m), (76, m), (80, c), (81, c), (82, c), (83, c)]
+    );
     assert_eq!(device.line(&gone, &reads(&alice, 0), History, NOW), (KEPT, false));
     assert_eq!(device.shown(NOW), [1, 2, 3]);
     assert_eq!(device.note(&taken_back, &admin, History, NOW), (KEPT, false));
     assert_eq!(device.shown(NOW), [1, 2]);
+}
+
+/// THE CASE THAT WAS FOUND. An administrator took back thirty lines, and
+/// a device that came later holds those deletes as marks. A member that
+/// is asked in a round answers every ask with 65 deletes of its own, of
+/// lines that never were, for as long as the round asks it: 62 answers,
+/// 4,030 notes. They fill the members' set and put out one another.
+/// Every mark of the administrator stands, and each line it took back
+/// is still refused. (Once the marks were one set, and such answers put
+/// every other mark out: the lines came back from any peer that still
+/// gave them.)
+#[test]
+fn a_member_that_answers_a_round_with_made_up_deletes_puts_out_no_administrators_mark() {
+    let (alice, mallory, carol) = (who(1), who(2), who(3));
+    let admin = reads(&carol, RIGHT_DELETE);
+    let mut device = Device::new(64, false);
+    let removed: Vec<RoomLine> = (1..=30u16)
+        .map(|n| line(&alice, n, THEN + n as u64 * S, &[]))
+        .collect();
+    for (n, line) in removed.iter().enumerate() {
+        let gone = delete(&carol, THEN + (100 + n as u64) * S, id(line));
+        assert_eq!(device.note(&gone, &admin, History, NOW), (KEPT, false));
+    }
+    // The notes of an answer are a second apart, as fast as their writer's rate allows by their dates, the
+    // newest just under where the ask ends.
+    let mut next = device.room.ask_notes(1);
+    let mut answers = 0;
+    while let Some(ask) = next.take().filter(|_| answers < 200) {
+        let before = ask.range.unwrap().before.at_ms.min(NOW);
+        let notes = (1..=MAX_ANSWER_NOTES as u64)
+            .map(|n| made_up(&mallory, before - n * S, 0, true))
+            .collect();
+        let answer = RoomAnswer {
+            notes,
+            whole: false,
+            ..nothing(false)
+        };
+        next = device.noted(&ask, &answer, 0).1;
+        answers += 1;
+    }
+    assert_eq!((answers, device.count("mark")), (62, 64 + 30));
+    for line in &removed {
+        assert_eq!(device.line(line, &reads(&alice, 0), History, NOW), left(Why::TakenBack));
+    }
+}
+
+/// A MEMBER'S OWN DELETES THAT COME IN AN ANSWER ARE HELD TO ITS RATE BY
+/// THEIR OWN DATES, as its lines are and counted with them. Live each
+/// costs its writer its rate as it arrives; in an answer they arrive
+/// when their giver likes, freshly signed, and no clock holds them. So
+/// of one writer no more stand in a stretch of time than it could have
+/// written there.
+#[test]
+fn a_members_own_deletes_in_an_answer_are_held_to_its_rate_by_their_dates() {
+    let (mallory, carol) = (who(2), who(3));
+    let count = |took: &[Outcome], what: Outcome| took.iter().filter(|became| **became == what).count();
+    let answered = |notes: Vec<RoomNote>| {
+        let mut device = Device::new(128, false);
+        let ask = device.room.ask_notes(1).unwrap();
+        let full = RoomAnswer {
+            notes,
+            whole: false,
+            ..nothing(false)
+        };
+        let took = device.noted(&ask, &full, 0).0;
+        (device, took)
+    };
+    let each = |note: &dyn Fn(u64) -> RoomNote| (1..=MAX_ANSWER_NOTES as u64).map(note).collect::<Vec<RoomNote>>();
+    // AN ANSWER'S WORTH, a millisecond apart: ten are a burst, and no more stand in that stretch.
+    let (mut device, took) = answered(each(&|n| made_up(&mallory, NOW - n, 0, true)));
+    assert_eq!(
+        (
+            count(&took, KEPT),
+            count(&took, Outcome::Left(Why::PastRate)),
+            device.count("mark")
+        ),
+        (10, 55, 10)
+    );
+    // A LINE of that writer dated in the same stretch counts with them: it is past the rate too.
+    let dense = line(&mallory, 1, NOW - 30, &[]);
+    assert_eq!(
+        device.line(&dense, &reads(&mallory, 0), History, NOW),
+        left(Why::PastRate)
+    );
+    // A SECOND APART, as its rate allows, all 65 are taken.
+    let (_, took) = answered(each(&|n| made_up(&mallory, NOW - n * S, 0, true)));
+    assert_eq!(count(&took, KEPT), MAX_ANSWER_NOTES);
+    // NOTES BY A RIGHT are not counted so: 65 of an administrator's, a millisecond apart, are all kept.
+    let (_, took) = answered(each(&|n| delete(&carol, NOW - n, [n as u8; 16])));
+    assert_eq!(count(&took, KEPT), MAX_ANSWER_NOTES);
 }
 
 // ----------------------------------- what the chain's log does not reach
