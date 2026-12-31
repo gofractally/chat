@@ -5,8 +5,10 @@
 //! `send` and `ack` (the same bounds, the same refusals, the same events to
 //! the same readers), and answers the three queries the plugin makes as its
 //! host would (GraphQL text in, the JSON of a GraphQL answer out). That
-//! the REAL service answers these texts in this shape is a chain test
-//! (`service/src/tests.rs`).
+//! the REAL service answers these texts in this shape is held by files
+//! (`rust/chat-wire/vectors`): the plugin's `answers` reads them in its
+//! own tests, and the service's chain tests hold the query service's
+//! answers to them.
 //!
 //! A DEVICE ([`Peer`]) is one instance of the plugin with a host of its own
 //! ([`Host`]: the persistent tables, the subscription, the transactions it

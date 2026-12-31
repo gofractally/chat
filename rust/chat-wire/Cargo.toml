@@ -11,4 +11,3 @@ crate-type = ["rlib"]
 [dependencies]
 psio = "*"
 event_wire = "*"
-serde_json = "*"

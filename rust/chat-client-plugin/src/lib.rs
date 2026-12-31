@@ -2,8 +2,7 @@
 //!
 //! The app's whole client side, the same bytes under any client.
 //!
-//! - `chat_wire::answers`: the one module of query text and answer
-//!   parsing. It is the wire crate's, which the service's tests use too.
+//! - [`answers`]: the one module of query text and answer parsing.
 //! - [`badge`]: what waits for the person, for the app's icon: the count and the notices.
 //! - [`store`]: the sealed tables on the device.
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
@@ -18,6 +17,7 @@
 pub use chat_client_api as api;
 use chat_client_api::statement;
 
+pub mod answers;
 pub mod badge;
 pub mod carrier;
 pub mod direct;

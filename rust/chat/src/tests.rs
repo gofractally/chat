@@ -1720,241 +1720,87 @@ fn an_inbox_and_its_events_give_the_inbox_again(chain: psibase::Chain) -> Outcom
     Ok(())
 }
 
-// ------------------------------------------------- the client plugin's queries
+// ------------------------------------- what a client asks and reads, by files
 
-/// The one module of query text and answer reading, which the client
-/// plugin asks and reads by: the library's, by its name. (The plugin
-/// itself imports its host and cannot be linked here.)
-use chat_wire::answers;
-
-/// A text of the plugin's, asked as its host asks it (GraphQL text,
-/// compiled, the pql answer written as a GraphQL response's JSON): the
-/// answer's bytes, for the plugin's own readers.
-fn plugin_asks(chain: &Chain, user: AccountNumber, query: &str) -> Vec<u8> {
-    serde_json::to_vec(&ask(chain, Some(user), query)).unwrap()
+/// A FILE OF WHAT A CLIENT ASKS AND IS ANSWERED (`rust/chat-wire/vectors`,
+/// test data): the text, as the client plugin writes it, and the answer
+/// that the query service gives to it for the small state the file names.
+/// The plugin's own tests hold each text to the one the plugin writes and
+/// read each answer with the plugin's readers; the test below holds the
+/// real query service's answers to the same files. So what the service
+/// answers is what the plugin reads, and neither side's tests are built
+/// from the other's code: the service is built from no reader of JSON.
+fn vector(file: &str) -> (String, serde_json::Value) {
+    let file: serde_json::Value = serde_json::from_str(file).expect("a vector file is JSON");
+    let query = file["query"].as_str().expect("a vector file says its query");
+    assert!(file["answer"].is_object(), "a vector file says its answer");
+    (query.to_string(), file["answer"].clone())
 }
 
-/// Every query text the client plugin sends is answered by the real query
-/// service, and the plugin's readers take the answers: the key directory
-/// (in the order asked, none for an account without keys), the inbox a
-/// page at a time by its cursor (60 mails: 50 and 10), one mail by its id,
-/// and the subscription's query. What is refused is a failure in the
-/// service's words, not an empty answer.
+/// A mail of a file, at the chain's own time: it was sent at `sent`, and
+/// is kept for as long as the file says. (The time of a block is the
+/// chain's, which no file can say. Nothing else of a file is changed.)
+fn sent_at(mail: &mut serde_json::Value, sent: u32) {
+    let kept = number(&mail["expires"]) - number(&mail["sent"]);
+    mail["sent"] = sent.into();
+    mail["expires"] = (u64::from(sent) + kept).into();
+}
+
+/// What the client plugin asks, the real query service answers AS THE
+/// FILES SAY: the key rows, who exists, a page of an inbox with its
+/// bodies, the page after a cursor without them, one mail, a mail that
+/// is not there, a refusal, and what a subscription asks. Each answer is
+/// held to its file whole, as JSON values (asked as the plugin's host
+/// asks: the text compiled, the pql answer written as a GraphQL
+/// response), but for the times of the two mails and the number of the
+/// head block, which are the chain's.
 #[psibase::test_case(packages("Chat"))]
-fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
-    chain: psibase::Chain,
-) -> Outcome {
+fn what_a_client_asks_is_answered_as_the_files_say(chain: psibase::Chain) -> Outcome {
+    // THE STATE the files name: alice, bob and carol set their keys once; mallory has an account and no keys;
+    // the first two mails of the chain are bob's, one from alice and one from carol, each kept the default time.
     let [alice, bob, carol, _mallory] = people(&chain)?;
+    let first = now(&chain);
+    assert_eq!(send(&chain, alice, &[bob], 0, b"sealed one")?, 1);
+    let second = now(&chain);
+    assert_eq!(send(&chain, carol, &[bob], 0, b"sealed two")?, 2);
+    let held = |user: AccountNumber, said: &serde_json::Value, query: &str, file: &str| {
+        assert_eq!(&ask(&chain, Some(user), query), said, "{file}");
+    };
 
-    // The key directory.
-    let names = [
-        "bob".to_string(),
-        "mallory".to_string(),
-        "alice".to_string(),
-    ];
-    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&names))).unwrap();
-    assert_eq!(rows.len(), 3);
-    assert_eq!(
-        rows[0],
-        Some(answers::KeyRow {
-            account: "bob".into(),
-            version: 1,
-            enc_key: key(1),
-            sign_key: key(11)
-        })
-    );
-    assert_eq!(rows[1], None);
-    assert_eq!(
-        rows[2],
-        Some(answers::KeyRow {
-            account: "alice".into(),
-            version: 1,
-            enc_key: key(0),
-            sign_key: key(10)
-        })
-    );
-    Wrapper::push_from(&chain, bob)
-        .setKeys(1, key(4), key(14))
-        .get()?;
-    let rows =
-        answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&names[..1]))).unwrap();
-    assert_eq!(
-        rows,
-        [Some(answers::KeyRow {
-            account: "bob".into(),
-            version: 2,
-            enc_key: key(4),
-            sign_key: key(14)
-        })]
-    );
-    // The most one question names.
-    let many: Vec<String> = (0..answers::MAX_KEYS)
-        .map(|n| {
-            if n == 7 {
-                "carol".to_string()
-            } else {
-                format!("nobody{n}")
-            }
-        })
-        .collect();
-    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&many))).unwrap();
-    assert_eq!(rows.iter().filter(|row| row.is_some()).count(), 1);
-    assert_eq!(rows[7].as_ref().unwrap().account, "carol");
+    // The key directory, and who exists.
+    let (query, said) = vector(include_str!("../../chat-wire/vectors/keys-of.json"));
+    held(alice, &said, &query, "keys-of.json");
+    let (query, said) = vector(include_str!("../../chat-wire/vectors/accounts-of.json"));
+    held(alice, &said, &query, "accounts-of.json");
 
-    // Who exists, and who has keys: an account that never opened Chat, one that did, and a name nobody has.
-    let asked = [
-        "bob".to_string(),
-        "mallory".to_string(),
-        "nobody".to_string(),
-        "chat".to_string(),
-    ];
-    let known =
-        answers::read_accounts(&plugin_asks(&chain, alice, &answers::accounts_of(&asked))).unwrap();
-    assert_eq!(
-        known,
-        [
-            answers::Known {
-                account: "bob".into(),
-                exists: true,
-                keys: Some(answers::KeyRow {
-                    account: "bob".into(),
-                    version: 2,
-                    enc_key: key(4),
-                    sign_key: key(14)
-                })
-            },
-            answers::Known {
-                account: "mallory".into(),
-                exists: true,
-                keys: None
-            },
-            answers::Known {
-                account: "nobody".into(),
-                exists: false,
-                keys: None
-            },
-            answers::Known {
-                account: "chat".into(),
-                exists: true,
-                keys: None
-            },
-        ]
-    );
-    assert_eq!(
-        answers::read_accounts(&plugin_asks(&chain, alice, &answers::accounts_of(&many)))
-            .unwrap()
-            .iter()
-            .filter(|known| known.exists)
-            .count(),
-        1
-    );
+    // The inbox: a page with its bodies, and the page after a cursor without them.
+    let (query, mut said) = vector(include_str!("../../chat-wire/vectors/inbox.json"));
+    let mails = said["data"]["inbox"]["edges"].as_array_mut().unwrap();
+    assert_eq!(mails.len(), 2);
+    sent_at(&mut mails[0]["node"], first);
+    sent_at(&mut mails[1]["node"], second);
+    held(bob, &said, &query, "inbox.json");
+    let (query, mut said) = vector(include_str!("../../chat-wire/vectors/inbox-after.json"));
+    sent_at(&mut said["data"]["inbox"]["edges"][0]["node"], second);
+    held(bob, &said, &query, "inbox-after.json");
+    // Somebody else's inbox: refused, in these words, and no page.
+    let (query, said) = vector(include_str!("../../chat-wire/vectors/inbox-refused.json"));
+    held(carol, &said, &query, "inbox-refused.json");
 
-    // 60 mails for bob, one of them too large for an event.
-    let mut sent = Vec::new();
-    for n in 0..60u32 {
-        let body = if n == 3 {
-            vec![7u8; EVENT_INLINE_BODY + 1]
-        } else {
-            format!("mail {n}").into_bytes()
-        };
-        let from = if n % 2 == 0 { alice } else { carol };
-        sent.push((send(&chain, from, &[bob], 0, &body)?, from, body));
-        if n % 10 == 9 {
-            chain.start_block();
-        }
-    }
+    // One mail by its id (what the plugin asks when an event came without its body); and one that is not there.
+    let (query, mut said) = vector(include_str!("../../chat-wire/vectors/mail.json"));
+    sent_at(&mut said["data"]["mail"], first);
+    held(bob, &said, &query, "mail.json");
+    let (query, said) = vector(include_str!("../../chat-wire/vectors/mail-none.json"));
+    held(bob, &said, &query, "mail-none.json");
 
-    // The inbox, as the plugin reads it at start: a page, and the page after its end.
-    let first = answers::read_inbox(&plugin_asks(
-        &chain,
-        bob,
-        &answers::inbox("bob", None, true),
-    ))
-    .unwrap();
-    assert_eq!(
-        (first.mails.len(), first.more),
-        (answers::INBOX_PAGE as usize, true)
-    );
-    let second = answers::read_inbox(&plugin_asks(
-        &chain,
-        bob,
-        &answers::inbox("bob", first.end.as_deref(), true),
-    ))
-    .unwrap();
-    assert_eq!((second.mails.len(), second.more), (10, false));
-    let all: Vec<&answers::MailRow> = first.mails.iter().chain(&second.mails).collect();
-    for (row, (id, from, body)) in all.iter().zip(&sent) {
-        assert_eq!(
-            (row.id, row.from.as_str(), &row.body, row.size as usize),
-            (*id, from.to_string().as_str(), body, body.len())
-        );
-        assert!(row.expires > row.sent);
-    }
-    // Without the bodies: the same mails.
-    let heads = answers::read_inbox(&plugin_asks(
-        &chain,
-        bob,
-        &answers::inbox("bob", None, false),
-    ))
-    .unwrap();
-    assert_eq!(
-        heads.mails.iter().map(|row| row.id).collect::<Vec<_>>(),
-        first.mails.iter().map(|row| row.id).collect::<Vec<_>>()
-    );
-    assert!(heads
-        .mails
-        .iter()
-        .all(|row| row.body.is_empty() && row.size > 0));
-    assert_eq!(heads.end, first.end);
-    // An empty inbox is a page with nothing after it.
-    let none = answers::read_inbox(&plugin_asks(
-        &chain,
-        carol,
-        &answers::inbox("carol", None, true),
-    ))
-    .unwrap();
-    assert_eq!((none.mails.len(), none.more), (0, false));
-
-    // One mail by its id (what the plugin asks when an event came without its body).
-    let (id, from, body) = &sent[3];
-    let large = answers::read_mail(&plugin_asks(&chain, bob, &answers::mail("bob", *id)))
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (large.id, large.from, &large.body),
-        (*id, from.to_string(), body)
-    );
-    Wrapper::push_from(&chain, bob).ack(vec![*id]).get()?;
-    assert_eq!(
-        answers::read_mail(&plugin_asks(&chain, bob, &answers::mail("bob", *id))).unwrap(),
-        None
-    );
-    let left = answers::read_inbox(&plugin_asks(
-        &chain,
-        bob,
-        &answers::inbox("bob", None, false),
-    ))
-    .unwrap();
-    assert!(left.mails.iter().all(|row| row.id != *id) && left.mails.len() == 50 && left.more);
-
-    // Somebody else's inbox: refused, and the reader says so (not an empty page).
-    let refused = answers::read_inbox(&plugin_asks(
-        &chain,
-        carol,
-        &answers::inbox("bob", None, true),
-    ));
-    assert!(refused.is_err(), "{refused:?}");
-    assert!(answers::read_mail(&plugin_asks(
-        &chain,
-        carol,
-        &answers::mail("bob", sent[0].0)
-    ))
-    .is_err());
-
-    // What a subscription asks.
-    assert!(
-        answers::data(&plugin_asks(&chain, bob, answers::PULSE)).unwrap()["headBlock"].is_number()
-    );
+    // What a subscription asks: the head block's number, which is the chain's.
+    let (query, mut said) = vector(include_str!("../../chat-wire/vectors/pulse.json"));
+    let reply = ask(&chain, Some(bob), &query);
+    let block = number(&reply["data"]["headBlock"]);
+    assert!(block > 0);
+    said["data"]["headBlock"] = block.into();
+    assert_eq!(reply, said, "pulse.json");
     Ok(())
 }
 

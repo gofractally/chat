@@ -14,7 +14,7 @@
 //! is asked. Vault's app statements are part of accepting or sealing a private
 //! message, so they are serialized with that message's state change.
 
-use chat_wire::answers::{self, KeyRow, Known};
+use crate::answers::{self, KeyRow, Known};
 use crate::carrier::{self, Carried, Route};
 use crate::direct;
 use crate::rand;
