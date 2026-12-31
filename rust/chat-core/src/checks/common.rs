@@ -11,14 +11,15 @@ use chat_core::wire::{
 };
 use chat_core::Id;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 pub const CHAIN: &[u8] = b"chat test chain";
 
 pub struct Who {
     pub account: Account,
     pub version: u32,
-    pub id: Identity,
+    pub id: Arc<Identity>,
 }
 
 impl Who {
@@ -27,12 +28,26 @@ impl Who {
     }
 }
 
+/// The identity of a seed on the chain of these tests, DERIVED ONCE and
+/// handed out again for the same seed. A derivation is two
+/// multiplications on the curve, more than the checking of one
+/// signature: a check that reads a writer's keys anew for every record
+/// it hands in spends more on that than on the records. (What is derived
+/// is a function of the seed alone: no check can tell the one handed out
+/// again from one derived anew.)
+pub fn identity(seed: &[u8; 32]) -> Arc<Identity> {
+    static DERIVED: Mutex<BTreeMap<[u8; 32], Arc<Identity>>> = Mutex::new(BTreeMap::new());
+    let mut derived = DERIVED.lock().unwrap_or_else(|failed| failed.into_inner());
+    let anew = || Arc::new(Identity::from_seed(seed, CHAIN));
+    derived.entry(*seed).or_insert_with(anew).clone()
+}
+
 /// A person: seed [n; 32], account 1000 + n, key version 1.
 pub fn who(n: u8) -> Who {
     Who {
         account: 1000 + n as u64,
         version: 1,
-        id: Identity::from_seed(&[n; 32], CHAIN),
+        id: identity(&[n; 32]),
     }
 }
 

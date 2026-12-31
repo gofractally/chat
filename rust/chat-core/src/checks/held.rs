@@ -20,7 +20,7 @@ use chat_core::room::{
 use chat_core::work::Work;
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
-use chat_core::{Id, Identity};
+use chat_core::Id;
 use common::*;
 use std::collections::BTreeMap;
 use Arrival::{History, Live};
@@ -1025,7 +1025,12 @@ fn a_line_that_was_held_and_taken_back_never_returns_whatever_comes_after() {
     let (alice, carol) = (who(1), who(3));
     let by = reads(&alice, 0);
     let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
-    let l = |n: u16| line(&alice, n, THEN + n as u64 * S, &[]);
+    // (Each line is signed once and handed out again: the same line comes many times here.)
+    let signed = std::cell::RefCell::new(BTreeMap::new());
+    let l = |n: u16| -> RoomLine {
+        let anew = || line(&alice, n, THEN + n as u64 * S, &[]);
+        signed.borrow_mut().entry(n).or_insert_with(anew).clone()
+    };
     let gone = own_delete(&alice, THEN + 500 * S, &l(100));
     for seed in 1..=40u64 {
         let mut draw = Draw(seed);
@@ -1421,7 +1426,7 @@ fn a_rate_is_kept_for_4096_writers_at_once_and_history_takes_no_place_there() {
         Who {
             account: 100_000 + n as u64,
             version: 1,
-            id: Identity::from_seed(&seed, CHAIN),
+            id: identity(&seed),
         }
     };
     // (The room keeps as many slots as any room does, which is fewer than the writers here. Every record of
