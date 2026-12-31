@@ -2,9 +2,13 @@
 //! expiry rules unchanged. Never give this demonstration signer an account seed.
 //! Only the room host may instantiate this module or access its memory.
 use chat_core::{
-    clear::{room_line_id, sign_room_line},
-    room::{judge_line, line_end, Arrival, Judged, Rate, Reception, Room, Standing},
+    clear::{room_line_id, room_line_work_of, sign_room_line},
+    keys::hash,
+    room::{
+        judge_line, line_end, Arrival, Judged, Rate, Reception, Room, Standing, Start, WorkAsked,
+    },
     wire::{RoomLine, RoomLineSigned, RoomName},
+    work::Work,
     Identity, PinnedKey,
 };
 use std::{cell::RefCell, fmt::Write};
@@ -66,7 +70,25 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
     if ttl == 0 {
         return None;
     }
+    let effort = u32::from(r.byte()?);
+    if effort > 8 {
+        return None;
+    }
+    let start = if effort == 0 {
+        None
+    } else {
+        let start = Start {
+            block: r.u32()?,
+            id: r.n()?,
+            made_ms: r.u64()?,
+        };
+        if start.block == 0 {
+            return None;
+        }
+        Some(start)
+    };
     if op == 1 {
+        let first = r.u64()?;
         let tick = u16::from_le_bytes(r.n()?);
         let nonce = r.n()?;
         let count = r.byte()?;
@@ -80,7 +102,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         if r.0.is_empty() || r.0.len() > MAX_BODY {
             return None;
         }
-        let line = RoomLineSigned {
+        let mut line = RoomLineSigned {
             room: name,
             author,
             author_version,
@@ -89,11 +111,25 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
             at_ms: now,
             tick,
             expire: ttl,
-            text: tag + &text(r.0),
+            text: tag + &text(&hash(r.0)),
             ..Default::default()
         };
+        if let Some(anchor) = start {
+            line.work.block = anchor.block;
+            let of = room_line_work_of(&line).ok()?;
+            // Let the host yield and check revocation between bounded batches.
+            let Some(nonce) = Work::new(&anchor.id).find(&of, effort, first, 8) else {
+                return Some(vec![0]);
+            };
+            line.work.nonce = nonce;
+        }
+        let mut packet = line.work.block.to_le_bytes().to_vec();
         let signed = KEY.with(|k| sign_room_line(k.borrow().as_ref()?, line).ok())?;
-        return Some(psio::to_pssz(&signed));
+        let bytes = psio::to_pssz(&signed);
+        packet.extend(u16::try_from(bytes.len()).ok()?.to_le_bytes());
+        packet.extend(bytes);
+        packet.extend(r.0);
+        return Some(packet);
     }
     if op != 2 {
         return None;
@@ -109,16 +145,23 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
     let flags = r.byte()?;
     let joined_ms = r.u64()?;
     let wait_ms = r.u64()?;
-    let signed: RoomLine = psio::from_pssz(r.0).ok()?;
+    let block = r.u32()?;
+    let len = u16::from_le_bytes(r.n()?) as usize;
+    let (bytes, body) = r.0.split_at_checked(len)?;
+    if body.is_empty() || body.len() > MAX_BODY {
+        return None;
+    }
+    let signed: RoomLine = psio::from_pssz(bytes).ok()?;
     let line = &signed.line;
     if line.expire == 0
         || line.expire > ttl
         || line.reaction != 0
         || line.reply_to.is_some()
         || line.image.is_some()
-        || line.work.block != 0
-        || line.work.nonce != 0
-        || psio::to_pssz(&signed) != r.0
+        || line.work.block != block
+        || (effort == 0 && (block != 0 || line.work.nonce != 0))
+        || psio::to_pssz(&signed) != bytes
+        || line.text != tag + &text(&hash(body))
     {
         return None;
     }
@@ -129,7 +172,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
             wait_ms,
             timer: ttl,
             every_ms,
-            work: Default::default(),
+            work: WorkAsked { effort, start },
         },
         key: &key,
         replaced_ms: None,
@@ -156,14 +199,6 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
     let Judged::Accepted(_) = judge_line(&signed, &at) else {
         return None;
     };
-    let encoded = line.text.strip_prefix(&tag)?;
-    if !encoded.is_ascii()
-        || encoded.is_empty()
-        || encoded.len() > 2 * MAX_BODY
-        || encoded.len() % 2 != 0
-    {
-        return None;
-    }
     let mut out = room_line_id(line).ok()?.to_vec();
     out.extend(now.saturating_add(every_ms).to_le_bytes());
     out.extend(line_end(line, ttl)?.to_le_bytes());
@@ -173,9 +208,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
     for p in &line.parents {
         out.extend(p);
     }
-    for i in (0..encoded.len()).step_by(2) {
-        out.push(u8::from_str_radix(&encoded[i..i + 2], 16).ok()?);
-    }
+    out.extend(body);
     Some(out)
 }
 #[no_mangle]
@@ -205,9 +238,10 @@ fn signed_bytes_require_scope_membership_and_freshness() {
     hdr.extend(1u32.to_le_bytes());
     hdr.extend(1000u64.to_le_bytes());
     hdr.extend(15u32.to_le_bytes());
+    hdr.push(0);
     let mut make = vec![1];
     make.extend(&hdr);
-    make.extend([0; 19]);
+    make.extend([0; 27]);
     make.extend([0, 34, 255]);
     let frame = run(&make).unwrap();
     let mut check = vec![2];

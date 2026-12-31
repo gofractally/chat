@@ -41,6 +41,12 @@ async function main() {
           grant: (app, ref) => app === 'sketch' && ref.room === 'studio',
           policy: () => ({
             revision: 1,
+            work: 2,
+            start: () => ({
+              block: 10,
+              id: new Uint8Array(32).fill(42),
+              madeMs: Date.now() - 1000,
+            }),
             ttl: 60,
             keep: 40,
             every: 1000,

@@ -2,7 +2,7 @@
 
 A Chat host can carry multiple application streams on a single room's existing WebRTC connections. Each stream has its own signed messages, parents, retention, member interval, aggregate rate and repair requests. A drawing app can share ink and pointer movement independently. No app-specific rules are in the transport.
 
-This is an importable prototype on top of the [public room core](https://github.com/gofractally/chat/tree/9ea74be873104ffed70cef866e76aab36186318d). No core files, tables or installed plugin entry points changed. The [integration requests](CORE-REQUESTS.md) describe what production Chat still needs.
+This is an importable prototype on top of the [public room core](https://github.com/gofractally/chat/tree/aea78872ac901ea131118a8e7951492cd4fe5088). No core files, tables or installed plugin entry points changed. The [integration requests](CORE-REQUESTS.md) describe what production Chat still needs.
 
 ## Ownership
 
@@ -27,9 +27,9 @@ TTL is in seconds in the policy. The optional publication lifetime is in whole s
 
 ## What is signed
 
-`judge.rs` calls Chat's existing line signing, ID, validation and expiry functions. A binary frame carries the signed line on a separate data channel. Its synthetic room and body commit to the chain, room instance, room name, protocol owner and name, major version and policy revision. Temporary hex encoding in the signed body limits a payload to 960 bytes. These lines never enter text chat. The 960 byte transport constraint has no bearing on transaction claims. All admitted peers can read a stream. Use a separate direct protocol for sensitive data.
+`judge.rs` calls Chat's existing line signing, ID, validation and expiry functions. A binary frame carries the signed line on a separate data channel. Its synthetic room and body commit to the chain, room instance, room name, protocol owner and name, major version and policy revision. Wire version 2 carries a little-endian u32 block hint, a u16 PSSZ line length, the signed line and up to 960 unmodified payload bytes. The signed text commits to the scope and payload hashes. The receiver verifies the hint against the signed block. These lines never enter text chat. The 960 byte transport constraint has no bearing on transaction claims. All admitted peers can read a stream. Use a separate direct protocol for sensitive data.
 
-The checked-in Wasm is built with the core pinned by this branch. The adapter rejects policies that require proof of work until core support lands. The page host is a testing boundary. An installed host must own both credentials and caller authentication.
+The checked-in Wasm is built with the core pinned by this branch. Set `work` to 1–8 leading zero bits for a bounded test policy. The host supplies `start(block?)`, returning the latest final block for publication or that exact final block for verification as `{ block, id: Uint8Array(32), madeMs }`. An unavailable anchor prevents publishing and acceptance. The host mines in batches of eight tries with a yield between batches and rechecks access before relay. Chat core checks work for live and history traffic. Zero disables work. Effort is fixed for a policy revision. The page host is a testing boundary. An installed host must own both credentials and caller authentication.
 
 ## Reproduce
 
