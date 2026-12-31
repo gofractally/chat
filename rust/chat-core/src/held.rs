@@ -408,16 +408,19 @@ use std::collections::{BTreeMap, BTreeSet};
 /// caller that read "for now", or for the room a record names and not
 /// the one it came in for, is told so and is not believed.
 ///
-/// THE KEY ROW IS THE CHAIN'S CURRENT ONE. For a line that comes live the
-/// caller hands in the row the chain has now, never one it kept from
-/// before: a key that was replaced because it leaked then signs nothing
-/// that is taken (the judge refuses a line that names another version
-/// than the row's). HISTORY the same: the chain keeps one row an account,
-/// so a line signed under an earlier version cannot be checked by a
-/// device that comes after the key was replaced, and is not taken there
-/// ([`Why::UnknownWriter`] or the judge's "another version"). Devices
-/// that took it before keep it. Said plainly: replacing a chat key cuts
-/// newcomers off from that account's earlier lines.
+/// THE KEY ROW IS THE ONE OF THE VERSION THE RECORD NAMES, as the chain
+/// has it NOW: the keys in force, or an earlier version that the chain
+/// keeps (the newest eight in all), and then `replaced_ms` says when the
+/// next version was set. The caller reads it anew for what comes live,
+/// never from what it kept: under keys that were replaced the judge
+/// takes nothing live and nothing dated from the replacement on
+/// (`crate::room`), so a key that was replaced because it leaked signs
+/// nothing new that is taken. What its account signed before stands for
+/// a device that comes later as it did for those that were there. A
+/// VERSION THE CHAIN KEEPS NO LONGER is not handed in: the caller says
+/// [`Reads::NoKey`], and the record is refused and done with. Said
+/// plainly: after an account set new keys eight times, newcomers are
+/// cut off from what it signed under the first.
 ///
 /// ONE RECORD AT A TIME. A writer's rates are read, judged by and written
 /// inside one call of [`HeldRoom::take_line`] or [`HeldRoom::take_note`],
@@ -430,6 +433,9 @@ pub struct Writer {
     pub room: RoomName,
     pub at_ms: u64,
     pub key: PinnedKey,
+    /// When that version of the keys was replaced, in milliseconds;
+    /// none: it is the one in force (`crate::room::Reception`).
+    pub replaced_ms: Option<u64>,
     pub standing: Standing,
     pub admins_only: bool,
     pub wait_ms: u64,
@@ -483,8 +489,8 @@ pub enum Why {
     /// history ([`Reads::BeyondReach`]).
     Unchecked,
     /// In an answer, by a writer the chain does not have: there is no key
-    /// row of the version the record names ([`Reads::NoKey`]). Refused,
-    /// and done with.
+    /// row of the version the record names, or the chain keeps that
+    /// version no longer ([`Reads::NoKey`]). Refused, and done with.
     NoKey,
     /// What the caller read of the writer was read for another room or
     /// for another date than the record's ([`Writer`]): nothing was
@@ -508,7 +514,9 @@ pub enum Reads {
     /// never a guess, and never "unknown means held".
     BeyondReach,
     /// THE CHAIN HAS NO SUCH WRITER: no key row of the version the record
-    /// names. The caller read, and there is nothing to read again: the
+    /// names. The account has none, or the version is one the chain
+    /// keeps no longer (it keeps the newest eight), or one it does not
+    /// have. The caller read, and there is nothing to read again: the
     /// record is refused and the answer is counted ([`Why::NoKey`]).
     NoKey,
 }
@@ -1202,6 +1210,7 @@ impl HeldRoom {
                 work: by.work,
             },
             key: &by.key,
+            replaced_ms: by.replaced_ms,
             standing: by.standing,
             arrival,
             now_ms,

@@ -252,6 +252,7 @@ fn reception(key: &PinnedKey) -> Reception<'_> {
             work: Default::default(),
         },
         key,
+        replaced_ms: None,
         standing: member(),
         arrival: Arrival::Live,
         now_ms: NOW,
@@ -1048,6 +1049,50 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
 }
 
 #[test]
+fn under_keys_that_were_replaced_only_history_dated_before_the_replacement_is_taken() {
+    let alice = who(1);
+    let key = alice.pin();
+    // A line, a delete of it by its author and a pin, all signed under one version of alice's keys and dated
+    // alike.
+    let written = NOW - 5;
+    let good = line(&alice, written);
+    let delete = note_at(&alice, written, takes_back_own(&good));
+    let pin = note_at(&alice, written, RoomNoteWhat::Pin(Some(MESSAGE)));
+    let at = |replaced_ms: Option<u64>, arrival: Arrival| Reception {
+        replaced_ms,
+        arrival,
+        standing: Standing {
+            rights: RIGHT_PIN,
+            ..member()
+        },
+        ..reception(&key)
+    };
+    let all = |at: &Reception| {
+        [
+            judge_line(&good, at),
+            judge_note(&delete, at),
+            judge_note(&pin, at),
+        ]
+    };
+    let replaced = [Judged::Dropped(Dropped::KeyReplaced); 3];
+    // THE KEYS IN FORCE: taken as it comes live, and as history.
+    assert!(all(&at(None, Arrival::Live)).iter().all(Judged::passed_on));
+    assert!(all(&at(None, Arrival::History)).iter().all(Judged::accepted));
+    // REPLACED AFTER IT WAS WRITTEN: it is taken as history, by a device that comes later ...
+    for when in [written + 1, NOW, NOW + 60_000] {
+        assert!(all(&at(Some(when), Arrival::History)).iter().all(Judged::accepted));
+        // ... and never as it comes live: under keys that were replaced nothing is written now.
+        assert_eq!(all(&at(Some(when), Arrival::Live)), replaced);
+    }
+    // DATED AT OR AFTER THE REPLACEMENT: it is not taken, however it comes. (Whoever holds a key that was
+    // replaced signs nothing new with it.)
+    for when in [written, written - 1, 0] {
+        assert_eq!(all(&at(Some(when), Arrival::History)), replaced);
+        assert_eq!(all(&at(Some(when), Arrival::Live)), replaced);
+    }
+}
+
+#[test]
 fn a_note_by_a_right_stands_by_the_seat_at_its_date_unless_its_author_is_banned_now() {
     let alice = who(1);
     let key = alice.pin();
@@ -1588,7 +1633,8 @@ fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
 // --------------------------------------- the order of the reasons, and more
 
 /// Everything wrong at once with a line that is its author's: its id seen,
-/// another room, a removed author who is no member either, written before
+/// under keys that were replaced, another room, a banned author who is no
+/// member either, written before
 /// the wait was over, only administrators write, dated too far back, past
 /// the room's timer, faster than the rate, and without the work the room
 /// asks for.
@@ -1606,6 +1652,7 @@ fn all_wrong(key: &PinnedKey) -> Reception<'_> {
             },
         },
         key,
+        replaced_ms: Some(0),
         standing: Standing {
             member: false,
             joined_ms: NOW,
@@ -1632,8 +1679,9 @@ fn of_several_reasons_a_line_is_dropped_for_the_first_in_one_order() {
     let (key, other) = (alice.pin(), bob.pin());
     let good = line(&alice, NOW);
     // Each step mends the one thing the step before was dropped for, and nothing else.
-    let mends: [(Dropped, fn(&mut Reception)); 10] = [
+    let mends: [(Dropped, fn(&mut Reception)); 11] = [
         (Dropped::Seen, |at| at.seen = false),
+        (Dropped::KeyReplaced, |at| at.replaced_ms = None),
         (Dropped::OtherRoom, |at| at.room.name = named(ROOM)),
         (Dropped::Removed, |at| at.standing.removed = false),
         (Dropped::NotMember, |at| at.standing.member = true),
@@ -1675,6 +1723,8 @@ fn of_several_reasons_a_line_is_dropped_for_the_first_in_one_order() {
         seen: false,
         ..all_wrong(&key)
     };
+    assert_eq!(judge_note(&pin, &at), Judged::Dropped(Dropped::KeyReplaced));
+    at.replaced_ms = None;
     at.room.name = named(ROOM);
     (at.standing.removed, at.standing.member) = (false, true);
     assert_eq!(judge_note(&pin, &at), Judged::Dropped(Dropped::Waiting));

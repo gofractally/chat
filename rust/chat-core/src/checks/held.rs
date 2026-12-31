@@ -56,6 +56,7 @@ fn reads(who: &Who, rights: u32) -> Writer {
         room: lobby().clone(),
         at_ms: 0,
         key: who.pin(),
+        replaced_ms: None,
         standing: Standing {
             member: true,
             joined_ms: 0,
@@ -2738,8 +2739,9 @@ fn more_notes_than_an_answer_holds_are_asked_on_of_the_peer_that_gave_them_until
 }
 
 /// What an administrator took back stays out for a device that comes
-/// later, whatever became of the administrator's membership since; and
-/// when the administrator is banned, its notes are void there.
+/// later, whatever became of the administrator's membership since, and
+/// after it set new chat keys; and when the administrator is banned,
+/// its notes are void there.
 #[test]
 fn what_an_administrator_took_back_stays_out_for_a_newcomer_unless_the_administrator_is_banned_now() {
     let carol = who(3);
@@ -2755,20 +2757,13 @@ fn what_an_administrator_took_back_stays_out_for_a_newcomer_unless_the_administr
         assert_eq!(peer.note(&gone, &admin, History, NOW).0, Outcome::Kept);
     }
     // A NEWCOMER asks the first peer for the notes and then the other for the lines. Of the administrator it
-    // is told its seat at each note's date, and of its membership what the chain says NOW.
-    let came = |now: fn(Standing) -> Standing, wait_ms: u64| {
+    // is told its seat at each note's date, and of its membership and its keys what the chain says NOW.
+    let came = |now: fn(Writer) -> Writer| {
         let mut device = Device::new(16, false);
         let read = move |author: Account, version: u32, at_ms: u64, block: u32| {
             let by = everyone(author, version, at_ms, block)?;
             let its = author == who(3).account;
-            Some(match its {
-                true => Writer {
-                    standing: now(by.standing),
-                    wait_ms,
-                    ..by
-                },
-                false => by,
-            })
+            Some(if its { now(by) } else { by })
         };
         let ask = device.room.ask_notes(1).unwrap();
         let answer = peer.room.answer(&ask, 0, NOW, WAIT).unwrap();
@@ -2781,25 +2776,50 @@ fn what_an_administrator_took_back_stays_out_for_a_newcomer_unless_the_administr
     };
     let stands = (vec![Outcome::Kept; 2], vec![1, 3, 5]);
     // IT LEFT the room.
-    let left = |standing: Standing| Standing {
-        member: false,
-        ..standing
+    let left = |by: Writer| Writer {
+        standing: Standing {
+            member: false,
+            ..by.standing
+        },
+        ..by
     };
-    assert_eq!(came(left, 0), stands);
+    assert_eq!(came(left), stands);
     // It left, and joined again after it wrote them, in a room with a wait.
-    let back = |standing: Standing| Standing {
-        joined_ms: NOW,
-        ..standing
+    let back = |by: Writer| Writer {
+        standing: Standing {
+            joined_ms: NOW,
+            ..by.standing
+        },
+        wait_ms: 60_000,
+        ..by
     };
-    assert_eq!(came(back, 60_000), stands);
+    assert_eq!(came(back), stands);
+    // IT SET NEW CHAT KEYS after it wrote them: the chain keeps the version they name, and says when it was
+    // replaced.
+    let new_keys = |by: Writer| Writer {
+        replaced_ms: Some(THEN + 10 * S),
+        ..by
+    };
+    assert_eq!(came(new_keys), stands);
+    // (Replaced between the two: the delete dated after the replacement was not written by the keys' owner as
+    // far as anybody can tell, and the fourth line is a line there. The newest note is the answer's first.)
+    let between = |by: Writer| Writer {
+        replaced_ms: Some(THEN + 3 * S),
+        ..by
+    };
+    let one = vec![Outcome::Dropped(Dropped::KeyReplaced), Outcome::Kept];
+    assert_eq!(came(between), (one, vec![1, 3, 4, 5]));
     // IT IS BANNED NOW: its notes are void for the newcomer, and the lines it took back are lines again there.
-    let banned = |standing: Standing| Standing {
-        member: false,
-        removed: true,
-        ..standing
+    let banned = |by: Writer| Writer {
+        standing: Standing {
+            member: false,
+            removed: true,
+            ..by.standing
+        },
+        ..by
     };
     let void = vec![Outcome::Dropped(Dropped::Removed); 2];
-    assert_eq!(came(banned, 0), (void, vec![1, 2, 3, 4, 5]));
+    assert_eq!(came(banned), (void, vec![1, 2, 3, 4, 5]));
 }
 
 #[test]

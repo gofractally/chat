@@ -69,6 +69,20 @@
 //! of its own with no right to delete), are its author's as a member
 //! now.
 //!
+//! THE KEY ROW IS THE ONE OF THE VERSION THE RECORD NAMES. The chain
+//! keeps an account's earlier chat keys beside the ones in force, and
+//! says when each was replaced; the caller hands in the keys of the
+//! version a line or a note names, and that time if they are in force
+//! no longer ([`Reception::replaced_ms`]). So what an account signed
+//! before it set new keys is checked by a device that comes later as it
+//! was by those that were there. UNDER KEYS THAT WERE REPLACED NOTHING
+//! NEW IS TAKEN ([`Dropped::KeyReplaced`]): nothing that comes live, and
+//! nothing dated at or after the replacement. A key that was replaced
+//! because it leaked writes nothing from then on; whoever holds it can
+//! still sign what is dated before, which is held to all that history
+//! is held to. A version the chain keeps no longer is not handed in at
+//! all: the caller refuses the record itself.
+//!
 //! THE ID IS COMPUTED. No line and no note carries an id: it is the first
 //! 16 bytes of a digest of its author and of what its author signed
 //! (`crate::clear::room_line_id`, `room_note_id`). `seen`, `reply_to`,
@@ -258,6 +272,10 @@ pub struct Reception<'a> {
     /// The writer's key row, read from the chain, at the version the line
     /// names.
     pub key: &'a PinnedKey,
+    /// When those keys were replaced by the next version, in
+    /// milliseconds (the time of the block that set it); none: they are
+    /// the keys in force. See the module.
+    pub replaced_ms: Option<u64>,
     pub standing: Standing,
     pub arrival: Arrival,
     /// The receiver's time.
@@ -282,6 +300,10 @@ pub enum Dropped {
     /// Not its author's: malformed, another account's, another version of
     /// the key row than the one handed in, or the signature.
     Unsigned(ClearError),
+    /// Signed under keys that its author has replaced, and not history
+    /// from before that: it came live, or is dated at or after the time
+    /// the next version was set.
+    KeyReplaced,
     /// Signed for another room than the one it came in.
     OtherRoom,
     /// Its author is banned from the room.
@@ -386,6 +408,12 @@ fn judged(
         return Err(Dropped::Seen);
     }
     signed().map_err(Dropped::Unsigned)?;
+    let live = at.arrival == Arrival::Live;
+    // UNDER KEYS THAT WERE REPLACED nothing new is taken: nothing live,
+    // and nothing dated from the replacement on.
+    if at.replaced_ms.is_some_and(|replaced| live || at_ms >= replaced) {
+        return Err(Dropped::KeyReplaced);
+    }
     if room != at.room.name {
         return Err(Dropped::OtherRoom);
     }
@@ -409,7 +437,6 @@ fn judged(
         return Err(Dropped::AdminsOnly);
     }
     let by_right = by_right?;
-    let live = at.arrival == Arrival::Live;
     if at_ms > at.now_ms.saturating_add(ROOM_LIVE_WINDOW_MS)
         || (live && at_ms.saturating_add(ROOM_LIVE_WINDOW_MS) < at.now_ms)
     {
@@ -485,7 +512,8 @@ fn said<T>(judged: Result<T, Dropped>, taken: impl FnOnce(&T) -> Accepted) -> Ju
 /// Judges a line of a public room that reached this device.
 ///
 /// Accepted: its id was not seen; it is its author's, by the key handed in;
-/// it is signed for this room; its author is a member, was not removed,
+/// that key is in force, or the line is history from before it was
+/// replaced; it is signed for this room; its author is a member, is not banned,
 /// joined at least the room's wait before it wrote, and is an administrator
 /// where only they write; it is not dated later than the receiver's time
 /// and the window; live, it is not dated earlier; it is not at or past its

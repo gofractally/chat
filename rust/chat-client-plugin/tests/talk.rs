@@ -13,6 +13,7 @@ use chat_core::room::{Dropped, Earlier, Start, WorkAsked, RIGHT_DELETE, RIGHT_PI
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
 use chat_core::{Id, Identity};
+use chat_wire::keys::KeyRow;
 use chat_wire::policy::{By, Policy, Seat, Settings, POLICY_DAY_MS};
 use common::{account, seed, Peer, World, Writing, CHAIN_ID};
 use std::future::Future;
@@ -40,13 +41,35 @@ fn policy() -> Policy {
     Policy::new(0, account("dave"))
 }
 
+/// Version `version` of `user`'s chat keys as a key row says them, set
+/// at `set_at`. (The people of these tests have one chat identity each:
+/// which version a record names is what its signer wrote into it.)
+fn key_row(user: &str, version: u32, set_at: u32) -> KeyRow {
+    let keys = identity(user).pinned(account(user), version);
+    KeyRow {
+        version,
+        enc_key: keys.enc.to_vec(),
+        sign_key: keys.sign.to_vec(),
+        set_at,
+    }
+}
+
+/// What the chain keeps of `user`'s keys: version 1, in force since
+/// long, and nothing before it.
+fn keys(user: &str) -> talk::Keys<'static> {
+    talk::Keys {
+        in_force: Box::leak(Box::new(key_row(user, 1, 0))),
+        earlier: &[],
+    }
+}
+
 /// What the chain says of `room` and of `user` in it: a member since
 /// long, with a key row of version 1.
 fn chain<'a>(policy: &'a Policy, room: &'a RoomName, user: &str) -> talk::Chain<'a> {
     talk::Chain {
         room,
         policy,
-        key: Some(identity(user).pinned(account(user), 1)),
+        keys: Some(keys(user)),
         member: true,
         joined_s: 0,
         banned: false,
@@ -57,7 +80,7 @@ fn chain<'a>(policy: &'a Policy, room: &'a RoomName, user: &str) -> talk::Chain<
 /// What the judge is handed for a record of `user` in `room` dated
 /// `at_ms`, made where the plugin makes it.
 fn reads(user: &str, room: &RoomName, at_ms: u64) -> Writer {
-    match talk::reads(&chain(&policy(), room, user), account(user), at_ms) {
+    match talk::reads(&chain(&policy(), room, user), account(user), 1, at_ms) {
         Reads::Writer(by) => by,
         other => panic!("{other:?}"),
     }
@@ -495,22 +518,22 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
     let chain = talk::Chain {
         room: &lobby,
         policy: &policy,
-        key: Some(identity("alice").pinned(alice, 1)),
+        keys: Some(keys("alice")),
         member: true,
         joined_s: 1_700_000_000,
         banned: false,
         start: None,
     };
     // WHAT IS MADE SAYS WHAT IT IS FOR: the room of the rows, and the date asked for.
-    let Reads::Writer(by) = talk::reads(&chain, alice, made + 7) else {
+    let Reads::Writer(by) = talk::reads(&chain, alice, 1, made + 7) else {
         panic!("the log reaches that date")
     };
     assert_eq!((&by.room, by.at_ms), (&lobby, made + 7));
     // THE CHAIN HAS NO KEY ROW of the account: no such writer, whatever the date.
-    let keyless = talk::Chain { key: None, ..chain };
-    assert!(matches!(talk::reads(&keyless, alice, made + 7), Reads::NoKey));
-    assert!(matches!(talk::reads(&keyless, alice, made - 1), Reads::NoKey));
-    let at = |at_ms: u64| match talk::reads(&chain, alice, at_ms) {
+    let keyless = talk::Chain { keys: None, ..chain };
+    assert!(matches!(talk::reads(&keyless, alice, 1, made + 7), Reads::NoKey));
+    assert!(matches!(talk::reads(&keyless, alice, 1, made - 1), Reads::NoKey));
+    let at = |at_ms: u64| match talk::reads(&chain, alice, 1, at_ms) {
         Reads::Writer(by) => Some((
             by.admins_only,
             by.wait_ms,
@@ -542,19 +565,48 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         ]
     );
     // MEMBERSHIP IS READ NOW, whatever the record's date: a ban and a leaving hold at once.
-    let now = |chain: &talk::Chain| match talk::reads(chain, alice, made + 120_000) {
+    let now = |chain: &talk::Chain| match talk::reads(chain, alice, 1, made + 120_000) {
         Reads::Writer(by) => Some((by.standing.member, by.standing.removed, by.standing.joined_ms)),
         _ => None,
     };
     assert_eq!(now(&chain), Some((true, false, 1_700_000_000_000)));
     let banned = talk::Chain { banned: true, member: false, ..chain };
     assert_eq!(now(&banned), Some((false, true, 1_700_000_000_000)));
+    // THE KEYS ARE THOSE OF THE VERSION A RECORD NAMES. alice set new keys twice since: the chain keeps
+    // versions 1 and 2 beside version 3, which is in force. An earlier version says when it was replaced
+    // (when the next was set); a version the chain does not keep is no key row.
+    let made_s = (made / 1000) as u32;
+    let earlier = [key_row("alice", 1, 0), key_row("alice", 2, made_s + 300)];
+    let third = key_row("alice", 3, made_s + 900);
+    let thrice = talk::Chain {
+        keys: Some(talk::Keys {
+            in_force: &third,
+            earlier: &earlier,
+        }),
+        ..chain
+    };
+    let under = |version: u32| match talk::reads(&thrice, alice, version, made + 7) {
+        Reads::Writer(by) => {
+            assert_eq!(by.key, identity("alice").pinned(alice, version));
+            Some(by.replaced_ms)
+        }
+        Reads::NoKey => None,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        [under(3), under(2), under(1), under(0), under(4)],
+        [
+            Some(None),
+            Some(Some(made + 900_000)),
+            Some(Some(made + 300_000)),
+            None,
+            None
+        ]
+    );
     // THE HELD ROOM, handed that: alice's delete of another's line, dated into her time in the seat, is
     // taken by a device that comes after the seat was taken away; one dated after it is refused. (The
     // device comes and asks for the notes made since: the two are a peer's answer to that ask.)
     let world = World::new();
-    let device = world.member("bob");
-    assert!(opens(&device, &lobby, 16, false));
     let (in_seat, after) = (made + 150_000, made + 200_000);
     let note = |at_ms: u64, of: u8| {
         chat_core::clear::make_room_note(
@@ -571,34 +623,67 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         .unwrap()
     };
     let (kept, refused) = (note(in_seat, 1), note(after, 2));
-    let took = device.on({
+    // A device of `user` comes, and the chain says of alice NOW what `now` makes of this: a member, with
+    // the keys the two notes were signed under.
+    let comes = |user: &str, now: for<'a> fn(talk::Chain<'a>) -> talk::Chain<'a>| {
+        let device = world.member(user);
+        assert!(opens(&device, &lobby, 16, false));
         let (policy, name) = (policy.clone(), lobby.clone());
-        move |host| {
+        let notes = vec![kept.clone(), refused.clone()];
+        device.on(move |host| {
             host.run(async move {
-                let chain = talk::Chain {
+                let chain = now(talk::Chain {
                     room: &name,
                     policy: &policy,
-                    key: Some(identity("alice").pinned(alice, 1)),
+                    keys: Some(keys("alice")),
                     member: true,
                     joined_s: 0,
                     banned: false,
                     start: None,
-                };
+                });
                 let asks = talk::peer_came(&name, 0, 1, LATER, 64).await?;
                 let since = asks.iter().find(|ask| ask.most == 0).expect("the notes are asked for");
                 let answer = RoomAnswer {
                     room: name.clone(),
-                    notes: vec![kept, refused],
+                    notes,
                     lines: vec![],
                     whole: true,
                     start: false,
                 };
-                let read = |author, _version, at_ms, _block| talk::reads(&chain, author, at_ms);
+                let read = |author, version, at_ms, _block| talk::reads(&chain, author, version, at_ms);
                 Ok(talk::take_answer(since, &answer, 0, LATER, read).await?.notes)
             })
-        }
-    });
+        })
+    };
+    let took = comes("bob", |chain| chain);
     assert_eq!(took, Ok(vec![Outcome::Kept, Outcome::Dropped(Dropped::NoRight)]));
+    // A NOTE BY A RIGHT STANDS BY THE SEAT AT ITS DATE WHATEVER BECAME OF ITS AUTHOR SINCE. She left the
+    // room: her delete from her time in the seat stands; the other is a note of no member.
+    let took = comes("carol", |chain| talk::Chain { member: false, ..chain });
+    assert_eq!(took, Ok(vec![Outcome::Kept, Outcome::Dropped(Dropped::NotMember)]));
+    // She set new chat keys, after both notes: the chain keeps the version they name.
+    fn replaced(after_made_s: u32) -> talk::Keys<'static> {
+        let made_s = ((NOW - 3_600_000) / 1000) as u32;
+        talk::Keys {
+            in_force: Box::leak(Box::new(key_row("alice", 2, made_s + after_made_s))),
+            earlier: Box::leak(Box::new([key_row("alice", 1, 0)])),
+        }
+    }
+    let took = comes("dave", |chain| talk::Chain { keys: Some(replaced(300)), ..chain });
+    assert_eq!(took, Ok(vec![Outcome::Kept, Outcome::Dropped(Dropped::NoRight)]));
+    // She set them between the two: what is dated after the replacement is not hers, as far as anybody
+    // can tell.
+    let took = comes("erin", |chain| talk::Chain { keys: Some(replaced(175)), ..chain });
+    assert_eq!(took, Ok(vec![Outcome::Kept, Outcome::Dropped(Dropped::KeyReplaced)]));
+    // The chain keeps the version they name no longer: neither can be checked, and both are done with.
+    let took = comes("frank", |chain| talk::Chain {
+        keys: Some(talk::Keys { earlier: &[], ..replaced(300) }),
+        ..chain
+    });
+    assert_eq!(took, Ok(vec![Outcome::Left(Why::NoKey); 2]));
+    // UNLESS SHE IS BANNED NOW: every note of hers is void for a device that comes later.
+    let took = comes("grace", |chain| talk::Chain { banned: true, member: false, ..chain });
+    assert_eq!(took, Ok(vec![Outcome::Dropped(Dropped::Removed); 2]));
     // AFTER 64 MORE CHANGES (three hours apart, from a day later on: a room is changed no faster) the log
     // reaches her time in the seat no longer: her delete could not be checked.
     let mut later = policy.clone();
@@ -607,8 +692,8 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         later.set(at, Settings { timer_s: n, ..closed }, By::Creator).unwrap();
     }
     let chain = talk::Chain { policy: &later, ..chain };
-    assert!(matches!(talk::reads(&chain, alice, in_seat), Reads::BeyondReach));
-    assert!(matches!(talk::reads(&chain, alice, NOW), Reads::Writer(_)));
+    assert!(matches!(talk::reads(&chain, alice, 1, in_seat), Reads::BeyondReach));
+    assert!(matches!(talk::reads(&chain, alice, 1, NOW), Reads::Writer(_)));
     // THE EFFORT OF THE WORK is read for the record's date as the other settings are, and the block the
     // caller read for the line is handed on as it is.
     let mut asks = policy.clone();
@@ -619,7 +704,7 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         made_ms: made,
     };
     let chain = talk::Chain { policy: &asks, start: Some(block), ..chain };
-    let work = |at_ms: u64| match talk::reads(&chain, alice, at_ms) {
+    let work = |at_ms: u64| match talk::reads(&chain, alice, 1, at_ms) {
         Reads::Writer(by) => Some(by.work),
         _ => None,
     };
@@ -714,7 +799,7 @@ fn a_line_written_where_the_room_asks_for_work_carries_it() {
     // Another device: handed no block it takes nothing; handed the block the line names, it takes the line.
     let take = |line: &RoomLine, start: Option<Start>| {
         let (name, line, policy) = (lobby.clone(), line.clone(), asking.clone());
-        let read = talk::reads(&asked(&policy, &name, start), account("alice"), line.line.at_ms);
+        let read = talk::reads(&asked(&policy, &name, start), account("alice"), 1, line.line.at_ms);
         let Reads::Writer(by) = read else {
             panic!("{read:?}")
         };

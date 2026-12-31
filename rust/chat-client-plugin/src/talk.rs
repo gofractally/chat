@@ -50,9 +50,13 @@
 //! at the note's date is not asked for its author's membership now:
 //! only a ban voids it. `chat_core::room`.)
 //!
-//! THE KEY ROW HANDED IN IS THE CHAIN'S CURRENT ONE, read anew when a
-//! line names a newer version than the one a caller holds, and never an
-//! earlier one (`chat_core::held::Writer`).
+//! THE KEYS HANDED IN ARE THOSE OF THE VERSION A RECORD NAMES, as the
+//! chain has them now ([`Keys`]): the ones in force, or an earlier
+//! version that the chain keeps, with the time it was replaced; under
+//! such a one the judge takes only history from before that time. A
+//! version the chain keeps no longer, or does not have, is no key row:
+//! the record is refused (`chat_core::held::Writer`,
+//! `chat_wire::keys`).
 //!
 //! WORK. Where a room asks for work, the caller also reads the block a
 //! line names as what its work starts from, and hands it in
@@ -78,6 +82,7 @@ use chat_core::wire::{
 };
 use chat_core::work::Work;
 use chat_core::{Id, Identity};
+use chat_wire::keys::{named, KeyRow, Named};
 use chat_wire::policy::{Policy, Read as Stood};
 use psibase_client_plugin::{Batch, Error, Result};
 use std::cell::{Cell, RefCell};
@@ -355,7 +360,7 @@ pub async fn write_line(
     let identity = identity()?;
     let nonce = rand::bytes::<16>()?;
     let write = look(room, |held| held.to_write(now_ms)).await?;
-    let Reads::Writer(by) = reads(chain, author, write.at_ms) else {
+    let Reads::Writer(by) = reads(chain, author, author_version, write.at_ms) else {
         return Err(Error::new(
             "the chain does not say what holds for a line of this account written now",
         ));
@@ -576,9 +581,9 @@ pub struct Chain<'a> {
     pub room: &'a RoomName,
     /// The room's policy row, unpacked.
     pub policy: &'a Policy,
-    /// The account's key row: the one the chain has now. None: the chain
+    /// The account's key row as the chain has it now. None: the chain
     /// has no key row of that account.
-    pub key: Option<PinnedKey>,
+    pub keys: Option<Keys<'a>>,
     /// Whether the account is a member of the room now, and the time of
     /// the block in which it joined, in seconds.
     pub member: bool,
@@ -591,7 +596,31 @@ pub struct Chain<'a> {
     pub start: Option<Start>,
 }
 
-/// WHAT THE JUDGE IS HANDED for a record of `account` dated `at_ms`:
+/// An account's chat keys as its row on chain says them
+/// (`chat_wire::keys`).
+#[derive(Debug, Clone, Copy)]
+pub struct Keys<'a> {
+    /// The keys in force.
+    pub in_force: &'a KeyRow,
+    /// The versions before them that the row keeps, as it keeps them.
+    pub earlier: &'a [KeyRow],
+}
+
+/// The keys of one version as the judge takes them; none: what the row
+/// says is no pair of keys.
+fn pinned(account: Account, row: &KeyRow) -> Option<PinnedKey> {
+    Some(PinnedKey {
+        account,
+        version: row.version,
+        enc: row.enc_key.as_slice().try_into().ok()?,
+        sign: row.sign_key.as_slice().try_into().ok()?,
+    })
+}
+
+/// WHAT THE JUDGE IS HANDED for a record of `account` dated `at_ms`
+/// that names `version` of its author's keys: THE KEYS OF THAT VERSION,
+/// in force or earlier, and for an earlier one the time it was replaced
+/// (a version the chain keeps no longer, or does not have: no key row);
 /// membership and the ban as they are now (nothing more is taken of a
 /// writer that left or is banned; what the device holds of it already
 /// is dropped by [`wipe`], which the caller that reads the chain calls),
@@ -601,8 +630,16 @@ pub struct Chain<'a> {
 /// reaches: it could not be checked, and nothing is guessed. No key row:
 /// the chain has no such writer. The one place that turns the chain's
 /// rows into a [`Writer`], which says the room and the date it is for.
-pub fn reads(chain: &Chain, account: Account, at_ms: u64) -> Reads {
-    let Some(key) = chain.key else {
+pub fn reads(chain: &Chain, account: Account, version: u32, at_ms: u64) -> Reads {
+    let Some(keys) = chain.keys else {
+        return Reads::NoKey;
+    };
+    let (row, replaced_ms) = match named(version, keys.in_force, keys.earlier) {
+        Named::InForce => (keys.in_force, None),
+        Named::Earlier { row, replaced_at } => (row, Some(u64::from(replaced_at) * 1000)),
+        Named::Gone => return Reads::NoKey,
+    };
+    let Some(key) = pinned(account, row) else {
         return Reads::NoKey;
     };
     let Stood::Stood(stood) = chain.policy.at(account, at_ms) else {
@@ -612,6 +649,7 @@ pub fn reads(chain: &Chain, account: Account, at_ms: u64) -> Reads {
         room: chain.room.clone(),
         at_ms,
         key,
+        replaced_ms,
         standing: Standing {
             member: chain.member,
             joined_ms: u64::from(chain.joined_s) * 1000,

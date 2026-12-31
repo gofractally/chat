@@ -80,6 +80,7 @@ fn willing<'a>(room: &'a RoomName, key: &'a PinnedKey, now_ms: u64) -> Reception
             work: Default::default(),
         },
         key,
+        replaced_ms: None,
         standing: Standing {
             member: true,
             joined_ms: 0,
