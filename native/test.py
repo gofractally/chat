@@ -149,6 +149,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--chain", action="store_true", help="Run psitest service tests instead of host Rust tests")
     mode.add_argument("--plugin", action="store_true", help="Run the core and current plugin tests offline")
+    parser.add_argument("--only", action="append", choices=["chat-core", "chat-wire", "chat-client-plugin"],
+                        help="With --plugin: test this crate alone (may be given more than once)")
     parser.add_argument("--cargo-psibase", default="cargo-psibase", help="Path to the Cargo extension for --chain")
     parser.add_argument("--psitest", default="psitest", help="Path to psitest or psitest-rs for --chain")
     args = parser.parse_args()
@@ -169,8 +171,9 @@ def main():
                        "--target-dir", target, "--psitest", Path(tester).absolute()]
         else:
             workspace = plugin_sources(scratch, args.psibase, psio, not args.plugin)
-            command = ["cargo", "test", "--target-dir", target, "-p", "chat-core",
-                       "-p", "chat-wire", "-p", "chat-client-plugin"]
+            command = ["cargo", "test", "--target-dir", target]
+            for crate in (args.plugin and args.only) or ["chat-core", "chat-wire", "chat-client-plugin"]:
+                command += ["-p", crate]
             if args.plugin:
                 command.append("--offline")
             else:
