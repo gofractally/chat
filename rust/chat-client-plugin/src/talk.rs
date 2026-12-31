@@ -13,7 +13,14 @@
 //!   keeps and two. What one call says to write is written together, or
 //!   not at all ([`Batch`]).
 //! - MEMORY. A room that was read stays in memory; the store is what is
-//!   true. A CALL THAT CHANGED A ROOM IN MEMORY AND DID NOT SEE ITS
+//!   true. IT IS KEPT THERE BY WHOSE IT IS AND ITS NAME ([`Place`]): the
+//!   rows of a room are one account's, sealed under its seed, and a
+//!   room read for one account is never found by a call of another.
+//!   A CALL ASKS WHOSE IT IS WHEN ITS TURN HAS COME, not when it began:
+//!   where another account signed in while it waited, or the device was
+//!   locked, it is no call of the account that began it, and it reads
+//!   and changes nothing of that account's.
+//!   A CALL THAT CHANGED A ROOM IN MEMORY AND DID NOT SEE ITS
 //!   WRITE COME BACK forgets the room here, and the next call reads it
 //!   again from its rows: the write failed, or the call itself was
 //!   dropped where it waited (the runtime drops the task of a request
@@ -77,7 +84,7 @@ use crate::rand;
 use crate::store::{self, Talk};
 use chat_core::clear::{room_line_work_of, sign_room_line};
 use chat_core::held::{HeldRoom, Outcome, Reads, Writer, Writes};
-use chat_core::keys::PinnedKey;
+use chat_core::keys::{Key, PinnedKey};
 use chat_core::room::{Earlier, Standing, Start, WorkAsked};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
@@ -94,8 +101,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
+/// WHERE A ROOM STANDS IN MEMORY: under the chat signing key of the
+/// identity whose rows it was read from, and its name. (The key is the
+/// account's on this device for as long as its seed is; another account
+/// has another.)
+type Place = (Key, RoomName);
+
+fn place_of(identity: &Identity, room: &RoomName) -> Place {
+    (identity.public().sign, room.clone())
+}
+
 thread_local! {
-    static ROOMS: RefCell<BTreeMap<RoomName, HeldRoom>> = const { RefCell::new(BTreeMap::new()) };
+    static ROOMS: RefCell<BTreeMap<Place, HeldRoom>> = const { RefCell::new(BTreeMap::new()) };
     /// A call is changing a room, and the calls that wait for their turn.
     static CHANGING: Cell<bool> = const { Cell::new(false) };
     static WAITING: RefCell<VecDeque<Waker>> = const { RefCell::new(VecDeque::new()) };
@@ -204,27 +221,31 @@ fn none() -> Error {
 /// device keeps nothing of it. For the call whose turn it is: no row is
 /// read while another call writes.
 async fn load(identity: &Identity, room: &RoomName) -> Result<bool> {
-    if ROOMS.with(|rooms| rooms.borrow().contains_key(room)) {
+    let place = place_of(identity, room);
+    if ROOMS.with(|rooms| rooms.borrow().contains_key(&place)) {
         return Ok(true);
     }
     let Some(held) = read(identity, room).await? else {
         return Ok(false);
     };
-    ROOMS.with(|rooms| rooms.borrow_mut().insert(room.clone(), held));
+    ROOMS.with(|rooms| rooms.borrow_mut().insert(place, held));
     Ok(true)
 }
 
 /// Something read of a room, or changed in what it only remembers; none:
 /// the device keeps nothing of it.
 async fn look_if<R>(room: &RoomName, read: impl FnOnce(&mut HeldRoom) -> R) -> Result<Option<R>> {
-    let identity = identity()?;
-    if !ROOMS.with(|rooms| rooms.borrow().contains_key(room)) {
+    let mut place = place_of(&*identity()?, room);
+    if !ROOMS.with(|rooms| rooms.borrow().contains_key(&place)) {
         let _turn = Wait.await;
+        // (Whose call this is, is asked when its turn has come.)
+        let identity = identity()?;
+        place = place_of(&identity, room);
         if !load(&identity, room).await? {
             return Ok(None);
         }
     }
-    ROOMS.with(|rooms| Ok(rooms.borrow_mut().get_mut(room).map(read)))
+    ROOMS.with(|rooms| Ok(rooms.borrow_mut().get_mut(&place).map(read)))
 }
 
 /// The same of a room that the device keeps.
@@ -238,7 +259,7 @@ async fn look<R>(room: &RoomName, read: impl FnOnce(&mut HeldRoom) -> R) -> Resu
 /// room from memory: the next call reads it again from its rows, which
 /// are what is true.
 struct Ahead<'a> {
-    room: &'a RoomName,
+    place: &'a Place,
     written: bool,
 }
 
@@ -249,7 +270,7 @@ impl Drop for Ahead<'_> {
         }
         let _ = ROOMS.try_with(|rooms| {
             if let Ok(mut rooms) = rooms.try_borrow_mut() {
-                rooms.remove(self.room);
+                rooms.remove(self.place);
             }
         });
     }
@@ -259,20 +280,28 @@ impl Drop for Ahead<'_> {
 /// write is written before the call's answer is given. Unless the write
 /// came back, the room is forgotten from memory ([`Ahead`]) before the
 /// turn is given on.
+///
+/// WHOSE CALL IT IS, IS ASKED WHEN ITS TURN HAS COME. While it waited,
+/// another account may have signed in, or the device was locked: then
+/// it fails, or is that account's call, and nothing of the account that
+/// began it is read or written by it.
 async fn change<R>(room: &RoomName, call: impl FnOnce(&mut HeldRoom) -> (R, Writes)) -> Result<R> {
-    let identity = identity()?;
+    // (A device that is locked waits for no turn.)
+    identity()?;
     let _turn = Wait.await;
+    let identity = identity()?;
     if !load(&identity, room).await? {
         return Err(none());
     }
+    let place = place_of(&identity, room);
     // (Made after the turn, so dropped before it.)
     let mut ahead = Ahead {
-        room,
+        place: &place,
         written: false,
     };
     let (answer, writes) = ROOMS.with(|rooms| {
         let mut rooms = rooms.borrow_mut();
-        Ok::<_, Error>(call(rooms.get_mut(room).ok_or_else(none)?))
+        Ok::<_, Error>(call(rooms.get_mut(&place).ok_or_else(none)?))
     })?;
     write(&identity, room, writes).await?;
     ahead.written = true;
@@ -289,14 +318,15 @@ pub async fn open(room: &RoomName, keep: u32, made_here: bool) -> Result<bool> {
     if !room.is_name() {
         return Err(Error::new("that is no room's name"));
     }
-    let identity = identity()?;
+    identity()?;
     let _turn = Wait.await;
+    let identity = identity()?;
     if load(&identity, room).await? {
         return Ok(false);
     }
     let (held, writes) = HeldRoom::new(room.clone(), keep, made_here);
     write(&identity, room, writes).await?;
-    ROOMS.with(|rooms| rooms.borrow_mut().insert(room.clone(), held));
+    ROOMS.with(|rooms| rooms.borrow_mut().insert(place_of(&identity, room), held));
     Ok(true)
 }
 

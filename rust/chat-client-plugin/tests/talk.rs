@@ -1032,3 +1032,92 @@ fn a_call_dropped_while_it_waits_for_its_turn_holds_up_no_other_call() {
         ["line 1", "line 2", "line 3", "line 4"]
     );
 }
+
+// ------------------------------------------------ whose room, whose call
+
+/// A CALL THAT WAITED WHILE ANOTHER ACCOUNT SIGNED IN is no call of the
+/// account that began it. One call of alice's has the turn and waits for
+/// its write; a second waits for its turn. Bob signs in to the instance,
+/// and what alice opened is dropped. When the turn comes to the second
+/// call it asks whose it is, and finds no seed open: it fails, and reads
+/// and writes nothing of alice's. Bob opens his seed and the room, which
+/// is new to him and holds no line. (Once a call took its identity
+/// before it waited: it read alice's rows after bob had signed in, took
+/// its line in her name, and put her room back in memory, where bob's
+/// calls found it.)
+#[test]
+fn a_call_that_waited_for_its_turn_while_another_account_signed_in_reads_nothing_of_the_first() {
+    let world = World::new();
+    let (alice, lobby, lines) = two_kept(&world);
+    world.account("bob");
+    let (third, fourth) = (coming(&lines[2]), coming(&lines[3]));
+    let name = lobby.clone();
+    let (ended, opened, his, hers) = alice.on(move |host| {
+        let read = |host: &mut common::Host, name: &RoomName| {
+            let name = name.clone();
+            let page = host.run(async move { talk::page(&name, 0, LATER, WAIT).await });
+            page.map(|read| texts(&read))
+        };
+        host.writing = Writing::Held;
+        let first = host.begin_run(third.take());
+        let second = host.begin_run(fourth.take());
+        assert!(first.borrow().is_none() && second.borrow().is_none());
+        // BOB SIGNS IN. The host then applies the write it held, and the first call ends.
+        host.sign_in("bob");
+        host.writing = Writing::Done;
+        host.release_writes();
+        let ended = (first.borrow_mut().take(), second.borrow_mut().take());
+        // He opens his seed, and keeps the room from now on.
+        host.raw("unlock", psio::to_pssz(&(seed("bob"),))).unwrap();
+        let opened = host.run({
+            let name = name.clone();
+            async move { talk::open(&name, 16, false).await }
+        });
+        let his = read(host, &name);
+        // ALICE AGAIN, with her seed: her rows are what her calls wrote.
+        host.sign_in("alice");
+        host.raw("unlock", psio::to_pssz(&(seed("alice"),))).unwrap();
+        let hers = read(host, &name);
+        (ended, opened, his, hers)
+    });
+    // The first call's line is hers: its write was on its way. The second took nothing.
+    assert_eq!(ended.0, Some(Ok((Outcome::Kept, true))));
+    assert!(matches!(&ended.1, Some(Err(why)) if why.contains("locked")), "{:?}", ended.1);
+    assert_eq!((opened, his), (Ok(true), Ok(vec![])));
+    assert_eq!(hers.unwrap(), ["line 1", "line 2", "line 3"]);
+}
+
+/// A ROOM IN MEMORY IS ONE ACCOUNT'S. A call of alice's has its turn and
+/// reads the room from her rows; while the host answers the first of
+/// them, bob signs in. The call goes on to its end with the seed it began
+/// with, and the room it read stands in memory as hers. Bob finds nothing
+/// there: the room he opens is new, and holds no line. (Once a room stood
+/// in memory by its name alone: he was told that the room is kept
+/// already, no head was written for him, and he read her page.)
+#[test]
+fn a_room_read_for_one_account_is_no_room_of_the_account_that_signs_in() {
+    let world = World::new();
+    let (alice, lobby, _) = two_kept(&world);
+    world.account("bob");
+    // The plugin starts again: nothing of the room is in memory.
+    let alice = world.restart(alice);
+    let name = lobby.clone();
+    let (hers, opened, his) = alice.on(move |host| {
+        let read = |host: &mut common::Host, name: &RoomName| {
+            let name = name.clone();
+            let page = host.run(async move { talk::page(&name, 0, LATER, WAIT).await });
+            page.map(|read| texts(&read))
+        };
+        host.sign_in_at_read = Some("bob".to_string());
+        let hers = read(host, &name);
+        assert!(host.sign_in_at_read.is_none());
+        host.raw("unlock", psio::to_pssz(&(seed("bob"),))).unwrap();
+        let opened = host.run({
+            let name = name.clone();
+            async move { talk::open(&name, 16, false).await }
+        });
+        (hers, opened, read(host, &name))
+    });
+    assert_eq!(hers.unwrap(), ["line 1", "line 2"]);
+    assert_eq!((opened, his), (Ok(true), Ok(vec![])));
+}
