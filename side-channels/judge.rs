@@ -104,9 +104,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         enc: [0; 33],
         sign: r.n()?,
     };
-    let rate = Rate {
-        clear_at_ms: r.u64()?,
-    };
+    let next_live_ms = r.u64()?;
     let every_ms = r.u64()?;
     let flags = r.byte()?;
     let joined_ms = r.u64()?;
@@ -131,8 +129,10 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
             wait_ms,
             timer: ttl,
             every_ms,
+            work: Default::default(),
         },
         key: &key,
+        replaced_ms: None,
         standing: Standing {
             member: flags & 1 != 0,
             removed: flags & 2 != 0,
@@ -146,9 +146,14 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         },
         now_ms: now,
         seen: false,
-        rate,
+        rate: Rate::default(),
+        by_right: Rate::default(),
     };
-    let Judged::Accepted(next) = judge_line(&signed, &at) else {
+    // The side channel allows one live event per interval, without a burst.
+    if flags & 16 == 0 && now < next_live_ms {
+        return None;
+    }
+    let Judged::Accepted(_) = judge_line(&signed, &at) else {
         return None;
     };
     let encoded = line.text.strip_prefix(&tag)?;
@@ -160,7 +165,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = room_line_id(line).ok()?.to_vec();
-    out.extend(next.clear_at_ms.to_le_bytes());
+    out.extend(now.saturating_add(every_ms).to_le_bytes());
     out.extend(line_end(line, ttl)?.to_le_bytes());
     out.extend(line.at_ms.to_le_bytes());
     out.extend(line.tick.to_le_bytes());

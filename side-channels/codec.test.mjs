@@ -28,3 +28,24 @@ test('two isolated Chat signers enforce author, channel, policy, parents and exp
   line[line.length - 1] ^= 1
   assert.equal(check(), null)
 })
+
+test('a new core rate bucket still respects the stricter live spacing of a channel', async () => {
+  const a = await judge(module),
+    s = await hash('live'),
+    body = Uint8Array.of(2)
+  const line = a.sign(s, 1, 2, 10000, 0, 3, [], body)
+  const read = (at, history) =>
+    a.check(
+      s,
+      1,
+      { key: a.key, version: 2 },
+      at,
+      { ttl: 5, every: 1000 },
+      11000,
+      history,
+      line,
+    )
+  assert.equal(read(10999, false), null)
+  assert.equal(read(11000, false).rate, 12000)
+  assert.deepEqual(read(10999, true).bytes, body)
+})
