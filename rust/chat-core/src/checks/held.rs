@@ -5091,15 +5091,13 @@ fn where_what_lies_below_could_not_be_checked_the_page_is_told_so_and_the_peer_i
     let first = asker.room.ask(1, NOW, 2).unwrap();
     let under = |n: usize| Some(asks(&[], Some((None, k(&made, n))), 2));
     assert_eq!(round(&mut asker, &first), (vec![KEPT, not_member], under(5)));
-    // What lies below the floor, of every peer: lines 5 and 4, dropped. That peer gave nothing, and is asked
-    // under line 4.
-    let below = asker.room.ask(1, NOW, 2).unwrap();
-    assert_eq!(Some(&below), under(6).as_ref());
-    assert_eq!(round(&mut asker, &below), (vec![not_member; 2], under(4)));
-    assert_eq!(asker.room.earlier(1, NOW, WAIT), Earlier::None);
-    // Under line 4: lines 3 and 2, which could not be checked. It is asked no lower, and is now counted as
-    // a peer that gave what could not be checked.
-    assert_eq!(round(&mut asker, &under(4).unwrap()), (vec![unchecked; 2], None));
+    // It is followed down by itself, and is not sent the request for what lies below the floor beside: that
+    // waits for it, and nothing else is asked.
+    assert_eq!(asker.room.ask(1, NOW, 2), None);
+    assert_eq!(asker.room.earlier(1, NOW, WAIT), Earlier::Arriving);
+    // Under line 5: line 4, dropped, and line 3, which could not be checked. It is asked no lower, and is
+    // now counted for the request as a peer that gave what could not be checked.
+    assert_eq!(round(&mut asker, &under(5).unwrap()), (vec![not_member, unchecked], None));
     assert_eq!(asker.room.earlier(1, NOW, WAIT), Earlier::Unchecked);
     assert_eq!((asker.shown(NOW), asker.head().floor), (vec![6], Some(k(&made, 6))));
     assert_eq!(asker.room.ask(1, NOW, 2), None);
@@ -5277,19 +5275,28 @@ fn an_honest_members_burst_and_steady_lines_are_all_taken_as_history() {
         })
     };
     let mut late = Device::new(256, false);
-    let mut next = late.room.ask(1, NOW, 64);
-    let (mut left, mut answers) = (0, 0);
-    while let Some(ask) = next.take() {
+    let mut next: Vec<RoomAsk> = late.room.ask(1, NOW, 64).into_iter().collect();
+    let (mut left, mut named, mut answers) = (0, 0, 0);
+    while let Some(ask) = next.pop() {
         let answer = there.room.answer(&ask, 0, NOW, WAIT).unwrap();
-        let (_, took) = late.answer_read(&ask, &answer, 0, slowly);
-        left += took.iter().filter(|what| **what == Outcome::Left(Why::PastRate)).count();
+        let took = late.room.take_answer(&ask, &answer, 0, NOW, told(slowly));
+        let past = took.lines.iter().filter(|what| **what == Outcome::Left(Why::PastRate)).count();
+        match ask.range {
+            Some(_) => left += past,
+            None => named += past,
+        }
+        late.write(took.writes);
         answers += 1;
         assert!(answers < 100, "{ask:?}");
-        next = late.room.ask(1, NOW, 64);
+        next.extend(late.room.ask(1, NOW, 64));
+        next.extend(took.more);
     }
-    // (Each of the other 59 was left, some of them more than once: asked for again by its id.)
+    // EACH OF THE OTHER 59 WAS LEFT ONCE IN ITS TURN, and two of them once more, asked for by their ids: the
+    // lines that were taken name them. Four answers: the first of 64 lines, of which eleven are taken; the six
+    // lines under those 64, to the peer's own ask from under the lowest line it gave; nothing under them; and
+    // the two by their ids.
     assert_eq!(late.page(NOW).len(), 11);
-    assert!(left >= 59, "{left}");
+    assert_eq!((left, named, answers), (59, 2, 4));
 }
 
 /// THE SECOND GUARD: of one peer no more lines are taken, between two of
@@ -5378,22 +5385,41 @@ impl Device {
 /// of who(2), written at once while it was a member, then lines 31 to
 /// 43 of alice. One answer holds seven such lines and nothing else.
 fn behind_a_wall() -> Device {
+    walled(1..=20, &[])
+}
+
+/// Line `n` of the wall, 21 to 30: its counter tells it apart.
+fn of_the_wall(n: u16) -> RoomLine {
+    let mallory = who(2);
+    let mut wall = texted(&mallory, n, THEN + 21 * S, 0, &"w".repeat(MAX_ROOM_TEXT)).line;
+    wall.tick = n;
+    sign_room_line(&mallory.id, wall).unwrap()
+}
+
+/// Line `n` of those under the wall, of which `last` is the newest: a
+/// second apart, the newest a second before the wall.
+fn under_the_wall(n: u16, last: u16) -> RoomLine {
+    line(&who(1), n, THEN + 20 * S - (last - n) as u64 * S, &[])
+}
+
+/// The same with the lines numbered `under` below the wall, and with
+/// line 31, the first above it, naming `names`.
+fn walled(under: std::ops::RangeInclusive<u16>, names: &[Id]) -> Device {
     let (alice, mallory) = (who(1), who(2));
     let mut there = Device::new(256, true);
     let mut hears = |line: &RoomLine, by: &Who| {
         let at = line.line.at_ms;
         assert_eq!(there.line(line, &reads(by, 0), Live, at), (KEPT, true));
     };
-    for n in 1..=20u16 {
-        hears(&line(&alice, n, THEN + n as u64 * S, &[]), &alice);
+    let last = *under.end();
+    for n in under {
+        hears(&under_the_wall(n, last), &alice);
     }
-    let long = "w".repeat(MAX_ROOM_TEXT);
     for n in 21..=30u16 {
-        let mut wall = texted(&mallory, n, THEN + 21 * S, 0, &long).line;
-        wall.tick = n;
-        hears(&sign_room_line(&mallory.id, wall).unwrap(), &mallory);
+        hears(&of_the_wall(n), &mallory);
     }
-    for n in 31..=43u16 {
+    hears(&line(&alice, 31, THEN + 31 * S, names), &alice);
+    for n in 32..=43u16 {
         hears(&line(&alice, n, THEN + n as u64 * S, &[]), &alice);
     }
     drop(hears);
@@ -5419,7 +5445,10 @@ fn a_newcomer_reads_what_lies_below_a_run_of_lines_whose_author_has_left() {
     // THE NEWCOMER asks until nothing is left to ask.
     let mut nick = Device::new(256, false);
     let answers = nick.asks_down(&there, 1, after_leaving);
-    assert!(answers >= 4, "{answers}");
+    // THREE ANSWERS, and no more: lines 43 to 31 with six of the wall; the wall's other four with lines 20 to
+    // 1; and nothing under line 1. (That each line is given once is checked further down, with what a peer is
+    // asked.)
+    assert_eq!(answers, 3);
     // It reads everything but the ten lines, those below them too.
     let read: Vec<u16> = (1..=20).chain(31..=43).collect();
     assert_eq!(nick.shown(NOW), read);
@@ -5847,6 +5876,9 @@ struct Among {
     there: [bool; 3],
     /// A peer that is there and answers nothing.
     silent: Option<u32>,
+    /// How often each line was given to the device in an answer, by its
+    /// place.
+    given: BTreeMap<RoomKey, usize>,
     writer: fn(Account, u32, u64, u32) -> Option<Writer>,
 }
 
@@ -5858,6 +5890,7 @@ impl Among {
             on_way: vec![],
             there: [false; 3],
             silent: None,
+            given: BTreeMap::new(),
             writer,
         }
     }
@@ -5918,6 +5951,9 @@ impl Among {
         };
         let (to, ask) = self.on_way.remove(next);
         let answer = there.room.answer(&ask, self.peers(), NOW, WAIT).unwrap();
+        for line in &answer.lines {
+            *self.given.entry(key(line)).or_default() += 1;
+        }
         let took = self.nick.room.take_answer(&ask, &answer, to, NOW, told(self.writer));
         self.nick.write(took.writes);
         if let Some(more) = took.more {
@@ -6023,6 +6059,188 @@ fn a_walk_downward_with_one_peer_is_not_begun_again_by_another_peers_coming() {
     while with.step(&there) {}
     assert_eq!(with.nick.shown(NOW), read);
     // PEER 0 WAS ASKED EXACTLY AS OFTEN AS WITH NOBODY ELSE THERE.
-    assert_eq!(alone.sent, [5, 0, 0]);
+    assert_eq!(alone.sent, [4, 0, 0]);
     assert_eq!(with.sent[0], alone.sent[0]);
+}
+
+// ------------------------------------------------------- no line is fetched twice
+
+impl Among {
+    /// The lines that were given to the device `times` times: how many
+    /// that are not of the wall, and the wall's by their counters (21 to
+    /// 30; every other line has counter 0).
+    fn given(&self, times: usize) -> (usize, Vec<u16>) {
+        let its = self.given.iter().filter(|(_, given)| **given == times);
+        let ticks: Vec<u16> = its.map(|(key, _)| key.tick).collect();
+        let wall: Vec<u16> = ticks.iter().copied().filter(|tick| *tick != 0).collect();
+        (ticks.len() - wall.len(), wall)
+    }
+
+    /// Every ask on its way is answered, and what follows: peer 0 from
+    /// what `first` holds, every other peer from what `other` holds.
+    fn run(&mut self, first: &Device, other: &Device) {
+        while let Some((to, _)) = self.on_way.first() {
+            let there = if *to == 0 { first } else { other };
+            assert!(self.step(there));
+        }
+    }
+}
+
+/// NO LINE IS FETCHED TWICE. One honest peer and nobody else, behind a
+/// run of lines the judge refuses: EVERY LINE THE PEER HOLDS IS GIVEN
+/// EXACTLY ONCE, the refused ones too, and the peer is asked exactly as
+/// often as that takes. (Once the floor was asked again of the peer that
+/// was followed down, and again when its own asks had reached the
+/// bottom: the answer was the wall again, and the peer was followed down
+/// a second time through lines the device held. Every line below the
+/// wall was fetched twice.)
+#[test]
+fn below_a_wall_one_peer_gives_every_line_once_and_is_asked_no_oftener_than_that_takes() {
+    let there = behind_a_wall();
+    let read: Vec<u16> = (1..=20).chain(31..=43).collect();
+    let mut nick = Among::new(Device::new(256, false), after_leaving);
+    nick.comes(0);
+    // The ask for the notes and the first ask are answered. The first answer ends in the wall (lines 43 to 31
+    // and six of the ten): the peer is asked from under the lowest line it gave, by an ask of its own, AND IS
+    // NOT SENT THE REQUEST for what lies below the new floor. That waits for it: the page is told that more is
+    // on its way, and nothing else is asked.
+    assert!(nick.step(&there) && nick.step(&there));
+    assert_eq!(nick.nick.head().floor, Some(key(&line(&who(1), 31, THEN + 31 * S, &[]))));
+    let own = asks(&[], Some((None, key(&of_the_wall(25)))), 64);
+    assert_eq!(nick.on_way, [(0, own)]);
+    assert_eq!(nick.nick.room.earlier(1, NOW, WAIT), Earlier::Arriving);
+    assert_eq!(nick.nick.room.ask(1, NOW, 64), None);
+    while nick.step(&there) {}
+    assert_eq!(nick.nick.shown(NOW), read);
+    // EVERY LINE WAS GIVEN ONCE: the 33 that are read and the ten of the wall.
+    assert_eq!((nick.given.len(), nick.given(1)), (43, (33, (21..=30).collect())));
+    // FOUR ASKS, counted: for the notes; the first; and two of the peer's own, which brought the other four
+    // of the wall with lines 20 to 1, and nothing.
+    assert_eq!(nick.sent, [4, 0, 0]);
+    // Its own asking ended with nothing more: nothing lies before the oldest line the page shows, and nothing
+    // is left to ask.
+    assert_eq!(nick.nick.room.earlier(1, NOW, WAIT), Earlier::None);
+    assert_eq!(nick.nick.room.ask(1, NOW, 64), None);
+    assert!(nick.on_way.is_empty());
+}
+
+/// EACH PEER BY ITSELF, AND ONCE. A second peer that holds the same comes
+/// when the first was followed down to the bottom. It is asked for all it
+/// holds below the floor, like every peer: what the first gave is not
+/// spared it (the device would have to believe the first that nothing
+/// lies between the lines it gave). THE FIRST IS ASKED NOTHING MORE.
+/// When the first comes again, what the device held about it is
+/// forgotten, and it is followed down again.
+#[test]
+fn each_peer_is_followed_down_by_itself_and_the_one_that_was_is_asked_nothing_more() {
+    let there = behind_a_wall();
+    let mut nick = Among::new(Device::new(256, false), after_leaving);
+    nick.comes(0);
+    while nick.step(&there) {}
+    assert_eq!(nick.sent, [4, 0, 0]);
+    // THE SECOND PEER is asked: for the notes; for the lines written since; the request for what lies below
+    // the floor, which stands and takes it in (seven of the wall come); and two of its own (the wall's other
+    // three with lines 20 to 1; and nothing). Five, and the first peer nothing.
+    nick.comes(1);
+    while nick.step(&there) {}
+    assert_eq!(nick.sent, [4, 5, 0]);
+    // What it gave came a second time: the wall, and the twenty lines under it. Nothing above the floor.
+    assert_eq!((nick.given(2), nick.given(1)), ((20, (21..=30).collect()), (13, vec![])));
+    // THE FIRST PEER COMES AGAIN, and is asked as the second was: five.
+    nick.goes(0);
+    nick.comes(0);
+    while nick.step(&there) {}
+    assert_eq!(nick.sent, [9, 5, 0]);
+    assert_eq!((nick.given(3), nick.given(1)), ((20, (21..=30).collect()), (13, vec![])));
+    let read: Vec<u16> = (1..=20).chain(31..=43).collect();
+    assert_eq!(nick.nick.shown(NOW), read);
+}
+
+/// A PEER THAT LEAVES WHILE IT IS FOLLOWED DOWN is waited for no longer,
+/// and what its leaving cut is brought by the next peer.
+#[test]
+fn a_peer_that_leaves_while_it_is_followed_down_is_waited_for_no_longer() {
+    let there = behind_a_wall();
+    let mut nick = Among::new(Device::new(256, false), after_leaving);
+    nick.comes(0);
+    // The notes and the first answer: its own ask is on its way, and the request waits for it.
+    assert!(nick.step(&there) && nick.step(&there));
+    assert_eq!(nick.nick.room.earlier(1, NOW, WAIT), Earlier::Arriving);
+    // It leaves: its ask is lost, and the request waits for nobody.
+    nick.goes(0);
+    assert!(nick.on_way.is_empty());
+    assert_eq!(nick.nick.room.earlier(1, NOW, WAIT), Earlier::None);
+    // The next peer: the notes, the lines written since, the request, and two of its own. (The first was
+    // sent three: the notes, the first ask and its own, which was lost.)
+    nick.comes(1);
+    assert_eq!(nick.nick.room.earlier(2, NOW, WAIT), Earlier::Arriving);
+    while nick.step(&there) {}
+    assert_eq!(nick.sent, [3, 5, 0]);
+    let read: Vec<u16> = (1..=20).chain(31..=43).collect();
+    assert_eq!(nick.nick.shown(NOW), read);
+    // Six of the wall were given by both; every other line once.
+    assert_eq!((nick.given(2), nick.given(1)), ((0, (25..=30).collect()), (33, (21..=24).collect())));
+}
+
+/// A PEER THAT WAS FOLLOWED DOWN IS SENT NO REQUEST FOR A LOWER FLOOR.
+/// A hundred lines lie below the wall. The first peer is followed down
+/// through them. Then a peer comes that holds the room WITHOUT the
+/// wall's lines: its answers come in their turn, and the floor comes
+/// down, in three steps. The requests for the new floors go to that
+/// peer alone: the first gave all it holds below, and gives no line of
+/// it again.
+#[test]
+fn a_peer_that_was_followed_down_is_sent_no_request_when_the_floor_comes_down() {
+    let there = walled(101..=200, &[]);
+    // A device that came later holds what a newcomer reads there: everything but the wall.
+    let mut later = Device::new(256, false);
+    let lines = (101..=200).map(|n| under_the_wall(n, 200));
+    for line in lines.chain((31..=43).map(|n| line(&who(1), n, THEN + n as u64 * S, &[]))) {
+        assert_eq!(later.line(&line, &reads(&who(1), 0), History, NOW), (KEPT, false));
+    }
+    let mut nick = Among::new(Device::new(256, false), after_leaving);
+    nick.comes(0);
+    nick.run(&there, &later);
+    // (The notes, the first, and three of its own: the last brought nothing.)
+    assert_eq!(nick.sent, [5, 0, 0]);
+    assert_eq!((nick.given.len(), nick.given(1)), (123, (113, (21..=30).collect())));
+    let floor = |nick: &Among| nick.nick.head().floor;
+    assert_eq!(floor(&nick), Some(key(&line(&who(1), 31, THEN + 31 * S, &[]))));
+    // THE OTHER PEER COMES: the notes; the lines written since; the request, which it answers with lines 200
+    // to 137; and two requests more, for what lies below line 137 (lines 136 to 101) and below line 101
+    // (nothing). THE FIRST PEER IS SENT NONE OF THEM.
+    nick.comes(1);
+    nick.run(&there, &later);
+    assert_eq!(floor(&nick), Some(key(&under_the_wall(101, 200))));
+    assert_eq!(nick.sent, [5, 5, 0]);
+    // The hundred lines came a second time, from the other peer; no line a third time.
+    assert_eq!((nick.given(2), nick.given(1)), ((100, vec![]), (13, (21..=30).collect())));
+    assert_eq!(nick.given.len(), 123);
+    let read: Vec<u16> = (101..=200).chain(31..=43).collect();
+    assert_eq!(nick.nick.shown(NOW), read);
+}
+
+/// WHAT THE LINES NAME IS ASKED OF EVERY PEER, of one that is followed
+/// down too. The line above the wall names the wall's newest line, as a
+/// line written after it does. The request that the peer is not sent
+/// asks for nothing by id; the id is asked by itself, of that peer too.
+#[test]
+fn what_a_line_names_is_asked_of_a_peer_that_is_followed_down_too() {
+    let newest = id(&of_the_wall(30));
+    let there = walled(1..=20, &[newest]);
+    let mut nick = Among::new(Device::new(256, false), after_leaving);
+    nick.comes(0);
+    assert!(nick.step(&there) && nick.step(&there));
+    // On their way to the peer: its own ask, from under the lowest line of the wall that it gave; and the ask
+    // for the line that line 31 names. Not the request for what lies below the floor.
+    let own = asks(&[], Some((None, key(&of_the_wall(25)))), 64);
+    let named = asks(&[newest], None, 64);
+    assert_eq!(nick.on_way, [(0, own), (0, named)]);
+    while nick.step(&there) {}
+    // Five asks. The wall's newest line was given twice (in its turn, and by its id: it is refused, so the
+    // device does not know it); every other line once.
+    assert_eq!(nick.sent, [5, 0, 0]);
+    assert_eq!((nick.given(2), nick.given(1)), ((0, vec![30]), (33, (21..=29).collect())));
+    let read: Vec<u16> = (1..=20).chain(31..=43).collect();
+    assert_eq!(nick.nick.shown(NOW), read);
 }
