@@ -24,6 +24,14 @@
 //! reads the chain, and nothing here is a method of the plugin's
 //! interface: a page hands in nothing that is believed.
 //!
+//! WHAT IS HANDED IN FOR A RECORD IS MADE BY [`reads`], from the rows of
+//! the chain as the caller read them: the room's policy (the service's
+//! table 13, `chat_wire::policy`), the writer's key row, and whether it
+//! is a member, since when, and whether it is banned. Membership as it
+//! is now; the settings and the writer's rights as they stood at the
+//! record's own date; a record dated before the policy's log reaches
+//! could not be checked and is refused.
+//!
 //! THE KEY ROW HANDED IN IS THE CHAIN'S CURRENT ONE, read anew when a
 //! line names a newer version than the one a caller holds, and never an
 //! earlier one (`chat_core::held::Writer`).
@@ -35,13 +43,15 @@ use crate::engine::identity;
 use crate::rand;
 use crate::store::{self, Talk};
 use chat_core::clear::sign_room_line;
-use chat_core::held::{HeldRoom, Outcome, Writer, Writes};
-use chat_core::room::{Arrival, Earlier};
+use chat_core::held::{HeldRoom, Outcome, Reads, Writer, Writes};
+use chat_core::keys::PinnedKey;
+use chat_core::room::{Arrival, Earlier, Standing};
 use chat_core::wire::{
     self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
     RoomRow, RoomRowWhat, RoomWork,
 };
 use chat_core::{Id, Identity};
+use chat_wire::policy::{Policy, Read as Stood};
 use psibase_client_plugin::{Batch, Error, Result};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -363,15 +373,16 @@ pub struct Answered {
 
 /// The answer of peer number `from` to an ask this device made: the ask is
 /// handed back with it. `writer`: what the chain says of an author, by its
-/// account and key version, for a time; none: nothing is known of it yet
-/// (the caller reads of it and hands the answer in again). Nothing of an
-/// answer is handed on.
-pub async fn take_answer(
+/// account and key version, for a record's own date ([`Reads`]: also that
+/// nothing is known of it yet, and the caller reads of it and hands the
+/// answer in again; or that the chain's log does not reach the date, and
+/// the record is refused). Nothing of an answer is handed on.
+pub async fn take_answer<W: Into<Reads>>(
     ask: &RoomAsk,
     answer: &RoomAnswer,
     from: u32,
     now_ms: u64,
-    writer: impl Fn(Account, u32, u64) -> Option<Writer>,
+    writer: impl Fn(Account, u32, u64) -> W,
 ) -> Result<Answered> {
     change(&ask.room, |held| {
         let took = held.take_answer(ask, answer, from, now_ms, writer);
@@ -432,4 +443,47 @@ pub async fn page(room: &RoomName, peers: u32, now_ms: u64, wait_ms: u64) -> Res
         earlier: held.earlier(peers, now_ms, wait_ms),
     })
     .await
+}
+
+// ----------------------------------------------- what the chain says
+
+/// What the chain says of a room and of one account in it, as the caller
+/// read it now.
+#[derive(Debug, Clone, Copy)]
+pub struct Chain<'a> {
+    /// The room's policy row, unpacked.
+    pub policy: &'a Policy,
+    /// The account's key row: the one the chain has now.
+    pub key: PinnedKey,
+    /// Whether the account is a member of the room now, and the time of
+    /// the block in which it joined, in seconds.
+    pub member: bool,
+    pub joined_s: u32,
+    /// Whether the account is banned from the room now.
+    pub banned: bool,
+}
+
+/// WHAT THE JUDGE IS HANDED for a record of `account` dated `at_ms`:
+/// membership and the ban as they are now (a removal wipes at once), the
+/// room's settings and the account's rights as they stood at `at_ms`,
+/// and the interval of the rate as it is now. Dated before the policy's
+/// log reaches: it could not be checked, and nothing is guessed. The one
+/// place that turns the chain's rows into a [`Writer`].
+pub fn reads(chain: &Chain, account: Account, at_ms: u64) -> Reads {
+    let Stood::Stood(stood) = chain.policy.at(account, at_ms) else {
+        return Reads::BeyondReach;
+    };
+    Reads::Writer(Writer {
+        key: chain.key,
+        standing: Standing {
+            member: chain.member,
+            joined_ms: u64::from(chain.joined_s) * 1000,
+            removed: chain.banned,
+            rights: stood.rights,
+        },
+        admins_only: stood.settings.admins_only,
+        wait_ms: u64::from(stood.settings.wait_s) * 1000,
+        timer: stood.settings.timer_s,
+        every_ms: u64::from(chain.policy.every_ms),
+    })
 }

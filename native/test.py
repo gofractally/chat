@@ -27,7 +27,7 @@ def export(repo, revision, dest, *paths):
     archive.unlink()
 
 
-def plugin_sources(temp, platform, psio, full):
+def plugin_sources(temp, platform, psio, full, service=False):
     """Link the app's crates against the pinned host, which no longer ships Chat."""
     root = temp / "platform"
     export(platform, PSIBASE, root, "packages", "rust", "external/psizam-artifact-codec", "APPS.toml")
@@ -43,6 +43,8 @@ def plugin_sources(temp, platform, psio, full):
               "contacts-client-api", "profiles-client-api", "ipfs-client-api", "xfiles-client-api"]
     if full:
         crates.append("chat-cli-view")
+    if service:
+        crates.append("chat")
     (workspace / "Cargo.toml").write_text(f"""
 [workspace]
 resolver = "2"
@@ -59,7 +61,10 @@ hkdf = "0.12"
 sha2 = "0.10"
 zeroize = {{ version = "1", features = ["alloc"] }}
 serde_json = {{ version = "1", features = ["preserve_order"] }}
-""")
+""" + ("""serde = { version = "1", features = ["derive"] }
+psibase_service = { path = "../platform/rust/psibase_service" }
+psibase_macros = { path = "../platform/rust/psibase_macros" }
+""" if service else ""))
     for crate in crates:
         destination = workspace / crate
         shutil.copytree(ROOT / "rust" / crate, destination)
@@ -69,6 +74,9 @@ serde_json = {{ version = "1", features = ["preserve_order"] }}
             text = text.replace("ratatui.workspace = true", 'ratatui = { version = "0.29", default-features = false }')
             text = text.replace("psibase_client_plugin.workspace = true",
                                 'psibase_client_plugin = { workspace = true, features = ["view"] }')
+        if crate == "chat":
+            # (Only a shared-build shortcut of the platform's own workspace.)
+            text = text.replace("psibase_user_workspace_hack.workspace = true\n", "")
         if crate == "chat-client-plugin":
             text += '\n[dev-dependencies]\npsibase_app_keys = { path = "../../platform/rust/psibase_app_keys" }\n'
             if full:
@@ -151,11 +159,15 @@ def main():
     mode.add_argument("--plugin", action="store_true", help="Run the core and current plugin tests offline")
     parser.add_argument("--only", action="append", choices=["chat-core", "chat-wire", "chat-client-plugin"],
                         help="With --plugin: test this crate alone (may be given more than once)")
+    parser.add_argument("--check-service", action="store_true",
+                        help="With --plugin: only type-check the service for this machine (no chain, nothing is run)")
     parser.add_argument("--cargo-psibase", default="cargo-psibase", help="Path to the Cargo extension for --chain")
     parser.add_argument("--psitest", default="psitest", help="Path to psitest or psitest-rs for --chain")
     args = parser.parse_args()
     if args.only and not args.plugin:
         parser.error("--only goes with --plugin")
+    if args.check_service and (not args.plugin or args.only):
+        parser.error("--check-service goes with --plugin and without --only")
     env = dict(os.environ, RUSTUP_TOOLCHAIN=RUST)
     with TemporaryDirectory(prefix="chat-native-") as tmp:
         scratch = Path(tmp)
@@ -172,9 +184,10 @@ def main():
             command = [Path(cargo).absolute(), "test", "--manifest-path", "Chat/service/Cargo.toml",
                        "--target-dir", target, "--psitest", Path(tester).absolute()]
         else:
-            workspace = plugin_sources(scratch, args.psibase, psio, not args.plugin)
-            command = ["cargo", "test", "--target-dir", target]
-            for crate in (args.plugin and args.only) or ["chat-core", "chat-wire", "chat-client-plugin"]:
+            workspace = plugin_sources(scratch, args.psibase, psio, not args.plugin, args.check_service)
+            command = ["cargo", "check" if args.check_service else "test", "--target-dir", target]
+            checked = ["chat"] if args.check_service else None
+            for crate in checked or (args.plugin and args.only) or ["chat-core", "chat-wire", "chat-client-plugin"]:
                 command += ["-p", crate]
             if args.plugin:
                 command.append("--offline")

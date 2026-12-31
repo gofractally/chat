@@ -329,6 +329,38 @@ pub enum Why {
     NotAsked,
     /// In an answer, by a writer of whom the caller knows nothing yet.
     UnknownWriter,
+    /// In an answer, and dated before the chain's log of the room's
+    /// changes reaches: it could not be checked, and is refused as
+    /// history ([`Reads::BeyondReach`]).
+    Unchecked,
+}
+
+/// What the caller read of a writer FOR A RECORD'S OWN DATE, for a record
+/// of an answer.
+#[derive(Debug, Clone, Copy)]
+pub enum Reads {
+    /// What the chain says of it for that date.
+    Writer(Writer),
+    /// Nothing yet: the caller reads the chain and hands the answer in
+    /// again. Until then the answer is counted for nothing.
+    NotYet,
+    /// The chain's log of the room's changes does not reach that date:
+    /// which settings were in force and which rights the writer held
+    /// could not be checked. The record is refused as history, for good:
+    /// never a guess, and never "unknown means held".
+    BeyondReach,
+}
+
+impl From<Option<Writer>> for Reads {
+    fn from(read: Option<Writer>) -> Reads {
+        read.map_or(Reads::NotYet, Reads::Writer)
+    }
+}
+
+impl From<Writer> for Reads {
+    fn from(read: Writer) -> Reads {
+        Reads::Writer(read)
+    }
 }
 
 /// What became of a line or a note that was handed in.
@@ -1700,16 +1732,17 @@ impl HeldRoom {
     /// The answer of peer number `from` (of the peers the ask went to) to
     /// an ask this value made: the caller hands the ask back with it.
     /// `writer`: what the caller read of an author, by its account and
-    /// key version, for a time; none: it knows nothing of it yet. Of an
+    /// key version, for a record's date ([`Reads`]; none: it knows
+    /// nothing of it yet). Of an
     /// answer to an ask for notes alone, what became of it says the next
     /// ask for that same peer ([`AnswerTook::more`]). See the module.
-    pub fn take_answer(
+    pub fn take_answer<W: Into<Reads>>(
         &mut self,
         ask: &RoomAsk,
         answer: &RoomAnswer,
         from: u32,
         now_ms: u64,
-        writer: impl Fn(Account, u32, u64) -> Option<Writer>,
+        writer: impl Fn(Account, u32, u64) -> W,
     ) -> AnswerTook {
         let head = self.head();
         let mut writes = Writes::default();
@@ -1751,11 +1784,17 @@ impl HeldRoom {
             let asked = named || range.is_some_and(inside);
             notes.push(if !asked {
                 Outcome::Left(Why::NotAsked)
-            } else if let Some(by) = writer(signed.author, signed.author_version, signed.at_ms) {
-                self.note_in(note, &by, Arrival::History, now_ms, &mut writes)
             } else {
-                unknown = true;
-                Outcome::Left(Why::UnknownWriter)
+                match writer(signed.author, signed.author_version, signed.at_ms).into() {
+                    Reads::Writer(by) => {
+                        self.note_in(note, &by, Arrival::History, now_ms, &mut writes)
+                    }
+                    Reads::NotYet => {
+                        unknown = true;
+                        Outcome::Left(Why::UnknownWriter)
+                    }
+                    Reads::BeyondReach => Outcome::Left(Why::Unchecked),
+                }
             });
         }
         let mut lines = vec![];
@@ -1767,11 +1806,17 @@ impl HeldRoom {
             });
             lines.push(if !asked {
                 Outcome::Left(Why::NotAsked)
-            } else if let Some(by) = writer(signed.author, signed.author_version, signed.at_ms) {
-                self.line_in(line, &by, Arrival::History, now_ms, &mut writes)
             } else {
-                unknown = true;
-                Outcome::Left(Why::UnknownWriter)
+                match writer(signed.author, signed.author_version, signed.at_ms).into() {
+                    Reads::Writer(by) => {
+                        self.line_in(line, &by, Arrival::History, now_ms, &mut writes)
+                    }
+                    Reads::NotYet => {
+                        unknown = true;
+                        Outcome::Left(Why::UnknownWriter)
+                    }
+                    Reads::BeyondReach => Outcome::Left(Why::Unchecked),
+                }
             });
         }
         // Counted: as one that gave, or said where the room starts, or

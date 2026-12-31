@@ -24,6 +24,8 @@ pub type Account = u64;
 /// the row's `title` and `picture` are stored and not shown.
 pub const DEFAULT_ROOM: &str = "everyone";
 
+pub mod policy;
+
 /// The bounds of the service's inputs and what it keeps.
 pub mod limits {
     /// A public key: a compressed SEC1 point of P-256 (`02` or `03`, then x).

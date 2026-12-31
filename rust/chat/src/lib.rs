@@ -63,7 +63,9 @@
 //! 64 mails; `sweep` at most 32. A room's name is at most 32 bytes, held to
 //! its form before anything is read by it. Of the room actions, `setAdmins` reads at
 //! most 16 membership rows, and `closeRoom` and `sweepRoom` remove at most
-//! 64 rows of a room; every other one touches a fixed handful.
+//! 64 rows of a room; every other one touches a fixed handful. A room's
+//! policy row (table 13) is one row of at most 4,096 bytes whatever is
+//! done to the room: its log of changes holds 64.
 
 mod statement;
 pub use chat_wire as wire;
@@ -276,6 +278,9 @@ pub mod tables {
     pub struct Member {
         pub room: String,
         pub account: AccountNumber,
+        /// The time of the block in which it joined, in seconds: a room's
+        /// wait after joining is counted from it.
+        pub joined: u32,
     }
     impl Member {
         #[primary_key]
@@ -485,6 +490,39 @@ pub mod tables {
             (self.owner, self.room.clone(), self.id)
         }
     }
+
+    /// A public room's policy for what its members write. The lines and
+    /// notes of a room are never on chain: each device judges them, and
+    /// this row is what its judge is handed. `policy`: the packed record
+    /// of `chat_wire::policy` (what is in force, and a bounded log of the
+    /// changes, with the seats given and taken, so that a line is judged
+    /// by what stood at its own date). The service changes it and a
+    /// device reads it with that module's functions: the rule is in one
+    /// place. Made with the room and removed with it. Public. At most
+    /// `chat_wire::policy::MAX_POLICY` bytes, whatever is done to a room.
+    #[table(name = "TalkPolicyTable", index = 13)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct TalkPolicy {
+        pub room: String,
+        pub policy: Vec<u8>,
+    }
+    impl TalkPolicy {
+        #[primary_key]
+        fn pk(&self) -> String {
+            self.room.clone()
+        }
+    }
 }
 
 /// A room's place in the featured order.
@@ -534,6 +572,7 @@ pub mod service {
     use crate::tables::*;
     use chat_wire::events::{self, Event};
     use chat_wire::limits::*;
+    use chat_wire::policy::{Policy, Settings, EVERY_RIGHT};
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;
 
@@ -562,6 +601,65 @@ pub mod service {
         if result.is_err() {
             abort_message("a row could not be stored");
         }
+    }
+
+    /// A block's time as a room's policy dates a change: milliseconds.
+    fn policy_time(seconds: u32) -> u64 {
+        u64::from(seconds) * 1000
+    }
+
+    /// The room's policy, as its row keeps it. A room that has no row
+    /// (it was made before the table was) gets a policy that begins now,
+    /// with its admins seated: what was written before now could not be
+    /// checked, and nothing is guessed about it.
+    fn policy_of(table: &TalkPolicyTable, room: &Room) -> Policy {
+        let Some(row) = table.get_index_pk().get(&room.name) else {
+            let mut policy = Policy::new(policy_time(now()), room.creator.value);
+            for admin in &room.admins {
+                changed(policy.seat(policy.since_ms, admin.value, EVERY_RIGHT));
+            }
+            return policy;
+        };
+        match Policy::unpack(&row.policy) {
+            Some(policy) => policy,
+            None => abort_message("the room's policy cannot be read"),
+        }
+    }
+
+    fn put_policy(table: &TalkPolicyTable, room: &str, policy: &Policy) {
+        stored(table.put(&TalkPolicy {
+            room: room.to_string(),
+            policy: policy.pack(),
+        }));
+    }
+
+    /// What a change of a policy came to: whether anything changed.
+    fn changed(result: Result<bool, chat_wire::policy::Refused>) -> bool {
+        match result {
+            Ok(changed) => changed,
+            Err(chat_wire::policy::Refused::OverBound) => {
+                abort_message("a wait of at most 30 days, an effort of at most 40, an interval of at most an hour")
+            }
+            Err(chat_wire::policy::Refused::Full) => abort_message("a room has 1 to 16 admins"),
+        }
+    }
+
+    /// The seats of a room's policy are the room's admins' from now on:
+    /// a seat taken away for each that is one no longer, then a seat
+    /// given to each that is new. Each is a change of the policy's log.
+    fn seat_admins(room: &Room) {
+        let table = TalkPolicyTable::new();
+        let mut policy = policy_of(&table, room);
+        let at = policy_time(now());
+        for seat in policy.now().1 {
+            if !room.admins.iter().any(|admin| admin.value == seat.account) {
+                changed(policy.seat(at, seat.account, 0));
+            }
+        }
+        for admin in &room.admins {
+            changed(policy.seat(at, admin.value, EVERY_RIGHT));
+        }
+        put_policy(&table, &room.name, &policy);
     }
 
     fn a_key(key: &[u8]) -> bool {
@@ -1146,6 +1244,8 @@ pub mod service {
             bans: 0,
         };
         stored(rooms.put(&room));
+        let policy = Policy::new(policy_time(room.created), creator.value);
+        put_policy(&TalkPolicyTable::new(), &room.name, &policy);
         told_room(&room);
     }
 
@@ -1212,7 +1312,10 @@ pub mod service {
         stored(members.put(&Member {
             room: room.name.clone(),
             account: creator,
+            joined: room.created,
         }));
+        let policy = Policy::new(policy_time(room.created), creator.value);
+        put_policy(&TalkPolicyTable::new(), &room.name, &policy);
         told_room(&room);
         told_member(&room, creator, true);
         told_membership(&room.name, creator, true);
@@ -1271,6 +1374,7 @@ pub mod service {
         }
         room.admins = admins;
         stored(rooms.put(&room));
+        seat_admins(&room);
         told_room(&room);
     }
 
@@ -1344,6 +1448,48 @@ pub mod service {
         told_ban(&room, account, false);
     }
 
+    /// Sets the room's policy for what its members write: whether only
+    /// admins write lines (`adminsOnly`), how long after joining an
+    /// account writes nothing (`wait`, seconds, at most 30 days), after
+    /// how long a line ends (`timer`, seconds; 0: never), the effort of
+    /// the work asked of a line (`effort`; 0: none), and the interval of
+    /// a writer's rate (`every`, milliseconds, at most an hour; 0: a
+    /// second). An admin.
+    ///
+    /// A change of the first four holds from this block's time on and
+    /// takes one place in the room's log of 64 changes: a line is judged
+    /// by what stood at its own date, and what is dated before the log
+    /// reaches can no longer be checked by a device that comes later. A
+    /// change of the interval alone takes no place. What changes nothing
+    /// takes none and tells nobody.
+    ///
+    /// WORK IS NOT SWITCHED ON: an effort other than 0 is refused until
+    /// the chain gives a value that nobody knows before a window starts.
+    #[action]
+    fn setTalkPolicy(name: String, adminsOnly: bool, wait: u32, timer: u32, effort: u32, every: u32) {
+        let rooms = RoomTable::new();
+        let room = admin_room(&rooms, &name);
+        if effort != 0 {
+            abort_message("work is not switched on");
+        }
+        let table = TalkPolicyTable::new();
+        let mut policy = policy_of(&table, &room);
+        let settings = Settings {
+            admins_only: adminsOnly,
+            wait_s: wait,
+            timer_s: timer,
+            effort,
+        };
+        let set = changed(policy.set(policy_time(now()), settings));
+        let turned = changed(policy.set_every(every));
+        if set || turned {
+            put_policy(&table, &name, &policy);
+            // (The room's row is as it was: the event says that the room
+            // changed, and a device that holds it reads its policy again.)
+            told_room(&room);
+        }
+    }
+
     /// The sender joins the room. It must have chat keys and not be banned.
     /// Nobody joins the network's own room: everybody is in it.
     #[action]
@@ -1370,6 +1516,7 @@ pub mod service {
         stored(members.put(&Member {
             room: name.clone(),
             account,
+            joined: now(),
         }));
         room.members = count;
         put_counted(&rooms, &room, count - 1);
@@ -1405,6 +1552,7 @@ pub mod service {
         put_counted(&rooms, &room, room.members + 1);
         told_member(&room, account, false);
         if admin.is_some() {
+            seat_admins(&room);
             told_room(&room);
         }
         told_membership(&name, account, false);
@@ -1427,6 +1575,10 @@ pub mod service {
         let room = creators_room(&rooms, &name);
         rooms.remove(&room);
         FeaturedTable::new().remove(&crate::featured(room.members, room.created, &name));
+        let policies = TalkPolicyTable::new();
+        if let Some(policy) = policies.get_index_pk().get(&name) {
+            policies.remove(&policy);
+        }
         clear_room(&name, CLOSE_SWEEP);
         emit(
             &Event::RoomChanged(events::RoomChanged {

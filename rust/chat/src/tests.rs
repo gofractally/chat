@@ -2415,7 +2415,7 @@ fn a_room_is_made_by_an_account_with_chat_keys_which_is_its_creator_first_admin_
         "ROOM-BYTES row={} largest-row={} largest-member-row={} largest-ban-row={} largest-featured-row={}",
         psio::to_pssz(&row).len(),
         psio::to_pssz(&Room { name: longest.clone(), title: "t".repeat(MAX_TITLE), description: "d".repeat(MAX_DESCRIPTION), admins: vec![alice; MAX_ADMINS], ..row.clone() }).len(),
-        psio::to_pssz(&Member { room: longest.clone(), account: alice }).len(),
+        psio::to_pssz(&Member { room: longest.clone(), account: alice, joined: at }).len(),
         psio::to_pssz(&Ban { room: longest.clone(), account: alice }).len(),
         psio::to_pssz(&crate::featured(1, at, &longest)).len()
     );

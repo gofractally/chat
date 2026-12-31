@@ -8,8 +8,8 @@
 mod common;
 use chat_client_plugin::talk::{self, Answered, Read, Said};
 use chat_core::clear::{make_room_line, room_line_id, sign_room_line};
-use chat_core::held::{Outcome, Why, Writer};
-use chat_core::room::{Arrival, Dropped, Earlier, Standing};
+use chat_core::held::{Outcome, Reads, Why, Writer};
+use chat_core::room::{Arrival, Dropped, Earlier, Standing, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
 use chat_core::{Id, Identity};
@@ -381,4 +381,127 @@ fn calls_that_change_a_room_take_their_turns() {
     assert_eq!(kept(&alice, b"lobby").0, 11);
     let alice = world.restart(alice);
     assert_eq!(page(&alice, &lobby, 0), read);
+}
+
+/// What the judge is handed is made from the chain's rows in one place:
+/// membership and the ban as they are now, the settings and the rights
+/// as they stood at the record's own date, and nothing where the
+/// policy's log does not reach.
+#[test]
+fn the_judge_is_handed_what_stood_at_a_records_own_date() {
+    use chat_wire::policy::{Policy, Settings, EVERY_RIGHT, POLICY_LOG};
+    let (owner, alice) = (account("carol"), account("alice"));
+    let made = NOW - 3_600_000;
+    let mut policy = Policy::new(made, owner);
+    // A minute in: only admins write, a wait of 30 s, lines end after an hour. Two minutes in: alice has a
+    // seat. Three minutes in: it is taken away. The interval is turned to five seconds.
+    let closed = Settings {
+        admins_only: true,
+        wait_s: 30,
+        timer_s: 3600,
+        effort: 0,
+    };
+    policy.set(made + 60_000, closed).unwrap();
+    policy.seat(made + 120_000, alice, EVERY_RIGHT).unwrap();
+    policy.seat(made + 180_000, alice, 0).unwrap();
+    policy.set_every(5000).unwrap();
+    let chain = talk::Chain {
+        policy: &policy,
+        key: identity("alice").pinned(alice, 1),
+        member: true,
+        joined_s: 1_700_000_000,
+        banned: false,
+    };
+    let at = |at_ms: u64| match talk::reads(&chain, alice, at_ms) {
+        Reads::Writer(by) => Some((
+            by.admins_only,
+            by.wait_ms,
+            by.timer,
+            by.every_ms,
+            by.standing.rights & (RIGHT_DELETE | RIGHT_PIN),
+        )),
+        _ => None,
+    };
+    let both = RIGHT_DELETE | RIGHT_PIN;
+    assert_eq!(
+        [
+            at(made - 1),
+            at(made),
+            at(made + 60_000),
+            at(made + 120_000),
+            at(made + 179_999),
+            at(made + 180_000),
+            at(NOW),
+        ],
+        [
+            None,
+            Some((false, 0, 0, 5000, 0)),
+            Some((true, 30_000, 3600, 5000, 0)),
+            Some((true, 30_000, 3600, 5000, both)),
+            Some((true, 30_000, 3600, 5000, both)),
+            Some((true, 30_000, 3600, 5000, 0)),
+            Some((true, 30_000, 3600, 5000, 0)),
+        ]
+    );
+    // MEMBERSHIP IS READ NOW, whatever the record's date: a ban and a leaving hold at once.
+    let now = |chain: &talk::Chain| match talk::reads(chain, alice, made + 120_000) {
+        Reads::Writer(by) => Some((by.standing.member, by.standing.removed, by.standing.joined_ms)),
+        _ => None,
+    };
+    assert_eq!(now(&chain), Some((true, false, 1_700_000_000_000)));
+    let banned = talk::Chain { banned: true, member: false, ..chain };
+    assert_eq!(now(&banned), Some((false, true, 1_700_000_000_000)));
+    // THE HELD ROOM, handed that: alice's delete of another's line, dated into her time in the seat, is
+    // taken by a device that comes after the seat was taken away; one dated after it is refused.
+    let world = World::new();
+    let device = world.member("bob");
+    let lobby = room("lobby");
+    assert!(opens(&device, &lobby, 16, false));
+    let (in_seat, after) = (made + 150_000, made + 200_000);
+    let note = |at_ms: u64, of: u8| {
+        chat_core::clear::make_room_note(
+            &identity("alice"),
+            &lobby,
+            alice,
+            1,
+            at_ms,
+            RoomNoteWhat::Delete(RoomDelete {
+                id: [of; 16],
+                signed: None,
+            }),
+        )
+        .unwrap()
+    };
+    let (kept, refused) = (note(in_seat, 1), note(after, 2));
+    let took = device.on({
+        let policy = policy.clone();
+        move |host| {
+            host.run(async move {
+                let chain = talk::Chain {
+                    policy: &policy,
+                    key: identity("alice").pinned(alice, 1),
+                    member: true,
+                    joined_s: 0,
+                    banned: false,
+                };
+                let mut took = vec![];
+                for note in [kept, refused] {
+                    let Reads::Writer(by) = talk::reads(&chain, alice, note.note.at_ms) else {
+                        panic!("the log reaches both");
+                    };
+                    took.push(talk::take_note(&note, &by, Arrival::History, LATER).await?.0);
+                }
+                Ok(took)
+            })
+        }
+    });
+    assert_eq!(took, Ok(vec![Outcome::Kept, Outcome::Dropped(Dropped::NoRight)]));
+    // AFTER 64 MORE CHANGES the log reaches her time in the seat no longer: her delete could not be checked.
+    let mut later = policy.clone();
+    for n in 1..=POLICY_LOG as u32 {
+        later.set(made + 180_000 + n as u64, Settings { timer_s: n, ..closed }).unwrap();
+    }
+    let chain = talk::Chain { policy: &later, ..chain };
+    assert!(matches!(talk::reads(&chain, alice, in_seat), Reads::BeyondReach));
+    assert!(matches!(talk::reads(&chain, alice, NOW), Reads::Writer(_)));
 }

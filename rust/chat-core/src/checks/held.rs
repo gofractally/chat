@@ -11,7 +11,7 @@ use chat_core::clear::{
     make_room_line, make_room_note, room_line_id, room_line_id_of, room_line_signed, room_note_id,
     sign_room_line, ClearError,
 };
-use chat_core::held::{HeldRoom, Outcome, Shown, Why, Writer, Writes, Writing};
+use chat_core::held::{HeldRoom, Outcome, Reads, Shown, Why, Writer, Writes, Writing};
 use chat_core::room::{missing, Arrival, Dropped, Earlier, Standing, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
@@ -3842,4 +3842,75 @@ fn a_mark_leaves_only_for_as_many_newer_ones_as_the_room_keeps_and_no_line_leave
     assert_eq!(device.shown(NOW), [1, 2, 3]);
     assert_eq!(device.note(&taken_back, &admin, History, NOW), (KEPT, false));
     assert_eq!(device.shown(NOW), [1, 2]);
+}
+
+// ----------------------------------- what the chain's log does not reach
+
+/// The chain keeps a bounded log of a room's changes, and a record is
+/// judged by what stood at its own date. A record dated before the log
+/// reaches could not be checked: it is refused as history, for good,
+/// and never by a guess. And since a note is never dated before the
+/// line it speaks of, a delete that could not be checked never leaves
+/// its line showing: the line could not be checked either.
+#[test]
+fn what_is_dated_before_the_chains_log_reaches_is_refused_as_history() {
+    let (alice, carol) = (who(1), who(3));
+    let lines: Vec<RoomLine> = (1..=3).map(|n| line(&alice, n, THEN + n as u64 * S, &[])).collect();
+    // An administrator took the second line back half a second after it was written.
+    let taken_back = delete(&carol, THEN + 2 * S + 500, id(&lines[1]));
+    // One peer took the delete; another never did, and still gives the line.
+    let mut peer = Device::new(64, true);
+    let mut stale = Device::new(64, true);
+    for line in &lines {
+        peer.line(line, &reads(&alice, 0), History, NOW);
+        stale.line(line, &reads(&alice, 0), History, NOW);
+    }
+    peer.note(&taken_back, &reads(&carol, RIGHT_DELETE), History, NOW);
+    assert_eq!((peer.shown(NOW), stale.shown(NOW)), (vec![1, 3], vec![1, 2, 3]));
+    // What the asker's caller read of the chain: the log reaches back to `reach`.
+    let known = |author: Account| match author == carol.account {
+        true => reads(&carol, RIGHT_DELETE),
+        false => reads(&alice, 0),
+    };
+    let comes = |reach: u64, beyond: fn() -> Reads| {
+        let mut asker = Device::new(64, false);
+        let ask = asker.room.ask(2, NOW, 10).unwrap();
+        let mut became: Vec<(u64, Outcome)> = vec![];
+        for (from, peer) in [&peer, &stale].into_iter().enumerate() {
+            let answer = peer.room.answer(&ask, 1, NOW, WAIT).unwrap();
+            let read = |author: Account, _version: u32, at_ms: u64| match at_ms < reach {
+                true => beyond(),
+                false => Reads::Writer(known(author)),
+            };
+            let took = asker.room.take_answer(&ask, &answer, from as u32, NOW, read);
+            became.extend(answer.notes.iter().map(|note| note.note.at_ms).zip(took.notes.clone()));
+            became.extend(answer.lines.iter().map(|line| line.line.at_ms).zip(took.lines.clone()));
+            asker.write(took.writes);
+        }
+        (asker.shown(NOW), asker.room.earlier(2, NOW, WAIT), became, reach)
+    };
+    // Everything dated before the reach, and nothing else, could not be checked.
+    let unchecked = |(_, _, became, reach): &(Vec<u16>, Earlier, Vec<(u64, Outcome)>, u64)| {
+        became
+            .iter()
+            .all(|(at_ms, what)| (*at_ms < *reach) == (*what == Outcome::Left(Why::Unchecked)))
+    };
+    // THE LOG REACHES BACK TO A TIME AFTER THE DELETE: the delete could not be checked, and its line, dated
+    // no later, could not be either. The second line does not show, though a peer gave it.
+    let after = comes(THEN + 2 * S + 700, || Reads::BeyondReach);
+    assert!(unchecked(&after), "{after:?}");
+    // (The answers are counted, as answers that are done with: one gave a line, so there may be more.)
+    assert_eq!((&after.0, after.1), (&vec![3], Earlier::More));
+    // THE LOG REACHES BACK TO A TIME BETWEEN THE LINE AND ITS DELETE: the delete is believed, the line could
+    // not be checked. It does not show.
+    let between = comes(THEN + 2 * S + 200, || Reads::BeyondReach);
+    assert!(unchecked(&between), "{between:?}");
+    assert_eq!(between.0, [3]);
+    // THE LOG REACHES ALL OF IT: the line is taken from the peer that gives it, and the delete takes it back.
+    let all = comes(0, || Reads::BeyondReach);
+    assert_eq!((&all.0, unchecked(&all)), (&vec![1, 3], true));
+    // NOT "NOTHING IS KNOWN YET": of a writer the caller has yet to read of, the answers wait and the
+    // request stays open; what could not be checked is refused and done with.
+    let waiting = comes(THEN + 2 * S + 700, || Reads::NotYet);
+    assert_eq!((&waiting.0, waiting.1), (&vec![3], Earlier::Arriving));
 }
