@@ -608,17 +608,15 @@ pub mod service {
         u64::from(seconds) * 1000
     }
 
-    /// The room's policy, as its row keeps it. A room that has no row
-    /// (it was made before the table was) gets a policy that begins now,
-    /// with its admins seated: what was written before now could not be
-    /// checked, and nothing is guessed about it.
+    /// The room's policy, as its row keeps it. EVERY ROOM HAS THE ROW FROM
+    /// ITS MAKING, and it leaves with the room: where there is none the
+    /// action is refused. (There is one form of a room, and no reader of
+    /// an older one: a policy made up here would begin at a time of this
+    /// service's choosing, and say of the room's seats what no log
+    /// shows.)
     fn policy_of(table: &TalkPolicyTable, room: &Room) -> Policy {
         let Some(row) = table.get_index_pk().get(&room.name) else {
-            let mut policy = Policy::new(policy_time(now()), room.creator.value);
-            for admin in &room.admins {
-                changed(policy.seat(policy.since_ms, admin.value, EVERY_RIGHT));
-            }
-            return policy;
+            abort_message("the room has no policy row")
         };
         match Policy::unpack(&row.policy) {
             Some(policy) => policy,
