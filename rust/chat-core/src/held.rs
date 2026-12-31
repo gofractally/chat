@@ -2517,11 +2517,13 @@ impl HeldRoom {
         for asked in self.asked.values_mut() {
             asked.began_ms = asked.began_ms.min(now_ms);
         }
-        let passed = |(from, asked): (&u32, &Counted)| {
-            let over = asked.count >= PEER_ASKS && Counted::at(Some(*asked), now_ms).count == 0;
-            (over && *from < peers).then_some(*from)
+        // (Whether a window has passed is looked at in ONE place: a
+        // peer that is shut and comes inside its window is asked
+        // nothing and stays as it is, `peer_came`.)
+        let shut = |(from, asked): (&u32, &Counted)| {
+            (asked.count >= PEER_ASKS && *from < peers).then_some(*from)
         };
-        let back: Vec<u32> = self.asked.iter().filter_map(passed).collect();
+        let back: Vec<u32> = self.asked.iter().filter_map(shut).collect();
         let mut asks = vec![];
         for from in back {
             let its = self.peer_came(from, now_ms, most);
