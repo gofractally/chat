@@ -61,10 +61,12 @@
 //!
 //! THE LOG HOLDS ONLY WHAT HISTORY READS: admins-only, the wait, the
 //! timer, the effort of the work, and the seats (who held which rights).
-//! THE INTERVAL OF THE WRITERS' RATE IS IN NO LOG: no history is ever
-//! judged by it, and it is the setting turned most often. It takes no
-//! place and is never refused as too often. A change that changes
-//! nothing takes no place either.
+//! THE INTERVAL OF THE WRITERS' RATE IS IN NO LOG: it is read as it is
+//! now for a record of whatever date (a device holds what comes as
+//! history to the interval in force when it comes, by the records' own
+//! dates), and it is the setting turned most often. It takes no place
+//! and is never refused as too often. A change that changes nothing
+//! takes no place either.
 //!
 //! The rule is here once, as pure functions: the service applies a change
 //! with them and a device reads with them. Nothing here reads a chain or
@@ -476,10 +478,11 @@ mod tests {
         assert_eq!(policy.set(MADE + 40 * S, most, Creator), Ok(true));
     }
 
-    /// The interval is the setting turned most often, and no history is
-    /// judged by it. (Were it a change like the others, a hundred turns
-    /// of it would push every other change out of the log, and nothing
-    /// written before them could be checked.)
+    /// The interval is the setting turned most often, and it is read as
+    /// it is now for a record of whatever date. (Were it a change like
+    /// the others, a hundred turns of it would push every other change
+    /// out of the log, and nothing written before them could be
+    /// checked.)
     #[test]
     fn the_interval_alone_takes_no_place_in_the_log_and_the_effort_takes_one() {
         let mut policy = Policy::new(MADE, OWNER);

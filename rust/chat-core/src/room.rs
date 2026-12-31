@@ -53,8 +53,12 @@
 //! from the chain's bounded log of the room's changes.
 //! WHERE THAT LOG DOES NOT REACH A RECORD'S DATE the caller refuses the
 //! record as history itself ("could not be checked") and hands nothing
-//! in: never a guess, and never "unknown means held". Only the interval
-//! of the rate is read now: no history is ever judged by it.
+//! in: never a guess, and never "unknown means held". ONLY THE INTERVAL
+//! OF THE RATE IS READ AS IT IS NOW, for a record of whatever date: the
+//! chain keeps no log of it. The judge holds no history to it. The held
+//! room does, by the records' own dates (`crate::held`): a device that
+//! comes later takes of a writer's earlier lines what the interval in
+//! force NOW allows, whatever it was when they were written.
 //!
 //! A NOTE BY A RIGHT STANDS BY THE SEAT AT ITS DATE, whatever became of
 //! its author's membership since. A delete by the right to delete and a

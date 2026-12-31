@@ -1888,6 +1888,47 @@ fn the_interval_of_a_writers_rate_is_the_rooms_setting() {
     assert_eq!(judge_line(&line(&alice, NOW), &at), history(spent));
 }
 
+/// A COUNT KEPT UNDER ONE INTERVAL IS READ BY THE INTERVAL IN FORCE WHEN
+/// THE NEXT LINE COMES. A writer that spent its burst waits as the
+/// room's interval says NOW. Where the interval is MADE SHORTER its
+/// lines are due as soon as the shorter one says, one for each of the
+/// shorter intervals that passed; where it is made longer, as late as
+/// the longer one says, and nobody has a burst anew. Nothing is kept of
+/// the interval a count was made under.
+#[test]
+fn a_count_kept_under_one_interval_is_read_by_the_interval_in_force_when_the_next_line_comes() {
+    const MINUTE: u64 = 60_000;
+    let alice = who(1);
+    let key = alice.pin();
+    // Ten lines at once in a room with this interval, and an eleventh that is too fast.
+    let spent = |every_ms: u64| {
+        let mut device = Kept {
+            key: &key,
+            rights: 0,
+            rate: Rate::default(),
+            by_right: Rate::default(),
+        };
+        let burst: Vec<bool> = (0..=ROOM_RATE_BURST).map(|_| device.line(&alice, 0, every_ms)).collect();
+        assert_eq!(burst, [vec![true; ROOM_RATE_BURST as usize], vec![false]].concat());
+        device
+    };
+    // SHORTER. At a minute's interval nothing is due five seconds on. The interval is made a second: five
+    // seconds on five lines are due, one for each second that passed, and the sixth is too fast.
+    let mut device = spent(MINUTE);
+    assert!(!device.line(&alice, 5000, MINUTE));
+    let taken: Vec<bool> = (0..6).map(|_| device.line(&alice, 5000, ROOM_RATE_EVERY_MS)).collect();
+    assert_eq!(taken, [true, true, true, true, true, false]);
+    // LONGER. At a second's interval the burst would be clear ten seconds on. The interval is made a
+    // minute: nothing is due then, nor a millisecond before the minute; at the minute one line is, and
+    // one only.
+    let mut device = spent(ROOM_RATE_EVERY_MS);
+    let taken: Vec<bool> = [10_000, MINUTE - 1, MINUTE, MINUTE]
+        .into_iter()
+        .map(|ms| device.line(&alice, ms, MINUTE))
+        .collect();
+    assert_eq!(taken, [false, false, true, false]);
+}
+
 #[test]
 fn of_two_pins_of_one_millisecond_the_later_counter_holds() {
     let at = |tick: u16, message: [u8; 16]| RoomNoteSigned {
