@@ -8,7 +8,7 @@
 mod common;
 use chat_client_plugin::talk::{self, Answered, Noted, Read, Said};
 use chat_core::clear::{make_room_line, make_room_note, room_line_id, sign_room_line};
-use chat_core::held::{Outcome, Reads, Why, Writer};
+use chat_core::held::{Outcome, Reads, Refused, Why, Writer};
 use chat_core::room::{Dropped, Earlier, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::wire::*;
@@ -345,7 +345,7 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
             panic!()
         };
         let answer = alice
-            .on(move |host| host.run(async move { talk::answer(&asked, 0, LATER, WAIT).await }))
+            .on(move |host| host.run(async move { talk::answer(&asked, 0, 0, LATER, WAIT).await }))
             .unwrap()
             .expect("alice keeps the room");
         assert!(answer.lines.len() <= MAX_ANSWER_LINES);
@@ -379,17 +379,26 @@ fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
     // She made the room, and reads where it starts. He is told that nothing earlier was given: that the
     // room starts there is his peer's word, and no page reads a peer's word as the room's.
     assert_eq!((hers.earlier, his.earlier), (Earlier::Start, Earlier::None));
-    // An ask for a room that a device keeps nothing of is answered with nothing.
+    // An ask for a room that a device keeps nothing of is refused in one word; and in another, the ask of
+    // a peer that the device has no number for: the door that answers is the one that counts.
     let stranger = RoomAsk {
         room: room("elsewhere"),
         wanted: vec![],
         range: Some(RoomRange::ALL),
         most: 10,
     };
-    assert_eq!(
-        alice.on(move |host| host.run(async move { talk::answer(&stranger, 0, LATER, WAIT).await })),
-        Ok(None)
-    );
+    let unnumbered = RoomAsk {
+        room: lobby.clone(),
+        ..stranger.clone()
+    };
+    let refused = alice.on(move |host| {
+        host.run(async move {
+            let elsewhere = talk::answer(&stranger, 0, 0, LATER, WAIT).await?;
+            let nobody = talk::answer(&unnumbered, ROOM_ASK_PEERS, 0, LATER, WAIT).await?;
+            Ok((elsewhere, nobody))
+        })
+    });
+    assert_eq!(refused, Ok((Err(Refused::OtherRoom), Err(Refused::Enough))));
     // Bob's device starts again: it reads from its rows what it took from the answers.
     let bob = world.restart(bob);
     assert_eq!(page(&bob, &lobby, 0).lines, hers.lines);

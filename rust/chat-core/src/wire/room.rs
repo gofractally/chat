@@ -76,6 +76,22 @@ pub const ROOM_ASK_PEERS: u32 = 64;
 /// is asked no more.
 pub const ROOM_NOTE_PAGES: u32 =
     (2 * ROOM_KEEP + MAX_ANSWER_NOTES as u32) / MAX_ANSWER_NOTES as u32;
+/// The fewest lines a full answer holds: lines of the largest size
+/// (`MAX_ROOM_LINE`). 7, where an answer of short lines holds
+/// `MAX_ANSWER_LINES`.
+pub const MIN_ANSWER_LINES: u32 = (MAX_ROOM_ANSWER / MAX_ROOM_LINE) as u32;
+
+/// THE ANSWERS ONE PEER IS GIVEN BETWEEN TWO OF ITS COMINGS by a device
+/// that keeps `keep` (`crate::held`): as many as give it every line the
+/// device keeps where each answer holds no more than a full answer of
+/// the largest lines does, and a round's worth, which give it every
+/// note. A peer that asks on after those is making work, and is refused
+/// until it comes again. (Counted by the `MAX_ANSWER_LINES` of an
+/// answer of short lines, a peer that asks for a room of long lines
+/// would be refused with a part of it.)
+pub const fn room_answers(keep: u32) -> u32 {
+    keep.div_ceil(MIN_ANSWER_LINES) + ROOM_NOTE_PAGES
+}
 
 // ----------------------------------------------------------------- records
 

@@ -104,7 +104,7 @@ use crate::engine::identity;
 use crate::rand;
 use crate::store::{self, Talk};
 use chat_core::clear::{room_line_work_of, sign_room_line, sign_room_note};
-use chat_core::held::{HeldRoom, Outcome, Reads, Writer, Writes};
+use chat_core::held::{HeldRoom, Outcome, Reads, Refused, Writer, Writes};
 use chat_core::keys::{Key, PinnedKey};
 use chat_core::room::{Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
 use chat_core::wire::{
@@ -692,16 +692,24 @@ pub async fn next_ask(
     look(room, |held| held.ask(peers, now_ms, most)).await
 }
 
-/// The answer to a peer's ask, from what a page of this device reads.
-/// None: the device keeps nothing of the room it asks for.
+/// The answer to an ask of peer number `from` (the caller's number for
+/// it, as in [`peer_came`]), from what a page of this device reads.
+/// COUNTED: between two of its comings a peer is given no more answers
+/// than give it all that the device keeps (`HeldRoom::answer_to`).
+/// Asking on, it is refused in one word, and so is an ask for a room the
+/// device keeps nothing of: the caller hands the peer the word in place
+/// of an answer, and the peer's caller reads it as a peer that will
+/// answer nothing ([`peer_left`]) until it comes again.
 pub async fn answer(
     ask: &RoomAsk,
+    from: u32,
     peers: u32,
     now_ms: u64,
     wait_ms: u64,
-) -> Result<Option<RoomAnswer>> {
-    let answer = look_if(&ask.room, |held| held.answer(ask, peers, now_ms, wait_ms)).await?;
-    Ok(answer.flatten())
+) -> Result<std::result::Result<RoomAnswer, Refused>> {
+    let give = |held: &mut HeldRoom| held.answer_to(from, ask, peers, now_ms, wait_ms);
+    let answer = look_if(&ask.room, give).await?;
+    Ok(answer.unwrap_or(Err(Refused::OtherRoom)))
 }
 
 /// What became of an answer: of each of its notes and each of its lines,

@@ -11,7 +11,9 @@ use chat_core::clear::{
     make_room_line, make_room_note, room_line_id, room_line_id_of, room_line_signed, room_note_id,
     sign_room_line, sign_room_note, ClearError,
 };
-use chat_core::held::{HeldRoom, Noting, Outcome, Reads, Shown, Why, Writer, Writes, Writing};
+use chat_core::held::{
+    HeldRoom, Noting, Outcome, Reads, Refused, Shown, Why, Writer, Writes, Writing,
+};
 use chat_core::room::{
     missing, Arrival, Dropped, Earlier, Standing, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN,
 };
@@ -5617,4 +5619,95 @@ fn a_record_of_a_writer_the_chain_does_not_have_is_refused_and_its_answer_is_cou
     // It was counted: the same answer again is an answer to no open ask, whatever the caller now reads.
     assert_eq!(device.answer(&ask, &answer, 0), (vec![Outcome::Left(Why::NotAsked)], vec![]));
     assert_eq!(device.count("mark"), 0);
+}
+
+// ------------------------------------------- how often a peer is answered
+
+/// AN ANSWER COSTS ITS GIVER WORK, AND AN ASK COSTS ITS ASKER NONE. So a
+/// peer is answered, between two of its comings, no more often than
+/// gives it all that the device keeps; after that it is refused in one
+/// word until it comes again. The count is each peer's own, by its
+/// number; an ask for another room is refused in another word and counts
+/// for nothing; a peer that has no number is refused at once; and the
+/// count is in no row.
+#[test]
+fn a_peer_is_answered_no_more_often_between_two_comings_than_gives_it_all_the_device_keeps() {
+    let alice = who(1);
+    let mut device = Device::new(8, false);
+    for n in 1..=3u16 {
+        let line = line(&alice, n, THEN + n as u64 * S, &[]);
+        assert_eq!(device.line(&line, &reads(&alice, 0), History, NOW), (KEPT, false));
+    }
+    let all = asks(&[], Some(ALL), 64);
+    let given = device.room.answer(&all, 1, NOW, WAIT).unwrap();
+    assert_eq!(given.lines.len(), 3);
+    let elsewhere = RoomAsk {
+        room: named("elsewhere").clone(),
+        ..all.clone()
+    };
+    // A device that keeps 8: two answers give its lines where they are as long as lines can be, and a
+    // round's worth give its notes.
+    let most = room_answers(8);
+    assert_eq!((MIN_ANSWER_LINES, most), (7, 2 + ROOM_NOTE_PAGES));
+    // PEER 5 asks the same again and again: it is given the answer that many times, and then one word.
+    for n in 0..most {
+        assert_eq!(device.room.answer_to(5, &all, 1, NOW, WAIT).as_ref(), Ok(&given), "{n}");
+        // (An ask for another room is refused in another word, and counts for nothing.)
+        assert_eq!(device.room.answer_to(5, &elsewhere, 1, NOW, WAIT), Err(Refused::OtherRoom));
+    }
+    // Whatever it asks for then: everything, the notes alone, a line by its id.
+    let notes_alone = asks(&[], Some(ALL), 0);
+    let by_id = asks(&[id(&given.lines[0])], None, 64);
+    for ask in [&all, &notes_alone, &by_id, &all] {
+        assert_eq!(device.room.answer_to(5, ask, 1, NOW, WAIT), Err(Refused::Enough));
+    }
+    // THE COUNT IS EACH PEER'S OWN: peer 6 is answered. A peer that has no number is not.
+    assert_eq!(device.room.answer_to(6, &all, 1, NOW, WAIT).as_ref(), Ok(&given));
+    assert_eq!(device.room.answer_to(ROOM_ASK_PEERS, &all, 1, NOW, WAIT), Err(Refused::Enough));
+    // ANOTHER PEER'S COMING changes nothing for peer 5. AT ITS OWN COMING it is answered again, as often.
+    device.room.peer_came(6);
+    assert_eq!(device.room.answer_to(5, &all, 1, NOW, WAIT), Err(Refused::Enough));
+    device.room.peer_came(5);
+    for n in 0..most {
+        assert!(device.room.answer_to(5, &all, 1, NOW, WAIT).is_ok(), "{n}");
+    }
+    assert_eq!(device.room.answer_to(5, &all, 1, NOW, WAIT), Err(Refused::Enough));
+    // The count is in no row: the value made again from its rows has answered nobody.
+    let mut again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
+    assert_eq!(again.answer_to(5, &all, 1, NOW, WAIT).as_ref(), Ok(&given));
+}
+
+/// THAT MANY ANSWERS BRING AN HONEST ASKER THE WHOLE ROOM, WHERE ITS LINES
+/// ARE AS LONG AS LINES CAN BE. An answer holds 64 short lines, and seven
+/// of a text as long as a text can be. A device keeps 560 such lines. One
+/// that comes with nothing asks it until there is nothing to ask, through
+/// the door that counts, and holds what its peer holds. THAT TOOK MORE
+/// ANSWERS THAN 560 LINES AT 64 AN ANSWER AND A ROUND OF NOTES COME TO:
+/// counted by the 64, the asker would have been refused with a part of
+/// the room.
+#[test]
+fn the_answers_a_peer_is_given_bring_it_a_room_of_the_longest_lines_whole() {
+    const LINES: u16 = 560;
+    let alice = who(1);
+    let text = "x".repeat(MAX_ROOM_TEXT);
+    let mut peer = Device::new(LINES as u32, true);
+    for n in 1..=LINES {
+        let line = texted(&alice, n, THEN + n as u64 * S, 0, &text);
+        assert_eq!(peer.line(&line, &reads(&alice, 0), History, NOW), (KEPT, false));
+    }
+    let mut asker = Device::new(LINES as u32, false);
+    let mut answers = 0;
+    while let Some(ask) = asker.room.ask(1, NOW, 64) {
+        let answer = peer.room.answer_to(0, &ask, 1, NOW, WAIT);
+        let answer = answer.unwrap_or_else(|why| panic!("answer {answers}: {why:?}"));
+        assert!(answer.lines.len() <= 7);
+        asker.answer(&ask, &answer, 0);
+        answers += 1;
+    }
+    let ids = |device: &Device| -> Vec<Id> { device.room.lines(NOW).iter().map(|line| line.id).collect() };
+    assert_eq!(ids(&asker).len(), LINES as usize);
+    assert_eq!(ids(&asker), ids(&peer));
+    let by_the_64 = (LINES as u32).div_ceil(MAX_ANSWER_LINES as u32) + ROOM_NOTE_PAGES;
+    assert!(answers > by_the_64, "{answers} answers, {by_the_64}");
+    assert!(answers <= room_answers(LINES as u32), "{answers}");
 }
