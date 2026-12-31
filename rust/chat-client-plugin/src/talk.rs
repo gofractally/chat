@@ -101,9 +101,24 @@
 //! stands now (a seat given is such a change); and, but for a note made
 //! by a right, no earlier than the writer's joining and the wait the
 //! room asks. A DELETE IS DATED NO EARLIER THAN THE LINE IT NAMES, AND
-//! A PIN AFTER THE PIN THAT HOLDS (`chat_core::held`). WHERE THE DATE
-//! THE CHAIN ASKS FOR LIES FURTHER AHEAD OF THE CLOCK THAN THE JUDGE'S
-//! WINDOW, NOTHING IS WRITTEN. Within the window the record is dated
+//! A PIN AFTER THE PIN THAT HOLDS (`chat_core::held`).
+//!
+//! AND AN OWN LINE IS DATED SO THAT A DEVICE THAT COMES LATER TAKES IT.
+//! Such a device holds a writer's lines to its rate BY THEIR DATES (ten
+//! and then one an interval, in any stretch of time), where a device
+//! that is there counts them as they arrive. While the date the chain
+//! asks for is ahead of the clock, every line would carry that one
+//! date: the devices that are there would take them, and one that
+//! comes later would leave all but ten. So a line is dated no earlier
+//! than the rate admits one more by the dates of the writer's own lines
+//! that this device holds (`HeldRoom::admits`): the eleventh line of a
+//! date stands an interval after it, the twelfth two.
+//!
+//! WHERE THE DATE SO ASKED FOR LIES FURTHER AHEAD OF THE CLOCK THAN THE
+//! JUDGE'S WINDOW, NOTHING IS WRITTEN, and the refusal says which of
+//! the three it is ([`NotYet`]): the account's wait is not over; the
+//! room was made or its settings changed later than this device's clock
+//! reaches; or the room's rate. Within the window the record is dated
 //! ahead of the device's clock, as the judge lets any writer date one.
 //!
 //! No clock runs here either: every call is handed the time, and a room
@@ -467,7 +482,11 @@ pub async fn take_note(
 /// membership nor a wait, and neither is asked here. (An account that
 /// does not hold it makes a note only of a line of its own, as a
 /// member.)
-fn own_floor(chain: &Chain, account: Account, right: Option<u32>) -> u64 {
+///
+/// WITH IT, WHICH OF THE TWO HOLDS THE DATE UP: the wait, where the
+/// joining and the wait end later than the room's making and its newest
+/// change; else those.
+fn own_floor(chain: &Chain, account: Account, right: Option<u32>) -> (u64, NotYet) {
     let made_ms = u64::from(chain.made_s) * 1000;
     let floor = made_ms.max(chain.policy.changed_ms());
     let (settings, seats) = chain.policy.now();
@@ -476,21 +495,65 @@ fn own_floor(chain: &Chain, account: Account, right: Option<u32>) -> u64 {
         seats.iter().any(its)
     };
     if right.is_some_and(holds) {
-        return floor;
+        return (floor, NotYet::Changed);
     }
     let (_, joined_s, wait_s) = membership(chain, settings.wait_s);
-    floor.max(u64::from(joined_s) * 1000 + u64::from(wait_s) * 1000)
+    let waited = u64::from(joined_s) * 1000 + u64::from(wait_s) * 1000;
+    match waited > floor {
+        true => (waited, NotYet::Wait),
+        false => (floor, NotYet::Changed),
+    }
+}
+
+/// WHY NOTHING OF THE USER'S OWN IS WRITTEN NOW: the date the record
+/// would carry lies further ahead of this device's clock than the
+/// judge's window, and every device would refuse it as one out of its
+/// time. ONE WORD FOR EACH CAUSE, and the refusal's text is the word's
+/// ([`NotYet::text`]): a caller tells the user what is true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotYet {
+    /// The account's wait in the room is not over: its joining and the
+    /// wait the room asks end later than that.
+    Wait,
+    /// The room was made, or its settings or seats changed, at a time
+    /// of the chain's that lies later than that: this device's clock is
+    /// behind the chain's.
+    Changed,
+    /// The room's rate: by the dates of the account's own lines that
+    /// this device holds, its next line is not due until later than
+    /// that.
+    Rate,
+}
+
+impl NotYet {
+    /// The refusal's text.
+    pub const fn text(self) -> &'static str {
+        match self {
+            NotYet::Wait => {
+                "this account writes nothing in that room yet: its wait there is not over"
+            }
+            NotYet::Changed => {
+                "nothing is written in that room yet: it was made or changed later than this device's clock reaches"
+            }
+            NotYet::Rate => {
+                "this account writes no line in that room yet: by the room's rate its next line is not due"
+            }
+        }
+    }
+
+    fn refusal<T>(self) -> Result<T> {
+        Err(Error::new(self.text()))
+    }
 }
 
 /// The date an own record is given at `now_ms`: the clock's, and no
 /// earlier than `floor` ([`own_floor`]). WHERE THE FLOOR LIES FURTHER
 /// AHEAD OF THE CLOCK THAN THE JUDGE'S WINDOW, NOTHING IS WRITTEN: every
-/// device would refuse the record, as one out of its time.
-fn dated(floor: u64, now_ms: u64) -> Result<u64> {
+/// device would refuse the record, as one out of its time. The refusal
+/// says what holds the floor there.
+fn dated((floor, held_by): (u64, NotYet), now_ms: u64) -> Result<u64> {
     if floor > now_ms.saturating_add(ROOM_LIVE_WINDOW_MS) {
-        return Err(Error::new(
-            "this account writes nothing in that room yet: its wait there is not over",
-        ));
+        return held_by.refusal();
     }
     Ok(now_ms.max(floor))
 }
@@ -505,8 +568,12 @@ fn dated(floor: u64, now_ms: u64) -> Result<u64> {
 ///
 /// ITS DATE is the clock handed in, AND NO EARLIER THAN WHAT THE CHAIN
 /// SAYS LETS A LINE OF THIS ACCOUNT STAND ([`own_floor`]): a device's
-/// clock may be behind the chain's. Where that lies further ahead than
-/// the judge's window, nothing is written.
+/// clock may be behind the chain's. AND NO EARLIER THAN THE ROOM'S RATE
+/// ADMITS ONE MORE LINE OF THIS ACCOUNT BY THE DATES of its own lines
+/// that the device holds (`HeldRoom::admits`, at the interval the chain
+/// says now): the rule a device that comes later takes them by. Where
+/// the date lies further ahead than the judge's window, nothing is
+/// written, and the refusal says why ([`NotYet`]).
 ///
 /// WHERE THE ROOM ASKS FOR WORK (the effort in force at the line's
 /// date), the work is done here, over the line as it will be signed and
@@ -525,8 +592,12 @@ pub async fn write_line(
 ) -> Result<(RoomLine, Outcome, bool)> {
     let identity = identity()?;
     let nonce = rand::bytes::<16>()?;
-    let at_ms = dated(own_floor(chain, author, None), now_ms)?;
-    let write = look(room, |held| held.to_write(at_ms)).await?;
+    let from_ms = dated(own_floor(chain, author, None), now_ms)?;
+    let every_ms = u64::from(chain.policy.every_ms);
+    let write = look(room, |held| held.to_write(held.admits(author, from_ms, every_ms))).await?;
+    if write.at_ms > now_ms.saturating_add(ROOM_LIVE_WINDOW_MS) {
+        return NotYet::Rate.refusal();
+    }
     let Reads::Writer(by) = reads(chain, author, author_version, write.at_ms) else {
         return Err(Error::new(
             "the chain does not say what holds for a line of this account written now",

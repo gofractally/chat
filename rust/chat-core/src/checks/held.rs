@@ -6878,3 +6878,92 @@ fn a_row_of_lines_that_name_long_lines_far_below_does_not_hold_a_newcomers_floor
     // when the floor comes down to it.)
     assert_eq!(answers, 13);
 }
+
+// ------------------------------------ the date the rate admits a line at
+
+/// THE EARLIEST DATE THE RATE ADMITS ONE MORE LINE OF A WRITER AT
+/// (`HeldRoom::admits`), held against the rule that a device which comes
+/// later goes by (`within_rate`): at the date it says the line stands
+/// within its writer's rate by the dates, and at no date tried from the
+/// one asked from up to it does it. An own line dated so is taken by
+/// every such device.
+#[test]
+fn the_date_the_rate_admits_one_more_line_at_is_the_earliest_that_stands_within_the_rate() {
+    let alice = who(1);
+    let every = ROOM_RATE_EVERY_MS;
+    // A date ahead of the clock, as the date the chain asks for may be.
+    let f = NOW + 20 * S;
+    // A device that took lines of alice with these dates as they were written, one a second by its clock
+    // (so that each is within her rate as it arrives, whatever its date).
+    let holding = |dates: &[u64]| {
+        let mut device = Device::new(64, false);
+        for (n, at) in dates.iter().enumerate() {
+            let now = NOW + n as u64 * every;
+            let took = device.line(&line(&alice, n as u16, *at, &[]), &reads(&alice, 0), Live, now);
+            assert_eq!(took, (KEPT, true), "{n}");
+        }
+        device
+    };
+    let stands = |device: &Device, at: u64| device.room.within_rate(alice.account, at, every);
+    // What `admits` says from `from`, held to the rule: tried are `from`, each of her dates from there on,
+    // every half interval, and the millisecond before the date it says.
+    let earliest = |dates: &[u64], from: u64| {
+        let device = holding(dates);
+        let at = device.room.admits(alice.account, from, every);
+        assert!(at >= from && stands(&device, at), "{dates:?} {from} {at}");
+        let mut tried: Vec<u64> = dates.to_vec();
+        tried.extend((from..at).step_by(every as usize / 2));
+        tried.push(at.saturating_sub(1));
+        let early: Vec<u64> = tried.into_iter().filter(|date| (from..at).contains(date)).collect();
+        assert!(early.iter().all(|date| !stands(&device, *date)), "{dates:?} {from} {at}");
+        at
+    };
+    // NOTHING OF HERS IS HELD: any date.
+    assert_eq!(earliest(&[], f), f);
+    // NINE LINES OF ONE DATE: a tenth stands at that date, and before it.
+    assert_eq!((earliest(&[f; 9], f), earliest(&[f; 9], f - 5)), (f, f - 5));
+    // TEN: the eleventh stands an interval after them, the twelfth two, and so on.
+    let mut pile = vec![f; 10];
+    for n in 1..=5 {
+        let at = earliest(&pile, f);
+        assert_eq!(at, f + n * every);
+        pile.push(at);
+    }
+    // (Asked from before the ten: an interval before them a line stands; any nearer, only after them.)
+    assert_eq!(
+        (earliest(&[f; 10], f - every), earliest(&[f; 10], f - every + 1)),
+        (f - every, f + every)
+    );
+    // BETWEEN HER OWN LINES, where the rate has room: three lines and one far later.
+    let apart = [f, f, f, f + 90 * every];
+    assert_eq!((earliest(&apart, f - 7), earliest(&apart, f + 7)), (f - 7, f + 7));
+    // TWO TENS FAR APART: an eleventh line stands an interval after the first ten, between the two.
+    let mut two: Vec<u64> = vec![f; 10];
+    two.extend([f + 60 * every; 10]);
+    assert_eq!(earliest(&two, f), f + every);
+    // TWO TENS FIVE INTERVALS APART (taken as they arrived: by their dates they are more than the rate
+    // already): no line stands between them, and one more stands only where the rate has caught up.
+    let mut close: Vec<u64> = vec![f; 10];
+    close.extend([f + 5 * every; 10]);
+    assert_eq!(earliest(&close, f), f + 11 * every);
+    // ANOTHER WRITER'S LINES do not count.
+    let device = holding(&[f; 10]);
+    let bob = who(2);
+    assert_eq!(device.room.admits(bob.account, f, every), f);
+    // AND A LONGER INTERVAL asks for as much more.
+    assert_eq!(device.room.admits(alice.account, f, 5 * every), f + 5 * every);
+    // THE DEVICE THAT COMES LATER: given the ten and the five that follow them at the dates the rate admits,
+    // it takes all fifteen; given the fifteen at the one date, it leaves five.
+    let comes = |dates: &[u64]| {
+        let lines: Vec<RoomLine> = dates.iter().enumerate().map(|(n, at)| line(&alice, n as u16, *at, &[])).collect();
+        let mut late = Device::new(64, false);
+        let ask = late.room.ask(1, NOW + 3600 * S, 64).unwrap();
+        let answer = RoomAnswer {
+            lines,
+            ..nothing(false)
+        };
+        let took = late.room.take_answer(&ask, &answer, 0, NOW + 3600 * S, told(everyone));
+        took.lines.iter().filter(|what| **what == KEPT).count()
+    };
+    assert_eq!((comes(&pile), comes(&[f; 15])), (15, 10));
+}

@@ -1728,7 +1728,7 @@ impl HeldRoom {
     /// t(i) - i * interval is more than a burst less one, times the
     /// interval, over that of a later line. Only a pair with the new line
     /// between its two, or as one of them, can be new.)
-    fn within_rate(&self, writer: Account, at_ms: u64, every_ms: u64) -> bool {
+    pub(crate) fn within_rate(&self, writer: Account, at_ms: u64, every_ms: u64) -> bool {
         let every = i128::from(rate_interval(every_ms).max(1));
         let its = || (writer, FIRST)..=(writer, RoomKey::LAST);
         let stands = self.wrote.range(its()).chain(self.own.range(its()));
@@ -1743,6 +1743,59 @@ impl HeldRoom {
         !high
             .zip(low)
             .is_some_and(|(high, low)| high - low > burst * every)
+    }
+
+    /// THE EARLIEST DATE AT WHICH THE RATE ADMITS ONE MORE LINE OF
+    /// `writer`, at or after `from_ms`, BY THE DATES of its lines and of
+    /// the marks of its own deletes that the value holds (`every_ms`:
+    /// the room's interval now). It is the rule a device that comes
+    /// later holds history to ([`Why::PastRate`]): a writer that dates
+    /// every line of its own so has them all taken there, whatever
+    /// order they are given in (of lines that stand within the rate
+    /// together, any part does). No clock is read.
+    ///
+    /// (Its lines in order, the new one stands at one PLACE among them:
+    /// after those dated up to its own date. At a place it is dated no
+    /// earlier than the line before it, and than a burst less one of
+    /// intervals under the highest level before it lets it; and the
+    /// lines after it, each one place on for it, must stand within the
+    /// rate after it and after those before it. The earliest place at
+    /// which that holds is the answer; as the newest of all it always
+    /// does.)
+    pub fn admits(&self, writer: Account, from_ms: u64, every_ms: u64) -> u64 {
+        let every = i128::from(rate_interval(every_ms).max(1));
+        let burst = i128::from(ROOM_RATE_BURST) - 1;
+        let its = || (writer, FIRST)..=(writer, RoomKey::LAST);
+        let stands = self.wrote.range(its()).chain(self.own.range(its()));
+        let mut dates: Vec<u64> = stands.map(|(_, key)| key.at_ms).collect();
+        dates.sort_unstable();
+        let level = |k: usize| i128::from(dates[k]) - k as i128 * every;
+        // The highest level before each place, and the lowest from it on.
+        let mut high: Vec<Option<i128>> = vec![None; dates.len() + 1];
+        for k in 0..dates.len() {
+            high[k + 1] = high[k].max(Some(level(k)));
+        }
+        let mut low: Vec<Option<i128>> = vec![None; dates.len() + 1];
+        for k in (0..dates.len()).rev() {
+            low[k] = Some(low[k + 1].map_or(level(k), |low| low.min(level(k))));
+        }
+        let from = i128::from(from_ms);
+        let said = |at: i128| u64::try_from(at).unwrap_or(u64::MAX);
+        for place in dates.partition_point(|date| *date <= from_ms)..=dates.len() {
+            let after = place.checked_sub(1).map_or(from, |k| i128::from(dates[k]));
+            let rated = high[place].map_or(from, |high| high + (place as i128 - burst) * every);
+            let at = from.max(after).max(rated);
+            // (The newest of all.)
+            let Some(low) = low[place] else {
+                return said(at);
+            };
+            let own = at - place as i128 * every;
+            let highest = high[place].map_or(own, |high| high.max(own));
+            if at < i128::from(dates[place]) && highest - (low - every) <= burst * every {
+                return said(at);
+            }
+        }
+        from_ms
     }
 
     /// Kept: and what came live costs its writer its rate (`taken`: as the

@@ -6,7 +6,7 @@
 //! their turns.
 
 mod common;
-use chat_client_plugin::talk::{self, Answered, Noted, Read, Said};
+use chat_client_plugin::talk::{self, Answered, NotYet, Noted, Read, Said};
 use chat_core::clear::{make_room_line, make_room_note, room_line_id, sign_room_line};
 use chat_core::held::{Outcome, Reads, Refused, Why, Writer};
 use chat_core::room::{Dropped, Earlier, Start, WorkAsked, RIGHT_DELETE, RIGHT_PIN};
@@ -1684,6 +1684,125 @@ fn an_own_line_is_dated_no_earlier_than_the_chain_lets_it_stand() {
     let slow = by_hand("alice", &lifted.room, 3, NOW - 2000);
     assert_eq!(judges(&bob, &lifted, &slow, "alice", NOW), dropped(Dropped::AdminsOnly));
     assert_eq!(judges(&bob, &lifted, &own, "alice", NOW), (Outcome::Kept, true));
+}
+
+/// AN OWN LINE IS DATED SO THAT A DEVICE THAT COMES LATER TAKES IT. While
+/// the date the chain asks for is ahead of the writer's clock, every
+/// line it writes would carry that one date: the devices that are there
+/// take them as they arrive, and one that comes later goes by the dates
+/// and would leave all but ten. So a line is dated no earlier than the
+/// room's rate admits one more by the dates of the writer's own lines:
+/// from the eleventh on, an interval after the one before. And where a
+/// date lies further ahead of the clock than the judge's window, the
+/// refusal says which of three causes it is.
+#[test]
+fn own_lines_written_while_the_floor_is_ahead_are_dated_by_the_rate_and_a_newcomer_takes_them_all() {
+    const MADE_S: u32 = ((NOW - 3_600_000) / 1000) as u32;
+    const NOW_S: u32 = (NOW / 1000) as u32;
+    let made = u64::from(MADE_S) * 1000;
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let window = ROOM_LIVE_WINDOW_MS;
+    // THE WAIT ENDS THE WINDOW AHEAD OF HER CLOCK: the room asks whoever joins to wait ten minutes, and she
+    // joined eight minutes ago.
+    let mut asks = Policy::new(made, account("dave"));
+    let ten_minutes = Settings {
+        wait_s: 600,
+        ..Settings::default()
+    };
+    asks.set(made + 1000, ten_minutes, By::Creator).unwrap();
+    let waits = Rows {
+        room: room("waits"),
+        policy: asks,
+        made_s: MADE_S,
+        joined_s: NOW_S - 480,
+    };
+    open_as_made([&alice, &bob], &waits);
+    let ends = NOW + window;
+    // TEN LINES AT ONCE: each dated at the wait's end, one after another, and taken.
+    let mut own = vec![];
+    for tick in 0..10u16 {
+        let (line, what, _) = writes(&alice, "alice", &waits, NOW).unwrap();
+        assert_eq!((line.line.at_ms, line.line.tick, what), (ends, tick, Outcome::Kept));
+        own.push(line);
+    }
+    // THE ELEVENTH, a millisecond before an interval has passed. By the dates of her own lines it is not due
+    // until an interval after the ten, which lies further ahead of her clock than the window: nothing is
+    // written, and the word is the rate's.
+    let rows_before = kept(&alice, b"waits").0;
+    let refused = writes(&alice, "alice", &waits, NOW + 999).unwrap_err();
+    assert!(refused.contains(NotYet::Rate.text()), "{refused}");
+    assert_eq!(kept(&alice, b"waits").0, rows_before);
+    // AN INTERVAL ON, and then one each second: each line is dated an interval after the one before, though
+    // her clock is two minutes short of the wait's end all the while. (Dated by the floor alone, every one
+    // of them would carry the date of the ten.)
+    for n in 1..=5u64 {
+        let (line, what, _) = writes(&alice, "alice", &waits, NOW + n * 1000).unwrap();
+        assert_eq!((line.line.at_ms, line.line.tick, what), (ends + n * 1000, 0, Outcome::Kept));
+        own.push(line);
+    }
+    // A DEVICE THAT COMES LATER is given all fifteen in one answer, and takes them all: none is past its
+    // writer's rate there.
+    let carol = world.member("carol");
+    let (name, made_s) = (waits.room.clone(), waits.made_s);
+    let opened = carol.on(move |host| host.run(async move { talk::open(&name, 16, false, made_s).await }));
+    assert_eq!(opened, Ok(true));
+    let (rows, lines) = (waits.clone(), own.clone());
+    let took = carol
+        .on(move |host| {
+            host.run(async move {
+                let asks = talk::peer_came(&rows.room, 0, 1, LATER, 64).await?;
+                let all = asks.iter().find(|to| to.ask.most != 0).expect("the lines are asked for");
+                let answer = RoomAnswer {
+                    room: rows.room.clone(),
+                    notes: vec![],
+                    lines,
+                    whole: true,
+                    start: false,
+                };
+                let chain = rows.of("alice");
+                let read = |author, version, at_ms, _block| talk::reads(&chain, author, version, at_ms);
+                Ok(talk::take_answer(&all.ask, &answer, 0, LATER, read).await?.lines)
+            })
+        })
+        .unwrap();
+    assert_eq!(took, vec![Outcome::Kept; 15]);
+    assert_eq!(page(&carol, &waits.room, 1).lines.len(), 15);
+
+    // THE REFUSAL SAYS ITS CAUSE. THE WAIT: she joined five minutes ago, and the wait ends five minutes on.
+    let far = Rows {
+        room: room("far"),
+        joined_s: NOW_S - 300,
+        ..waits.clone()
+    };
+    open_as_made([&alice, &bob], &far);
+    let refused = writes(&alice, "alice", &far, NOW).unwrap_err();
+    assert!(refused.contains(NotYet::Wait.text()), "{refused}");
+    // THE SETTINGS CHANGED A MOMENT AGO by the chain's clock, and hers is behind it by a second more than the
+    // window: a line dated by her clock would be read by what stood before the change, and one dated at the
+    // change is out of its time on every device. Nothing is written, and the word says that. A second
+    // later the change is within the window, and her line is dated at it.
+    let mut changed = Policy::new(made, account("dave"));
+    let hour = Settings {
+        timer_s: 3600,
+        ..Settings::default()
+    };
+    let change_at = NOW + window + 1000;
+    changed.set(change_at, hour, By::Creator).unwrap();
+    let changed = Rows {
+        room: room("changed"),
+        policy: changed,
+        made_s: MADE_S,
+        joined_s: MADE_S + 60,
+    };
+    open_as_made([&alice, &bob], &changed);
+    let refused = writes(&alice, "alice", &changed, NOW + 999).unwrap_err();
+    assert!(refused.contains(NotYet::Changed.text()), "{refused}");
+    let (line, what, _) = writes(&alice, "alice", &changed, NOW + 1000).unwrap();
+    assert_eq!((line.line.at_ms, what), (change_at, Outcome::Kept));
+    // (Three words, and none is part of another.)
+    let words = [NotYet::Wait, NotYet::Changed, NotYet::Rate].map(NotYet::text);
+    assert!(words.iter().all(|word| words.iter().filter(|other| other.contains(word)).count() == 1));
 }
 
 /// `user` writes a note on its device, whose clock says `now`.
