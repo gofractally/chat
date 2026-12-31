@@ -2106,6 +2106,7 @@ fn the_work_of_one_line_is_no_work_for_another_text_time_or_writer() {
     let asked = asking(&key, EFFORT, Some(block));
     assert!(judge_line(&good, &asked).passed_on());
     let no_work = Judged::Dropped(Dropped::NoWork);
+    let worked_of = room_line_work_of(&good.line).unwrap();
     let changes: [(&str, fn(&mut RoomLineSigned)); 5] = [
         ("text", |line| line.text = "HELLO".into()),
         ("time", |line| line.at_ms += 1),
@@ -2116,21 +2117,26 @@ fn the_work_of_one_line_is_no_work_for_another_text_time_or_writer() {
     for (name, change) in changes {
         let mut other = good.line.clone();
         change(&mut other);
-        // (The number found for the first line is a try like any other
-        // for this one: it is work of six bits for one line in 64, and
-        // for none of these.)
+        // WHAT THE WORK IS OVER is another for another text, time, random
+        // bytes or reply; and with another number, the same is tried
+        // anew. Either way the number found for the first line is a try
+        // like any other for this one: work for one line in 64, whichever
+        // these bytes make it. THE JUDGE GOES BY THIS LINE'S OWN TRY,
+        // signed anew by its writer as it is.
         let of = room_line_work_of(&other).unwrap();
-        assert!(!Work::new(&block.id).holds(&of, other.work.nonce, EFFORT), "{name}");
-        // Signed anew by its writer: it is its author's, and has no work.
+        assert_eq!(of != worked_of, name != "number", "{name}");
+        let own = Work::new(&block.id).holds(&of, other.work.nonce, EFFORT);
         let other = sign_room_line(&alice.id, other).unwrap();
-        assert_eq!(judge_line(&other, &asked), no_work, "{name}");
+        let judged = judge_line(&other, &asked);
+        assert_eq!(judged.accepted(), own, "{name}");
+        if !own {
+            assert_eq!(judged, no_work, "{name}");
+        }
     }
     // ANOTHER WRITER'S COPY of the line, signed as its own, is judged by
     // a try of its own: the first writer's number is work for it only as
-    // any number is, one time in 64. (Of these four copies it is for two,
-    // whose tries begin with six zero bits: each of those is a worked
-    // line of its own writer. The other two have no work.)
-    let mut dropped = vec![];
+    // any number is, one time in 64. (A copy whose own try is work is a
+    // worked line of its own writer.)
     for n in 2..=5 {
         let other = who(n);
         let mut copy = good.line.clone();
@@ -2143,10 +2149,8 @@ fn the_work_of_one_line_is_no_work_for_another_text_time_or_writer() {
         assert_eq!(judged.accepted(), own, "{n}");
         if !own {
             assert_eq!(judged, no_work, "{n}");
-            dropped.push(n);
         }
     }
-    assert_eq!(dropped, [4, 5]);
 }
 
 /// The block is the chain's, the one the line names, and made within the

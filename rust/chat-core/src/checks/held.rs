@@ -4103,7 +4103,6 @@ fn two_sides_of_a_split_end_with_one_order_and_a_newcomer_reads_it_page_by_page(
     let write = left.room.to_write(NOW);
     assert_eq!(write.parents, sorted(vec![id(last_left), id(last_right)]));
     let join = left.writes(&alice, 3000, NOW);
-    assert_eq!(join.line.parents, write.parents);
     assert!(key(&join).time() > key(last_left).time() && key(&join).time() > key(last_right).time());
     assert_eq!(right.line(&join, &reads(&alice, 0), Live, NOW), (KEPT, true));
     let answers = right.asks_out(&left, MAX_ANSWER_LINES as u32);

@@ -177,9 +177,11 @@ fn a_try_is_the_digest_worked_apart_from_this_code() {
 }
 
 /// The number that is work of six bits for one line from one start is
-/// none for another line, from another start, or as another number.
+/// another try for another line, from another start, or as another
+/// number: what is hashed to is another. (Whether that is work too is
+/// one chance in 64 each, and nothing a test holds.)
 #[test]
-fn work_found_for_one_line_from_one_start_is_work_for_no_other() {
+fn work_found_for_one_line_from_one_start_is_another_try_for_any_other() {
     let (start, of) = ([7u8; 32], [9u8; 32]);
     let found = Work::new(&start).digest(&of, 3);
     assert!(meets(&found, 6));
@@ -193,6 +195,5 @@ fn work_found_for_one_line_from_one_start_is_work_for_no_other() {
     ];
     for (n, other) in others.into_iter().enumerate() {
         assert_ne!(other, found, "{n}");
-        assert!(!meets(&other, 6), "{n}");
     }
 }
