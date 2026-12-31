@@ -5222,3 +5222,463 @@ fn public_room_reads_and_failed_posts_allocate_nothing(chain: psibase::Chain) ->
     assert!(told(&chain).is_empty());
     Ok(())
 }
+
+// ============================================ a public room's policy row
+//
+// What a room's members write is never on chain; the chain keeps what a
+// device judges it by: the room's policy (table 13) with its log of
+// changes, when each member joined, and an account's earlier chat keys.
+
+use chat_wire::keys::{named, KeyRow, Named, KEPT_VERSIONS};
+use chat_wire::policy::{
+    Change, Entry, Policy, Read, Seat, Seats, Settings, Stood, EVERY_RIGHT, MAX_EVERY_MS,
+    MAX_WAIT_S, POLICY_PLACES_A_DAY, POLICY_PLACES_OF_OTHERS,
+};
+
+const NO_WORK: &str = "work is not switched on";
+const TOO_OFTEN: &str = "this room was changed as often as it may be in 24 hours";
+
+/// A room's policy as its row keeps it: a typed member of the row.
+fn policy_row(chain: &Chain, name: &str) -> Option<Policy> {
+    chain
+        .open::<TalkPolicy, TalkPolicyTable>()
+        .get_index_pk()
+        .get(&room_name(name))
+        .map(|row| row.policy)
+}
+
+/// `who` sets the room's policy: whether only admins write, the wait and
+/// the timer in seconds (no work: the effort is 0), and the interval in
+/// milliseconds. Why not; empty if it was done.
+fn set_policy(
+    chain: &Chain,
+    who: AccountNumber,
+    name: &str,
+    (admins_only, wait, timer): (bool, u32, u32),
+    every: u32,
+) -> String {
+    why(Wrapper::push_from(chain, who)
+        .setTalkPolicy(room_name(name), admins_only, wait, timer, 0, every)
+        .get())
+}
+
+/// The seats of these accounts as a policy keeps them: every right each,
+/// in the order of the accounts' numbers.
+fn seats(of: &[AccountNumber]) -> Vec<Seat> {
+    let mut seats: Vec<Seat> = of
+        .iter()
+        .map(|account| Seat {
+            account: account.value,
+            rights: EVERY_RIGHT,
+        })
+        .collect();
+    seats.sort_by_key(|seat| seat.account);
+    seats
+}
+
+/// A block's time as a policy dates a change: milliseconds.
+fn ms(seconds: u32) -> u64 {
+    u64::from(seconds) * 1000
+}
+
+/// When `account` joined the room, by its membership row.
+fn joined(chain: &Chain, name: &str, account: AccountNumber) -> Option<u32> {
+    chain
+        .open::<Member, MemberTable>()
+        .get_index_pk()
+        .get(&(room_name(name), account))
+        .map(|row| row.joined)
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn a_room_has_a_policy_from_its_making_that_only_an_admin_sets_and_no_work_is_asked(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, _, mallory] = people(&chain)?;
+    let made = now(&chain);
+    create(&chain, alice, "lobby")?;
+    join(&chain, bob, "lobby")?;
+    // FROM ITS MAKING: nothing set, the creator in the one seat, and a log that begins at the block's time.
+    let fresh = Policy::new(ms(made), alice.value);
+    assert_eq!(policy_row(&chain, "lobby"), Some(fresh.clone()));
+    assert_eq!(fresh.now(), (Settings::default(), seats(&[alice])));
+    assert_eq!((fresh.since_ms, fresh.log.len(), fresh.every_ms), (ms(made), 0, 0));
+    // The network's own room has one too, from the install: the service's account in the one seat.
+    let own = room_row(&chain, DEFAULT).unwrap();
+    assert_eq!(
+        policy_row(&chain, DEFAULT),
+        Some(Policy::new(ms(own.created), CHAT.value))
+    );
+    told(&chain);
+    // ONLY AN ADMIN SETS IT: not a member, and not an account that is nothing to the room. No room, no policy.
+    for other in [bob, mallory] {
+        assert!(
+            set_policy(&chain, other, "lobby", (true, 30, 3600), 5000).contains(ADMINS_ONLY),
+            "{other}"
+        );
+    }
+    assert!(set_policy(&chain, alice, "nosuchroom", (true, 30, 3600), 0).contains(NO_ROOM));
+    // WORK IS NOT SWITCHED ON: an effort other than 0 is refused, whoever asks.
+    for effort in [1, 40, u32::MAX] {
+        let asked = Wrapper::push_from(&chain, alice)
+            .setTalkPolicy(room_name("lobby"), false, 0, 0, effort, 0)
+            .get();
+        assert!(why(asked).contains(NO_WORK), "{effort}");
+    }
+    // The bounds: a wait of at most 30 days, an interval of at most an hour.
+    let bound = "a wait of at most 30 days";
+    assert!(set_policy(&chain, alice, "lobby", (false, MAX_WAIT_S + 1, 0), 0).contains(bound));
+    assert!(set_policy(&chain, alice, "lobby", (false, 0, 0), MAX_EVERY_MS + 1).contains(bound));
+    // Nothing of that changed the row, and nothing was told.
+    assert_eq!(policy_row(&chain, "lobby"), Some(fresh));
+    assert_eq!(told(&chain), vec![]);
+    // At their bounds they are taken.
+    assert_eq!(
+        set_policy(&chain, alice, "lobby", (false, MAX_WAIT_S, u32::MAX), MAX_EVERY_MS),
+        ""
+    );
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn a_change_of_a_rooms_settings_takes_a_place_in_its_log_and_the_interval_takes_none(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, ..] = people(&chain)?;
+    let made = now(&chain);
+    create(&chain, alice, "lobby")?;
+    told(&chain);
+    pass(&chain, 60);
+    let first = now(&chain);
+    assert_eq!(set_policy(&chain, alice, "lobby", (true, 30, 3600), 0), "");
+    let closed = Settings {
+        admins_only: true,
+        wait_s: 30,
+        timer_s: 3600,
+        effort: 0,
+    };
+    // ONE PLACE: the settings in force from the block's time on. What stood before stays readable.
+    let mut expected = Policy::new(ms(made), alice.value);
+    expected.log.push(Entry {
+        at_ms: ms(first),
+        what: Change::Settings(closed),
+    });
+    assert_eq!(policy_row(&chain, "lobby"), Some(expected.clone()));
+    // The room's own row is as it was, and it is told: a device that holds the room reads its policy again.
+    let row = room_row(&chain, "lobby").unwrap();
+    assert_eq!(told(&chain), vec![(Audience::Public, changed(&row))]);
+    // THE SAME SETTINGS AGAIN change nothing: no place, no event.
+    pass(&chain, 60);
+    assert_eq!(set_policy(&chain, alice, "lobby", (true, 30, 3600), 0), "");
+    assert_eq!(policy_row(&chain, "lobby"), Some(expected.clone()));
+    assert_eq!(told(&chain), vec![]);
+    // THE INTERVAL TAKES NO PLACE, however often it is turned: twenty times here, each told.
+    for n in 1..=20u32 {
+        assert_eq!(
+            set_policy(&chain, alice, "lobby", (true, 30, 3600), 1000 * n),
+            "",
+            "{n}"
+        );
+    }
+    expected.every_ms = 20_000;
+    assert_eq!(policy_row(&chain, "lobby"), Some(expected.clone()));
+    assert_eq!(told(&chain).len(), 20);
+    // WHAT A DEVICE READS FOR A RECORD'S OWN DATE: before the change what stood at the making, from it on the
+    // change; and nothing of a date before the room was made.
+    let policy = policy_row(&chain, "lobby").unwrap();
+    let open = Stood {
+        settings: Settings::default(),
+        rights: 0,
+    };
+    assert_eq!(policy.at(bob.value, ms(first) - 1), Read::Stood(open));
+    assert_eq!(
+        policy.at(alice.value, ms(first)),
+        Read::Stood(Stood {
+            settings: closed,
+            rights: EVERY_RIGHT
+        })
+    );
+    assert_eq!(policy.at(alice.value, ms(made) - 1), Read::BeyondReach);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn the_seats_are_logged_when_the_admins_are_set_and_when_an_admin_leaves(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, carol, _] = people(&chain)?;
+    let made = now(&chain);
+    create(&chain, alice, "lobby")?;
+    join(&chain, bob, "lobby")?;
+    join(&chain, carol, "lobby")?;
+    pass(&chain, 60);
+    let seated = now(&chain);
+    Wrapper::push_from(&chain, alice)
+        .setAdmins(room_name("lobby"), vec![carol, alice, bob])
+        .get()?;
+    // ONE CALL TAKES ONE PLACE, though it gave two seats: the entry holds the seats after it, all three.
+    let mut expected = Policy::new(ms(made), alice.value);
+    expected.log.push(Entry {
+        at_ms: ms(seated),
+        what: Change::Seats(Seats {
+            seats: seats(&[alice, bob, carol]),
+        }),
+    });
+    assert_eq!(policy_row(&chain, "lobby"), Some(expected.clone()));
+    // The same admins named in another order: the room's row changes (the order is the row's), the seats do
+    // not, and no place is taken.
+    pass(&chain, 60);
+    Wrapper::push_from(&chain, alice)
+        .setAdmins(room_name("lobby"), vec![alice, bob, carol])
+        .get()?;
+    assert_eq!(room_row(&chain, "lobby").unwrap().admins, vec![alice, bob, carol]);
+    assert_eq!(policy_row(&chain, "lobby"), Some(expected.clone()));
+    // AN ADMIN THAT LEAVES gives up its seat: one more place.
+    pass(&chain, 60);
+    let left = now(&chain);
+    Wrapper::push_from(&chain, bob)
+        .leaveRoom(room_name("lobby"))
+        .get()?;
+    expected.log.push(Entry {
+        at_ms: ms(left),
+        what: Change::Seats(Seats {
+            seats: seats(&[alice, carol]),
+        }),
+    });
+    assert_eq!(policy_row(&chain, "lobby"), Some(expected.clone()));
+    // A member that is no admin joins and leaves: nothing of the policy changes.
+    pass(&chain, 60);
+    join(&chain, bob, "lobby")?;
+    Wrapper::push_from(&chain, bob)
+        .leaveRoom(room_name("lobby"))
+        .get()?;
+    assert_eq!(policy_row(&chain, "lobby"), Some(expected));
+    // WHAT A DEVICE READS: bob held every right from the block that seated it until the block it left in, and
+    // none before or after; the creator from the room's making.
+    let policy = policy_row(&chain, "lobby").unwrap();
+    let rights = |account: AccountNumber, at_ms: u64| match policy.at(account.value, at_ms) {
+        Read::Stood(stood) => Some(stood.rights),
+        Read::BeyondReach => None,
+    };
+    assert_eq!(
+        [
+            rights(bob, ms(seated) - 1),
+            rights(bob, ms(seated)),
+            rights(bob, ms(left) - 1),
+            rights(bob, ms(left)),
+            rights(alice, ms(made)),
+            rights(alice, ms(made) - 1),
+        ],
+        [
+            Some(0),
+            Some(EVERY_RIGHT),
+            Some(EVERY_RIGHT),
+            Some(0),
+            Some(EVERY_RIGHT),
+            None
+        ]
+    );
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn a_member_joined_at_the_time_of_the_block_it_joined_in(chain: psibase::Chain) -> Outcome {
+    let [alice, bob, ..] = people(&chain)?;
+    let made = now(&chain);
+    create(&chain, alice, "lobby")?;
+    // The creator joined when the room was made.
+    assert_eq!(room_row(&chain, "lobby").unwrap().created, made);
+    assert_eq!(joined(&chain, "lobby", alice), Some(made));
+    assert_eq!(joined(&chain, "lobby", bob), None);
+    // THE BLOCK'S TIME, in seconds: a member that joins a hundred seconds later joined then.
+    pass(&chain, 100);
+    let then = now(&chain);
+    assert!(then >= made + 100, "{made} {then}");
+    join(&chain, bob, "lobby")?;
+    assert_eq!(joined(&chain, "lobby", bob), Some(then));
+    // Later blocks do not move it.
+    pass(&chain, 50);
+    join(&chain, account!("carol"), "lobby")?;
+    assert_eq!(joined(&chain, "lobby", bob), Some(then));
+    // IT LEAVES AND JOINS AGAIN: it joined anew, so a room's wait counts from the later time.
+    Wrapper::push_from(&chain, bob)
+        .leaveRoom(room_name("lobby"))
+        .get()?;
+    assert_eq!(joined(&chain, "lobby", bob), None);
+    pass(&chain, 50);
+    let again = now(&chain);
+    join(&chain, bob, "lobby")?;
+    assert_eq!(joined(&chain, "lobby", bob), Some(again));
+    assert!(again >= then + 100, "{then} {again}");
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn closing_a_room_removes_its_policy_and_a_room_made_again_by_its_name_starts_a_new_log(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, ..] = people(&chain)?;
+    create(&chain, alice, "lobby")?;
+    create(&chain, alice, "other")?;
+    join(&chain, bob, "lobby")?;
+    pass(&chain, 60);
+    assert_eq!(set_policy(&chain, alice, "lobby", (true, 30, 3600), 5000), "");
+    Wrapper::push_from(&chain, alice)
+        .setAdmins(room_name("lobby"), vec![alice, bob])
+        .get()?;
+    assert_eq!(policy_row(&chain, "lobby").unwrap().log.len(), 2);
+    let others = policy_row(&chain, "other");
+    // CLOSED: the row goes with the room, and no other room's.
+    Wrapper::push_from(&chain, alice)
+        .closeRoom(room_name("lobby"))
+        .get()?;
+    assert_eq!(policy_row(&chain, "lobby"), None);
+    assert_eq!(policy_row(&chain, "other"), others);
+    assert!(set_policy(&chain, alice, "lobby", (false, 0, 0), 0).contains(NO_ROOM));
+    // MADE AGAIN BY THAT NAME, later and by another account: a new log that begins at the new making, with
+    // nothing of the old room's settings, seats or interval.
+    pass(&chain, 60);
+    let again = now(&chain);
+    create(&chain, bob, "lobby")?;
+    let fresh = Policy::new(ms(again), bob.value);
+    assert_eq!(policy_row(&chain, "lobby"), Some(fresh.clone()));
+    // What is dated in the old room's time could not be checked in the new one: the log does not reach it.
+    assert_eq!(fresh.at(alice.value, ms(again) - 1), Read::BeyondReach);
+    assert_eq!(
+        fresh.at(alice.value, ms(again)),
+        Read::Stood(Stood {
+            settings: Settings::default(),
+            rights: 0
+        })
+    );
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Chat"))]
+fn a_room_is_changed_eight_times_in_24_hours_and_four_times_by_an_admin_that_is_not_its_creator(
+    chain: psibase::Chain,
+) -> Outcome {
+    assert_eq!((POLICY_PLACES_A_DAY, POLICY_PLACES_OF_OTHERS), (8, 4));
+    let [alice, bob, carol, _] = people(&chain)?;
+    create(&chain, alice, "lobby")?;
+    join(&chain, bob, "lobby")?;
+    join(&chain, carol, "lobby")?;
+    let admins = |who: AccountNumber, list: Vec<AccountNumber>| {
+        why(Wrapper::push_from(&chain, who)
+            .setAdmins(room_name("lobby"), list)
+            .get())
+    };
+    // (Each turn of the timer is a change of the settings: a place.)
+    let turn = |who: AccountNumber, timer: u32| set_policy(&chain, who, "lobby", (false, 0, timer), 0);
+    let places = || policy_row(&chain, "lobby").unwrap().log.len();
+    // The creator seats bob: the first place.
+    assert_eq!(admins(alice, vec![alice, bob]), "");
+    // AN ADMIN THAT IS NOT THE CREATOR takes a place only where fewer than four were taken.
+    for timer in 1..=3 {
+        assert_eq!(turn(bob, timer), "", "{timer}");
+    }
+    assert_eq!(places(), 4);
+    assert!(turn(bob, 4).contains(TOO_OFTEN));
+    assert!(admins(bob, vec![alice, bob, carol]).contains(TOO_OFTEN));
+    // Its leaving would take its seat away, which is a place: it leaves later.
+    let leaves = Wrapper::push_from(&chain, bob)
+        .leaveRoom(room_name("lobby"))
+        .get();
+    assert!(why(leaves).contains(TOO_OFTEN));
+    let row = room_row(&chain, "lobby").unwrap();
+    assert_eq!((row.members, &row.admins), (3, &vec![alice, bob]));
+    assert_eq!(places(), 4);
+    // The interval is never refused by this, nor is what changes nothing.
+    assert_eq!(set_policy(&chain, bob, "lobby", (false, 0, 3), 7000), "");
+    assert_eq!(admins(bob, vec![bob, alice]), "");
+    assert_eq!(places(), 4);
+    // THE OTHER FOUR ARE THE CREATOR'S ALONE: it always has one left to take a seat away.
+    assert_eq!(admins(alice, vec![alice]), "");
+    for timer in 6..=8 {
+        assert_eq!(turn(alice, timer), "", "{timer}");
+    }
+    assert_eq!(places(), 8);
+    // EIGHT WERE TAKEN IN THESE 24 HOURS: a ninth is refused, the creator's too.
+    assert!(turn(alice, 9).contains(TOO_OFTEN));
+    assert!(admins(alice, vec![alice, carol]).contains(TOO_OFTEN));
+    pass(&chain, 23 * 3600);
+    assert!(turn(alice, 9).contains(TOO_OFTEN));
+    assert_eq!(places(), 8);
+    // A day after them the places are free again.
+    pass(&chain, 3600 + 60);
+    assert_eq!(turn(alice, 9), "");
+    assert_eq!(admins(alice, vec![alice, carol]), "");
+    assert_eq!(places(), 10);
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
+// --------------------------------------------- an account's earlier keys
+
+#[psibase::test_case(packages("Chat"))]
+fn the_chain_keeps_the_newest_eight_versions_of_an_accounts_keys(
+    chain: psibase::Chain,
+) -> Outcome {
+    assert_eq!(KEPT_VERSIONS, 8);
+    let dave = account!("dave");
+    chain.new_account(dave)?;
+    // Version `n` as its row said it: its two keys, and the time of the block that set it.
+    let mut set_at: Vec<u32> = vec![];
+    let said = |n: u32, set_at: &[u32]| KeyRow {
+        version: n,
+        enc_key: key(n as u8),
+        sign_key: key(100 + n as u8),
+        set_at: set_at[n as usize - 1],
+    };
+    // TEN SETTINGS, each in a later block. After each: the newest in force and, before it in the same row, the
+    // versions before it, the oldest first, each as its row said it. Eight in all at most: the oldest leaves.
+    for version in 1..=10u32 {
+        pass(&chain, 10);
+        set_at.push(now(&chain));
+        Wrapper::push_from(&chain, dave)
+            .setKeys(version - 1, key(version as u8), key(100 + version as u8))
+            .get()?;
+        let row = keys(&chain, dave).unwrap();
+        let oldest = version.saturating_sub(KEPT_VERSIONS as u32 - 1).max(1);
+        let earlier: Vec<KeyRow> = (oldest..version).map(|n| said(n, &set_at)).collect();
+        assert_eq!(
+            row,
+            Keys {
+                account: dave,
+                version,
+                enc_key: key(version as u8),
+                sign_key: key(100 + version as u8),
+                set_at: set_at[version as usize - 1],
+                earlier,
+            },
+            "{version}"
+        );
+        assert!(row.earlier.len() < KEPT_VERSIONS);
+    }
+    // WHAT A DEVICE FINDS for the version a record names: the one in force; an earlier one, with the time it
+    // was replaced (when the next was set); and nothing of a version the chain keeps no longer.
+    let row = keys(&chain, dave).unwrap();
+    let in_force = said(10, &set_at);
+    assert_eq!(named(10, &in_force, &row.earlier), Named::InForce);
+    for version in 3..=9u32 {
+        let expected = Named::Earlier {
+            row: &said(version, &set_at),
+            replaced_at: set_at[version as usize],
+        };
+        assert_eq!(named(version, &in_force, &row.earlier), expected, "{version}");
+    }
+    for version in [0, 1, 2, 11] {
+        assert_eq!(named(version, &in_force, &row.earlier), Named::Gone, "{version}");
+    }
+    // A setting that is refused keeps nothing: the row is as it was.
+    assert!(why(Wrapper::push_from(&chain, dave)
+        .setKeys(9, key(1), key(2))
+        .get())
+    .contains("the keys are not at the version expected"));
+    assert_eq!(keys(&chain, dave), Some(row));
+    Ok(())
+}
