@@ -43,7 +43,10 @@
 //! the chain as the caller read them: the room's policy (the service's
 //! table 13, `chat_wire::policy`), the writer's key row, and whether it
 //! is a member, since when, and whether it is banned. Membership as it
-//! is now; the settings and the writer's rights as they stood at the
+//! is now (IN THE NETWORK'S OWN ROOM, which has no member rows, every
+//! account is a member from the room's making, no wait applies, and the
+//! ban is the only standing: [`reads`] says so, no caller does); the
+//! settings and the writer's rights as they stood at the
 //! record's own date; a record dated before the policy's log reaches
 //! could not be checked and is refused; and so is one of a writer of
 //! which the chain has no key row. (A note by a right its author held
@@ -585,9 +588,13 @@ pub struct Chain<'a> {
     /// has no key row of that account.
     pub keys: Option<Keys<'a>>,
     /// Whether the account is a member of the room now, and the time of
-    /// the block in which it joined, in seconds.
+    /// the block in which it joined, in seconds. (Of the network's own
+    /// room, which has no member rows, neither is read: [`reads`].)
     pub member: bool,
     pub joined_s: u32,
+    /// The time of the block that made the room, in seconds (the room
+    /// row's `created`).
+    pub made_s: u32,
     /// Whether the account is banned from the room now.
     pub banned: bool,
     /// For a line, where the room asked for work at the line's date: the
@@ -630,6 +637,12 @@ fn pinned(account: Account, row: &KeyRow) -> Option<PinnedKey> {
 /// reaches: it could not be checked, and nothing is guessed. No key row:
 /// the chain has no such writer. The one place that turns the chain's
 /// rows into a [`Writer`], which says the room and the date it is for.
+///
+/// THE NETWORK'S OWN ROOM (`chat_wire::DEFAULT_ROOM`) HAS NO MEMBER
+/// ROWS. There every account is a member from the room's making, no
+/// wait applies, and the ban list is the only standing: whatever the
+/// caller read of membership for it is not used, and the wait its
+/// policy says is not either.
 pub fn reads(chain: &Chain, account: Account, version: u32, at_ms: u64) -> Reads {
     let Some(keys) = chain.keys else {
         return Reads::NoKey;
@@ -645,19 +658,24 @@ pub fn reads(chain: &Chain, account: Account, version: u32, at_ms: u64) -> Reads
     let Stood::Stood(stood) = chain.policy.at(account, at_ms) else {
         return Reads::BeyondReach;
     };
+    let everyone = chain.room.as_str() == chat_wire::DEFAULT_ROOM;
+    let (member, joined_s, wait_s) = match everyone {
+        true => (true, chain.made_s, 0),
+        false => (chain.member, chain.joined_s, stood.settings.wait_s),
+    };
     Reads::Writer(Writer {
         room: chain.room.clone(),
         at_ms,
         key,
         replaced_ms,
         standing: Standing {
-            member: chain.member,
-            joined_ms: u64::from(chain.joined_s) * 1000,
+            member,
+            joined_ms: u64::from(joined_s) * 1000,
             removed: chain.banned,
             rights: stood.rights,
         },
         admins_only: stood.settings.admins_only,
-        wait_ms: u64::from(stood.settings.wait_s) * 1000,
+        wait_ms: u64::from(wait_s) * 1000,
         timer: stood.settings.timer_s,
         every_ms: u64::from(chain.policy.every_ms),
         work: WorkAsked {

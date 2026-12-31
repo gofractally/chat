@@ -72,6 +72,7 @@ fn chain<'a>(policy: &'a Policy, room: &'a RoomName, user: &str) -> talk::Chain<
         keys: Some(keys(user)),
         member: true,
         joined_s: 0,
+        made_s: 0,
         banned: false,
         start: None,
     }
@@ -448,6 +449,79 @@ fn a_line_dated_in_the_past_comes_only_in_an_answer_to_an_ask_of_this_device() {
     assert_eq!(texts(&page(&bob, &lobby, 1)), ["line 1"]);
 }
 
+/// THE NETWORK'S OWN ROOM has no member rows on chain. Every account is a
+/// member of it from the room's making, no wait applies there, and the
+/// ban list is the only standing. That is said once, where what the
+/// judge is handed is made, and by no caller.
+#[test]
+fn in_the_networks_own_room_every_account_is_a_member_from_its_making_and_only_a_ban_is_a_standing() {
+    fn rows<'a>(room: &'a RoomName, policy: &'a Policy, member: Option<u32>, banned: bool) -> talk::Chain<'a> {
+        talk::Chain {
+            room,
+            policy,
+            keys: Some(keys("bob")),
+            member: member.is_some(),
+            joined_s: member.unwrap_or(0),
+            made_s: MADE_S,
+            banned,
+            start: None,
+        }
+    }
+    // The rooms were made a minute ago, and each asks whoever joins to wait ten minutes.
+    const MADE_S: u32 = ((NOW - 60_000) / 1000) as u32;
+    let made = u64::from(MADE_S) * 1000;
+    let (everyone, lobby) = (room(chat_wire::DEFAULT_ROOM), room("lobby"));
+    let mut policy = Policy::new(made, account("dave"));
+    let waits = Settings {
+        admins_only: false,
+        wait_s: 600,
+        timer_s: 0,
+        effort: 0,
+    };
+    policy.set(made + 1000, waits, By::Creator).unwrap();
+    let standing = |chain: talk::Chain| match talk::reads(&chain, account("bob"), 1, NOW) {
+        Reads::Writer(by) => (by.standing.member, by.standing.joined_ms, by.standing.removed, by.wait_ms),
+        other => panic!("{other:?}"),
+    };
+    // THE CHAIN HAS NO MEMBER ROW of bob. In the network's own room he is a member since its making, with no
+    // wait; banned, he is that and banned.
+    assert_eq!(standing(rows(&everyone, &policy, None, false)), (true, made, false, 0));
+    assert_eq!(standing(rows(&everyone, &policy, None, true)), (true, made, true, 0));
+    // The same rows of any other room: no member, and the room's wait. And as a member that joined with the
+    // room's making: the room's wait.
+    assert_eq!(standing(rows(&lobby, &policy, None, false)), (false, 0, false, 600_000));
+    assert_eq!(standing(rows(&lobby, &policy, Some(MADE_S), false)), (true, made, false, 600_000));
+    // THROUGH THE DOOR. A device that keeps both rooms is handed a line of bob as it is written, with what
+    // is made of those rows.
+    let world = World::new();
+    let alice = world.member("alice");
+    for name in [&everyone, &lobby] {
+        assert!(opens(&alice, name, 8, false));
+    }
+    let takes = |name: &RoomName, member: Option<u32>, banned: bool, n: u16| {
+        let said = line("bob", name, n, &[]);
+        let (name, policy) = (name.clone(), policy.clone());
+        let took = alice.on(move |host| {
+            host.run(async move {
+                let chain = rows(&name, &policy, member, banned);
+                let at_ms = said.line.at_ms;
+                let Reads::Writer(by) = talk::reads(&chain, account("bob"), 1, at_ms) else {
+                    panic!("a writer")
+                };
+                talk::take_line(&name, &said, &by, at_ms).await
+            })
+        });
+        took.unwrap()
+    };
+    // In the network's own room it is kept, though he has no member row and the room's wait is not over.
+    assert_eq!(takes(&everyone, None, false, 1), (Outcome::Kept, true));
+    // In another room: no member; and a member that joined a minute ago waits.
+    assert_eq!(takes(&lobby, None, false, 1), (Outcome::Dropped(Dropped::NotMember), false));
+    assert_eq!(takes(&lobby, Some(MADE_S), false, 2), (Outcome::Dropped(Dropped::Waiting), false));
+    // THE BAN is the one standing there: banned from the network's own room, nothing of his is taken.
+    assert_eq!(takes(&everyone, None, true, 2), (Outcome::Dropped(Dropped::Removed), false));
+}
+
 /// The room is judged, changed and written by one call at a time, so a
 /// writer's rate is read and written between any two of its lines: eleven
 /// lines of one writer that reach a device at once are ten taken and one
@@ -523,6 +597,7 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
         keys: Some(keys("alice")),
         member: true,
         joined_s: 1_700_000_000,
+        made_s: (made / 1000) as u32,
         banned: false,
         start: None,
     };
@@ -640,6 +715,7 @@ fn the_judge_is_handed_what_stood_at_a_records_own_date() {
                     keys: Some(keys("alice")),
                     member: true,
                     joined_s: 0,
+                    made_s: 0,
                     banned: false,
                     start: None,
                 });
