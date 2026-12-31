@@ -2348,16 +2348,21 @@ fn while_an_answer_waits_for_a_writer_no_other_answer_of_its_peer_to_that_ask_is
     let took = device.answer_read(&ask, &second, 0, knows(true));
     assert_eq!(took, (vec![not_asked], vec![not_asked]));
 
-    // A PEER THAT LEFT AND CAME AGAIN ANSWERS ANEW: what waited of it is forgotten with its leaving. The
-    // request that stands takes it in, and its answer to that, another than the one that waited, is taken.
-    let mut device = Device::new(8, false);
-    device.line(&lone, &reads(&alice, 0), History, NOW);
-    let ask = device.ask(1).unwrap();
-    assert_eq!(device.answer_read(&ask, &first, 0, knows(false)), (vec![], vec![unknown]));
-    device.peer_left(0);
-    assert!(device.room.peer_came(0, NOW, 10).contains(&ask));
-    assert_eq!(device.answer_read(&ask, &second, 0, knows(false)), (vec![KEPT], vec![KEPT]));
-    assert_eq!(device.shown(NOW), [41, 50]);
+    // A PEER THAT CAME AGAIN ANSWERS ANEW, whether its leaving was seen before or not (a link made anew
+    // before its end was noticed): what waited of it is forgotten. The request that stands takes it in, and
+    // its answer to that, another than the one that waited, is taken.
+    for left in [true, false] {
+        let mut device = Device::new(8, false);
+        device.line(&lone, &reads(&alice, 0), History, NOW);
+        let ask = device.ask(1).unwrap();
+        assert_eq!(device.answer_read(&ask, &first, 0, knows(false)), (vec![], vec![unknown]));
+        if left {
+            device.peer_left(0);
+        }
+        assert!(device.room.peer_came(0, NOW, 10).contains(&ask), "{left}");
+        let took = device.answer_read(&ask, &second, 0, knows(false));
+        assert_eq!((took, device.shown(NOW)), ((vec![KEPT], vec![KEPT]), vec![41, 50]), "{left}");
+    }
 }
 
 #[test]
