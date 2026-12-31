@@ -4342,11 +4342,13 @@ fn an_honest_members_burst_and_steady_lines_are_all_taken_as_history() {
     };
     let mut late = Device::new(256, false);
     let mut next = late.room.ask(1, NOW, 64);
-    let mut left = 0;
+    let (mut left, mut answers) = (0, 0);
     while let Some(ask) = next.take() {
         let answer = there.room.answer(&ask, 0, NOW, WAIT).unwrap();
         let (_, took) = late.answer_read(&ask, &answer, 0, slowly);
         left += took.iter().filter(|what| **what == Outcome::Left(Why::PastRate)).count();
+        answers += 1;
+        assert!(answers < 100, "{ask:?}");
         next = late.room.ask(1, NOW, 64);
     }
     // (Each of the other 59 was left, some of them more than once: asked for again by its id.)
