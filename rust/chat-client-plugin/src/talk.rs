@@ -1,0 +1,431 @@
+//! THE MESSAGES OF PUBLIC ROOMS ON THIS DEVICE (code name `talk`: the
+//! registry's public rooms, which are not the app rooms of [`crate::rooms`]).
+//!
+//! A room's lines and notes are never on chain. Each device keeps what it
+//! took of a room in a [`HeldRoom`] (`chat_core::held`), which is pure:
+//! it judges, bounds and orders, and answers WHAT TO WRITE after each
+//! call. This module is its caller on a device, and nothing more:
+//!
+//! - THE STORE. One sealed table, `Talk`: a row is one `RoomRow` of one
+//!   room (its head, a slot or a mark), kept under the room's name and the
+//!   row's number. A room is read alone by its numbers: the head says the
+//!   highest in use, which is never more than twice what the room keeps
+//!   and two. What one call says to write is written together, or not at
+//!   all ([`Batch`]).
+//! - MEMORY. A room that was read stays in memory; the store is what is
+//!   true. If a write fails the room is forgotten here and read again.
+//! - ONE CALL AT A TIME changes a room: a call that changes one waits
+//!   for its turn, so the rows of two calls are written in the order the
+//!   value changed. (A turn is given on when its holder is done: nothing
+//!   waits by a clock.)
+//!
+//! WHAT THE CHAIN SAYS OF A WRITER IS HANDED IN ([`Writer`]: its key row,
+//! its standing, the room's settings for the line's time). Nothing here
+//! reads the chain, and nothing here is a method of the plugin's
+//! interface: a page hands in nothing that is believed.
+//!
+//! No clock runs here either: every call is handed the time, and a room
+//! asks its peers when one comes ([`peer_came`]), never by a timer.
+
+use crate::engine::identity;
+use crate::rand;
+use crate::store::{self, Talk};
+use chat_core::clear::sign_room_line;
+use chat_core::held::{HeldRoom, Outcome, Writer, Writes};
+use chat_core::room::{Arrival, Earlier};
+use chat_core::wire::{
+    self, Account, RoomAnswer, RoomAsk, RoomImage, RoomLine, RoomLineSigned, RoomName, RoomNote,
+    RoomRow, RoomRowWhat, RoomWork,
+};
+use chat_core::{Id, Identity};
+use psibase_client_plugin::{Batch, Error, Result};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+thread_local! {
+    static ROOMS: RefCell<BTreeMap<RoomName, HeldRoom>> = const { RefCell::new(BTreeMap::new()) };
+    /// A call is changing a room, and the calls that wait for their turn.
+    static CHANGING: Cell<bool> = const { Cell::new(false) };
+    static WAITING: RefCell<VecDeque<Waker>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// The turn of one call that changes a room: given on when it is dropped.
+struct Turn(());
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let _ = CHANGING.try_with(|changing| changing.set(false));
+        if let Ok(Some(next)) = WAITING.try_with(|waiting| waiting.borrow_mut().pop_front()) {
+            next.wake();
+        }
+    }
+}
+
+struct Wait;
+
+impl Future for Wait {
+    type Output = Turn;
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Turn> {
+        if CHANGING.with(|changing| changing.replace(true)) {
+            WAITING.with(|waiting| waiting.borrow_mut().push_back(context.waker().clone()));
+            Poll::Pending
+        } else {
+            Poll::Ready(Turn(()))
+        }
+    }
+}
+
+/// Another account signs in, or the device is locked: nothing of a room
+/// stays in memory.
+pub fn forget() {
+    ROOMS.with(|rooms| rooms.borrow_mut().clear());
+}
+
+fn broken() -> Error {
+    Error::new("the store on this device: a public room's rows are not what was written")
+}
+
+// ---------------------------------------------------------------- the store
+
+/// The room as its rows say; none: the device keeps nothing of it.
+async fn read(identity: &Identity, room: &RoomName) -> Result<Option<HeldRoom>> {
+    let row = |bytes: Vec<u8>| wire::unpack::<RoomRow>(&bytes).map_err(|_| broken());
+    let name = room.as_str();
+    let Some(head) = store::get::<Talk>(identity, &store::key_talk(name, 0)).await? else {
+        return Ok(None);
+    };
+    let head = row(head)?;
+    let RoomRowWhat::Head(said) = &head.what else {
+        return Err(broken());
+    };
+    // (As many slots as it keeps and as many marks, and the row a call
+    // puts before it drops another.)
+    let top = said.top;
+    if top > said.keep.saturating_mul(2).saturating_add(2) {
+        return Err(broken());
+    }
+    let mut rows = vec![head];
+    for n in 1..=top {
+        if let Some(bytes) = store::get::<Talk>(identity, &store::key_talk(name, n)).await? {
+            rows.push(row(bytes)?);
+        }
+    }
+    HeldRoom::from_rows(room, rows).map(Some).ok_or_else(broken)
+}
+
+/// What a call said to write, together.
+async fn write(identity: &Identity, room: &RoomName, writes: Writes) -> Result<()> {
+    if writes.put.is_empty() && writes.drop.is_empty() {
+        return Ok(());
+    }
+    let name = room.as_str();
+    let mut batch = Batch::new();
+    for n in &writes.drop {
+        batch = batch.erase::<Talk>(&store::place::<Talk>(identity, &store::key_talk(name, *n)));
+    }
+    for row in &writes.put {
+        let plain = wire::pack(row).map_err(|_| broken())?;
+        let own = store::key_talk(name, row.n);
+        batch = batch.put(&store::sealed::<Talk>(identity, &own, &plain)?);
+    }
+    if batch.commit().await? {
+        Ok(())
+    } else {
+        Err(broken())
+    }
+}
+
+// ----------------------------------------------------------------- memory
+
+/// The device keeps nothing of the room that a call names.
+fn none() -> Error {
+    Error::new("this device keeps nothing of that room")
+}
+
+/// The room is in memory, read from its rows if it was not; false: the
+/// device keeps nothing of it. For the call whose turn it is: no row is
+/// read while another call writes.
+async fn load(identity: &Identity, room: &RoomName) -> Result<bool> {
+    if ROOMS.with(|rooms| rooms.borrow().contains_key(room)) {
+        return Ok(true);
+    }
+    let Some(held) = read(identity, room).await? else {
+        return Ok(false);
+    };
+    ROOMS.with(|rooms| rooms.borrow_mut().insert(room.clone(), held));
+    Ok(true)
+}
+
+/// Something read of a room, or changed in what it only remembers; none:
+/// the device keeps nothing of it.
+async fn look_if<R>(room: &RoomName, read: impl FnOnce(&mut HeldRoom) -> R) -> Result<Option<R>> {
+    let identity = identity()?;
+    if !ROOMS.with(|rooms| rooms.borrow().contains_key(room)) {
+        let _turn = Wait.await;
+        if !load(&identity, room).await? {
+            return Ok(None);
+        }
+    }
+    ROOMS.with(|rooms| Ok(rooms.borrow_mut().get_mut(room).map(read)))
+}
+
+/// The same of a room that the device keeps.
+async fn look<R>(room: &RoomName, read: impl FnOnce(&mut HeldRoom) -> R) -> Result<R> {
+    look_if(room, read).await?.ok_or_else(none)
+}
+
+/// A call that changes a room: the value changes, and what it says to
+/// write is written before the call's answer is given.
+async fn change<R>(room: &RoomName, call: impl FnOnce(&mut HeldRoom) -> (R, Writes)) -> Result<R> {
+    let identity = identity()?;
+    let _turn = Wait.await;
+    if !load(&identity, room).await? {
+        return Err(none());
+    }
+    let (answer, writes) = ROOMS.with(|rooms| {
+        let mut rooms = rooms.borrow_mut();
+        Ok::<_, Error>(call(rooms.get_mut(room).ok_or_else(none)?))
+    })?;
+    let written = write(&identity, room, writes).await;
+    if written.is_err() {
+        // (What is in memory is ahead of the rows: it is read again.)
+        ROOMS.with(|rooms| rooms.borrow_mut().remove(room));
+    }
+    written.map(|()| answer)
+}
+
+// -------------------------------------------------------------- the calls
+
+/// The device keeps the room from now on, at most `keep` slots of it
+/// (`chat_core::wire::ROOM_KEEP` is the default). `made_here`: this device
+/// made the room. Whether it is new here: of a room that is kept already
+/// nothing changes.
+pub async fn open(room: &RoomName, keep: u32, made_here: bool) -> Result<bool> {
+    if !room.is_name() {
+        return Err(Error::new("that is no room's name"));
+    }
+    let identity = identity()?;
+    let _turn = Wait.await;
+    if load(&identity, room).await? {
+        return Ok(false);
+    }
+    let (held, writes) = HeldRoom::new(room.clone(), keep, made_here);
+    write(&identity, room, writes).await?;
+    ROOMS.with(|rooms| rooms.borrow_mut().insert(room.clone(), held));
+    Ok(true)
+}
+
+/// A line of a room reached this device. `by`: what the chain says of its
+/// author for its time. What became of it, and whether it is handed on
+/// to the neighbours.
+pub async fn take_line(
+    line: &RoomLine,
+    by: &Writer,
+    arrival: Arrival,
+    now_ms: u64,
+) -> Result<(Outcome, bool)> {
+    change(&line.line.room, |held| {
+        let took = held.take_line(line, by, arrival, now_ms);
+        ((took.what, took.pass_on), took.writes)
+    })
+    .await
+}
+
+/// A note on a message of a room reached this device.
+pub async fn take_note(
+    note: &RoomNote,
+    by: &Writer,
+    arrival: Arrival,
+    now_ms: u64,
+) -> Result<(Outcome, bool)> {
+    change(&note.note.room, |held| {
+        let took = held.take_note(note, by, arrival, now_ms);
+        ((took.what, took.pass_on), took.writes)
+    })
+    .await
+}
+
+/// A line of the user's own, written now: dated and naming as the room
+/// says (`HeldRoom::to_write`), signed with the chat key, and taken as any
+/// other line is. `author_version`: the version of the user's key row
+/// that signs; `by`: what the chain says of the user as a writer. The
+/// line, to be handed to the neighbours if it was kept and passed on.
+#[allow(clippy::too_many_arguments)]
+pub async fn write_line(
+    room: &RoomName,
+    author: Account,
+    author_version: u32,
+    by: &Writer,
+    now_ms: u64,
+    said: Said,
+) -> Result<(RoomLine, Outcome, bool)> {
+    let identity = identity()?;
+    let nonce = rand::bytes::<16>()?;
+    let write = look(room, |held| held.to_write(now_ms)).await?;
+    let line = RoomLineSigned {
+        room: room.clone(),
+        nonce,
+        author,
+        author_version,
+        at_ms: write.at_ms,
+        tick: write.tick,
+        expire: said.expire,
+        reaction: said.reaction,
+        parents: write.parents,
+        work: said.work,
+        text: said.text,
+        reply_to: said.reply_to,
+        image: said.image,
+    };
+    let line = sign_room_line(&identity, line)
+        .map_err(|_| Error::new("that cannot be a line of a public room"))?;
+    let (what, pass_on) = take_line(&line, by, Arrival::Live, now_ms).await?;
+    Ok((line, what, pass_on))
+}
+
+/// What the user says in a line of their own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    pub text: String,
+    pub reply_to: Option<Id>,
+    /// 0: a line of text; else a reaction (`RoomLineSigned::reaction`).
+    pub reaction: u8,
+    pub image: Option<RoomImage>,
+    /// Seconds after which the line ends by its writer's wish; 0: none.
+    pub expire: u32,
+    /// The work, where the room asks for it.
+    pub work: RoomWork,
+}
+
+/// The time is `now_ms`: the lines whose end has come are lines no longer.
+pub async fn at(room: &RoomName, now_ms: u64) -> Result<()> {
+    change(room, |held| ((), held.at(now_ms))).await
+}
+
+/// A PEER CAME that was not asked: what to ask the `peers` peers there
+/// are now, each ask to each of them. In this order: the notes made
+/// since, the lines written since (at most `most` lines an answer), and
+/// what is missing or lies below what is held. Nothing here goes by a
+/// clock.
+pub async fn peer_came(
+    room: &RoomName,
+    peers: u32,
+    now_ms: u64,
+    most: u32,
+) -> Result<Vec<RoomAsk>> {
+    look(room, |held| {
+        held.peer_came();
+        let notes = held.ask_notes(peers);
+        let newer = held.ask_newer(peers, most);
+        let earlier = held.ask(peers, now_ms, most);
+        notes.into_iter().chain(newer).chain(earlier).collect()
+    })
+    .await
+}
+
+/// What to ask next, after an answer was taken; none: nothing now.
+pub async fn next_ask(
+    room: &RoomName,
+    peers: u32,
+    now_ms: u64,
+    most: u32,
+) -> Result<Option<RoomAsk>> {
+    look(room, |held| held.ask(peers, now_ms, most)).await
+}
+
+/// The answer to a peer's ask, from what a page of this device reads.
+/// None: the device keeps nothing of the room it asks for.
+pub async fn answer(
+    ask: &RoomAsk,
+    peers: u32,
+    now_ms: u64,
+    wait_ms: u64,
+) -> Result<Option<RoomAnswer>> {
+    let answer = look_if(&ask.room, |held| held.answer(ask, peers, now_ms, wait_ms)).await?;
+    Ok(answer.flatten())
+}
+
+/// What became of an answer: of each of its notes and each of its lines,
+/// and the next ask for the peer that gave it, if it may hold more notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answered {
+    pub notes: Vec<Outcome>,
+    pub lines: Vec<Outcome>,
+    pub more: Option<RoomAsk>,
+}
+
+/// The answer of peer number `from` to an ask this device made: the ask is
+/// handed back with it. `writer`: what the chain says of an author, by its
+/// account and key version, for a time; none: nothing is known of it yet
+/// (the caller reads of it and hands the answer in again). Nothing of an
+/// answer is handed on.
+pub async fn take_answer(
+    ask: &RoomAsk,
+    answer: &RoomAnswer,
+    from: u32,
+    now_ms: u64,
+    writer: impl Fn(Account, u32, u64) -> Option<Writer>,
+) -> Result<Answered> {
+    change(&ask.room, |held| {
+        let took = held.take_answer(ask, answer, from, now_ms, writer);
+        let answered = Answered {
+            notes: took.notes,
+            lines: took.lines,
+            more: took.more,
+        };
+        (answered, took.writes)
+    })
+    .await
+}
+
+/// A line as a page reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub id: Id,
+    pub author: Account,
+    pub at_ms: u64,
+    pub tick: u16,
+    pub reaction: u8,
+    pub text: String,
+    pub reply_to: Option<Id>,
+    pub image: Option<RoomImage>,
+    /// Something before this line is missing.
+    pub gap: bool,
+}
+
+/// What a page reads of a room at `now_ms`: its lines in order, the
+/// pinned message's id, and what lies before the oldest line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Read {
+    pub lines: Vec<Line>,
+    pub pinned: Option<Id>,
+    pub earlier: Earlier,
+}
+
+/// `peers` and `wait_ms`: the peers there are to ask, and how long a
+/// request stays open, as the caller reads them (no timer here).
+pub async fn page(room: &RoomName, peers: u32, now_ms: u64, wait_ms: u64) -> Result<Read> {
+    look(room, |held| Read {
+        lines: held
+            .lines(now_ms)
+            .into_iter()
+            .map(|line| Line {
+                id: line.id,
+                author: line.author,
+                at_ms: line.at_ms,
+                tick: line.tick,
+                reaction: line.reaction,
+                text: line.text.to_string(),
+                reply_to: line.reply_to,
+                image: line.image.cloned(),
+                gap: line.gap,
+            })
+            .collect(),
+        pinned: held.pin(now_ms).map(|(id, _)| id),
+        earlier: held.earlier(peers, now_ms, wait_ms),
+    })
+    .await
+}

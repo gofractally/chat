@@ -990,6 +990,25 @@ impl Host {
         self.serve(None);
     }
 
+    /// Runs something of the plugin's own on this device, as a task of the plugin, the host answering what it
+    /// asks (its store): what it came to.
+    pub fn run<T: 'static>(
+        &mut self,
+        job: impl std::future::Future<Output = psibase_client_plugin::Result<T>> + 'static,
+    ) -> Result<T, String> {
+        let out = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let put = out.clone();
+        psibase_client_plugin::spawn(async move {
+            *put.borrow_mut() = Some(job.await.map_err(|error| error.to_string()));
+            Ok(())
+        });
+        // (A task that was started runs when the runtime next looks.)
+        broker::tick();
+        self.serve(None);
+        let came = out.borrow_mut().take();
+        came.expect("the plugin's task ended")
+    }
+
     /// The chain's events since the last delivery that this user may read, to the subscription. Whether any were sent.
     pub fn pump(&mut self) -> bool {
         self.timers();

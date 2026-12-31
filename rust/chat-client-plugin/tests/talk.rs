@@ -1,0 +1,384 @@
+//! What a device keeps of the messages of public rooms
+//! (`chat_client_plugin::talk`): the rows it writes are sealed and are the
+//! room again when the plugin starts again; one room's bound pushes
+//! nothing out of another room; a device that comes asks one that holds
+//! the room and reads the same page; and calls that change a room take
+//! their turns.
+
+mod common;
+use chat_client_plugin::talk::{self, Answered, Read, Said};
+use chat_core::clear::{make_room_line, room_line_id, sign_room_line};
+use chat_core::held::{Outcome, Why, Writer};
+use chat_core::room::{Arrival, Dropped, Earlier, Standing};
+use chat_core::schema::{self, Carrier, ChatWire, Messages};
+use chat_core::wire::*;
+use chat_core::{Id, Identity};
+use common::{account, seed, Peer, World, CHAIN_ID};
+
+/// The time of the test hosts' clock, and how long a request waits.
+const NOW: u64 = 1_700_000_000_000;
+const WAIT: u64 = 15_000;
+
+fn room(name: &str) -> RoomName {
+    RoomName::new(name).unwrap()
+}
+
+/// The chat identity of `user` in these tests: what its device opens.
+fn identity(user: &str) -> Identity {
+    Identity::from_seed(
+        &seed(user).try_into().unwrap(),
+        &psio::hex::from_hex(CHAIN_ID).unwrap(),
+    )
+}
+
+/// What the chain says of `user` as a writer: a member since long, in a
+/// room with no timer.
+fn reads(user: &str) -> Writer {
+    Writer {
+        key: identity(user).pinned(account(user), 1),
+        standing: Standing {
+            member: true,
+            joined_ms: 0,
+            removed: false,
+            rights: 0,
+        },
+        admins_only: false,
+        wait_ms: 0,
+        timer: 0,
+        every_ms: ROOM_RATE_EVERY_MS,
+    }
+}
+
+/// What the chain says of any of the accounts of these tests.
+fn anybody(author: Account, _version: u32, _at_ms: u64) -> Option<Writer> {
+    ["alice", "bob", "carol"]
+        .into_iter()
+        .find(|user| account(user) == author)
+        .map(reads)
+}
+
+/// Line `n` of `user` in `room`, a second after line `n - 1`, naming these.
+fn line(user: &str, room: &RoomName, n: u16, parents: &[Id]) -> RoomLine {
+    let mut nonce = [0; 16];
+    nonce[..2].copy_from_slice(&n.to_le_bytes());
+    make_room_line(
+        &identity(user),
+        room,
+        nonce,
+        account(user),
+        1,
+        NOW + n as u64 * 1000,
+        0,
+        &format!("line {n}"),
+        None,
+        parents,
+    )
+    .unwrap()
+}
+
+/// The same with an image of the largest size a line may name.
+fn pictured(user: &str, room: &RoomName, n: u16) -> RoomLine {
+    let mut cid = [n as u8; 36];
+    cid[..4].copy_from_slice(&[1, 0x55, 0x12, 0x20]);
+    let mut signed = line(user, room, n, &[]).line;
+    signed.image = Some(RoomImage {
+        cid,
+        size: MAX_ROOM_IMAGE,
+        mime: "image/png".into(),
+    });
+    sign_room_line(&identity(user), signed).unwrap()
+}
+
+fn id(line: &RoomLine) -> Id {
+    room_line_id(&line.line).unwrap()
+}
+
+/// A device takes a line as history, long after it was written.
+fn takes(device: &Peer, line: &RoomLine) -> (Outcome, bool) {
+    let (line, by) = (line.clone(), anybody(line.line.author, 1, 0).unwrap());
+    device
+        .on(move |host| host.run(async move { talk::take_line(&line, &by, Arrival::History, LATER).await }))
+        .unwrap()
+}
+
+/// When history is read in these tests: an hour after the lines.
+const LATER: u64 = NOW + 3_600_000;
+
+fn opens(device: &Peer, name: &RoomName, keep: u32, made_here: bool) -> bool {
+    let name = name.clone();
+    device
+        .on(move |host| host.run(async move { talk::open(&name, keep, made_here).await }))
+        .unwrap()
+}
+
+fn page(device: &Peer, name: &RoomName, peers: u32) -> Read {
+    let name = name.clone();
+    device
+        .on(move |host| host.run(async move { talk::page(&name, peers, LATER, WAIT).await }))
+        .unwrap()
+}
+
+fn texts(read: &Read) -> Vec<String> {
+    read.lines.iter().map(|line| line.text.clone()).collect()
+}
+
+/// The rows of the `Talk` table as the host keeps them: how many, and
+/// whether these bytes stand anywhere in a key or a value.
+fn kept(device: &Peer, needle: &'static [u8]) -> (usize, bool) {
+    device.on(move |host| {
+        let rows = host.store.tables.get("Talk").cloned().unwrap_or_default();
+        let found = rows.iter().any(|(key, value)| {
+            let has = |bytes: &[u8]| bytes.windows(needle.len()).any(|at| at == needle);
+            has(key) || has(value)
+        });
+        (rows.len(), found)
+    })
+}
+
+#[test]
+fn what_a_device_keeps_of_a_room_is_sealed_and_is_the_room_again_when_the_plugin_starts_again() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let lobby = room("lobby");
+    // Nothing is kept of a room that was not opened; a name that is none opens nothing.
+    assert!(alice
+        .on({
+            let lobby = lobby.clone();
+            move |host| host.run(async move { talk::page(&lobby, 0, NOW, WAIT).await })
+        })
+        .is_err());
+    assert_eq!(kept(&alice, b"lobby"), (0, false));
+    assert!(opens(&alice, &lobby, 8, true));
+    assert!(!opens(&alice, &lobby, 99, false));
+    assert_eq!(kept(&alice, b"lobby").0, 1);
+    // Five lines of bob as they are written, each naming the one before; and one of the user's own.
+    let mut made: Vec<RoomLine> = vec![];
+    for n in 1..=5u16 {
+        let parents: Vec<Id> = made.last().map(id).into_iter().collect();
+        let next = line("bob", &lobby, n, &parents);
+        let (taking, by) = (next.clone(), reads("bob"));
+        let took = alice.on(move |host| {
+            let now = NOW + n as u64 * 1000;
+            host.run(async move { talk::take_line(&taking, &by, Arrival::Live, now).await })
+        });
+        assert_eq!(took, Ok((Outcome::Kept, true)), "{n}");
+        made.push(next);
+    }
+    let said = Said {
+        text: "mine".into(),
+        reply_to: Some(id(&made[4])),
+        ..Said::default()
+    };
+    let (name, by) = (lobby.clone(), reads("alice"));
+    let (own, what, pass_on) = alice
+        .on(move |host| {
+            let author = account("alice");
+            host.run(
+                async move { talk::write_line(&name, author, 1, &by, NOW + 6000, said).await },
+            )
+        })
+        .unwrap();
+    // It is signed by the chat key this device opened (the judge took it), dated by the clock handed in, and
+    // names the newest line.
+    assert_eq!((what, pass_on), (Outcome::Kept, true));
+    assert_eq!(
+        (own.line.at_ms, own.line.tick, own.line.parents.clone()),
+        (NOW + 6000, 0, vec![id(&made[4])])
+    );
+    assert_ne!(own.line.nonce, [0; 16]);
+    let read = page(&alice, &lobby, 0);
+    assert_eq!(
+        texts(&read),
+        ["line 1", "line 2", "line 3", "line 4", "line 5", "mine"]
+    );
+    assert_eq!((read.pinned, read.earlier), (None, Earlier::Start));
+    assert_eq!(read.lines[5].id, id(&own));
+    // THE HOST KEEPS a head and six lines, and reads nothing of them: not the room's name, not a text.
+    assert_eq!(kept(&alice, b"lobby"), (7, false));
+    assert_eq!(kept(&alice, b"line 3"), (7, false));
+    assert_eq!(kept(&alice, b"mine"), (7, false));
+    // THE PLUGIN STARTS AGAIN over what the host kept: the same page, from the rows.
+    let alice = world.restart(alice);
+    assert_eq!(page(&alice, &lobby, 0), read);
+    // A line it holds is not taken again; and over the room's bound of eight the oldest leave.
+    assert_eq!(
+        takes(&alice, &made[0]),
+        (Outcome::Dropped(Dropped::Seen), false)
+    );
+    for n in 7..=10u16 {
+        assert_eq!(
+            takes(&alice, &line("carol", &lobby, n, &[])),
+            (Outcome::Kept, false)
+        );
+    }
+    let read = page(&alice, &lobby, 0);
+    assert_eq!(read.lines.len(), 8);
+    assert_eq!(read.lines[0].text, "line 3");
+    assert_eq!(read.earlier, Earlier::NotKept);
+    assert_eq!(kept(&alice, b"lobby").0, 9);
+    assert_eq!(
+        takes(&alice, &made[0]),
+        (Outcome::Left(Why::BeyondKept), false)
+    );
+    // And the same once more after another start: the edge is in the rows too.
+    let alice = world.restart(alice);
+    assert_eq!(page(&alice, &lobby, 0), read);
+    assert_eq!(
+        takes(&alice, &made[0]),
+        (Outcome::Left(Why::BeyondKept), false)
+    );
+}
+
+/// One room over its bound pushes out its own oldest lines and nothing of
+/// another room, whatever its lines claim for their images. (Once every
+/// room of a device shared one budget, and a line was charged the size it
+/// claimed for an image: lines in one room emptied the others.)
+#[test]
+fn a_room_over_its_bound_pushes_nothing_out_of_another_room() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let (lobby, other) = (room("lobby"), room("other"));
+    assert!(opens(&alice, &lobby, 4, false) && opens(&alice, &other, 4, false));
+    for n in 1..=4u16 {
+        assert_eq!(takes(&alice, &line("bob", &lobby, n, &[])), (Outcome::Kept, false));
+    }
+    let before = page(&alice, &lobby, 0);
+    assert_eq!(before.lines.len(), 4);
+    // Forty lines in the other room, each claiming the largest image: 10 MiB claimed against a bound of 4.
+    for n in 1..=40u16 {
+        assert_eq!(takes(&alice, &pictured("carol", &other, n)), (Outcome::Kept, false));
+    }
+    assert_eq!(
+        texts(&page(&alice, &other, 0)),
+        ["line 37", "line 38", "line 39", "line 40"]
+    );
+    assert_eq!(page(&alice, &lobby, 0), before);
+    // Two heads and four rows a room.
+    assert_eq!(kept(&alice, b"lobby").0, 10);
+    let alice = world.restart(alice);
+    assert_eq!(page(&alice, &lobby, 0), before);
+}
+
+/// An ask or an answer as it crosses from one device to another: through
+/// the envelope of the room's carrier, as one half of a call.
+fn carried(message: ChatWire) -> ChatWire {
+    let frame = message.pack_call(7).unwrap();
+    assert!(frame.len() <= MAX_FRAME);
+    let (opened, call) = schema::open(Carrier::Room, &frame).unwrap();
+    assert_eq!(call, Some(7));
+    opened
+}
+
+#[test]
+fn a_device_that_comes_asks_one_that_holds_the_room_and_reads_the_same_page() {
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let lobby = room("lobby");
+    // Alice made the room and holds 150 lines of carol, each naming the one before.
+    assert!(opens(&alice, &lobby, 512, true));
+    let mut last: Option<Id> = None;
+    for n in 1..=150u16 {
+        let parents: Vec<Id> = last.into_iter().collect();
+        let next = line("carol", &lobby, n, &parents);
+        last = Some(id(&next));
+        assert_eq!(takes(&alice, &next), (Outcome::Kept, false));
+    }
+    // Bob comes with nothing. What his device asks goes to alice's, her answer comes back, and he asks on
+    // until there is nothing to ask: no more than an answer's worth of lines at a time.
+    assert!(opens(&bob, &lobby, 512, false));
+    let name = lobby.clone();
+    let mut asks: Vec<RoomAsk> = bob
+        .on(move |host| host.run(async move { talk::peer_came(&name, 1, LATER, 64).await }))
+        .unwrap();
+    let mut answers = 0;
+    while let Some(ask) = asks.pop() {
+        let ChatWire::RoomAsk(asked) = carried(ChatWire::RoomAsk(ask.clone())) else {
+            panic!()
+        };
+        let answer = alice
+            .on(move |host| host.run(async move { talk::answer(&asked, 0, LATER, WAIT).await }))
+            .unwrap()
+            .expect("alice keeps the room");
+        assert!(answer.lines.len() <= MAX_ANSWER_LINES);
+        let ChatWire::RoomAnswer(answer) = carried(ChatWire::RoomAnswer(answer)) else {
+            panic!()
+        };
+        let name = lobby.clone();
+        let (took, next): (Answered, Option<RoomAsk>) = bob
+            .on(move |host| {
+                host.run(async move {
+                    let took = talk::take_answer(&ask, &answer, 0, LATER, anybody).await?;
+                    let next = talk::next_ask(&name, 1, LATER, 64).await?;
+                    Ok((took, next))
+                })
+            })
+            .unwrap();
+        assert!(took
+            .lines
+            .iter()
+            .all(|what| matches!(what, Outcome::Kept | Outcome::Dropped(Dropped::Seen))));
+        asks.extend(took.more);
+        asks.extend(next);
+        answers += 1;
+        assert!(answers < 100);
+    }
+    assert!(answers > 3, "{answers}");
+    let (hers, his) = (page(&alice, &lobby, 0), page(&bob, &lobby, 1));
+    assert_eq!(his.lines.len(), 150);
+    assert_eq!(his.lines, hers.lines);
+    assert_eq!((hers.earlier, his.earlier), (Earlier::Start, Earlier::Start));
+    // An ask for a room that a device keeps nothing of is answered with nothing.
+    let stranger = RoomAsk {
+        room: room("elsewhere"),
+        wanted: vec![],
+        range: Some(RoomRange::ALL),
+        most: 10,
+    };
+    assert_eq!(
+        alice.on(move |host| host.run(async move { talk::answer(&stranger, 0, LATER, WAIT).await })),
+        Ok(None)
+    );
+    // Bob's device starts again: it reads from its rows what it took from the answers.
+    let bob = world.restart(bob);
+    assert_eq!(page(&bob, &lobby, 0).lines, hers.lines);
+}
+
+/// The room is judged, changed and written by one call at a time, so a
+/// writer's rate is read and written between any two of its lines: eleven
+/// lines of one writer that reach a device at once are ten taken and one
+/// too fast, as when they come one after the other. (Without the turns
+/// every call would read the rows for itself, here just after a start,
+/// and the last to write would leave one line of the eleven.)
+#[test]
+fn calls_that_change_a_room_take_their_turns() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let lobby = room("lobby");
+    assert!(opens(&alice, &lobby, 16, false));
+    // The plugin starts again, so nothing of the room is in memory when the lines come.
+    let alice = world.restart(alice);
+    let lines: Vec<RoomLine> = (1..=11u16).map(|n| line("bob", &lobby, n, &[])).collect();
+    let now = NOW + 11_000;
+    let last = alice.on({
+        let lines = lines.clone();
+        move |host| {
+            for line in &lines[..10] {
+                let (line, by) = (line.clone(), reads("bob"));
+                psibase_client_plugin::spawn(async move {
+                    let took = talk::take_line(&line, &by, Arrival::Live, now).await?;
+                    assert_eq!(took, (Outcome::Kept, true));
+                    Ok(())
+                });
+            }
+            let (line, by) = (lines[10].clone(), reads("bob"));
+            host.run(async move { talk::take_line(&line, &by, Arrival::Live, now).await })
+        }
+    });
+    assert_eq!(last, Ok((Outcome::Dropped(Dropped::TooFast), false)));
+    let read = page(&alice, &lobby, 0);
+    assert_eq!(read.lines.len(), 10);
+    assert_eq!((&*read.lines[0].text, &*read.lines[9].text), ("line 1", "line 10"));
+    assert_eq!(kept(&alice, b"lobby").0, 11);
+    let alice = world.restart(alice);
+    assert_eq!(page(&alice, &lobby, 0), read);
+}
