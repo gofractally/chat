@@ -5462,9 +5462,11 @@ fn an_admin_that_is_not_the_creator_is_refused_once_four_places_were_taken_and_l
 ) -> Outcome {
     assert_eq!((POLICY_PLACES_A_DAY, POLICY_PLACES_OF_OTHERS), (8, 4));
     let [alice, bob, carol, _] = people(&chain)?;
+    let dave = crowd(&chain, 1)?[0];
     create(&chain, alice, "lobby")?;
-    join(&chain, bob, "lobby")?;
-    join(&chain, carol, "lobby")?;
+    for account in [bob, carol, dave] {
+        join(&chain, account, "lobby")?;
+    }
     let admins = |who: AccountNumber, list: Vec<AccountNumber>| {
         why(Wrapper::push_from(&chain, who)
             .setAdmins(room_name("lobby"), list)
@@ -5487,41 +5489,102 @@ fn an_admin_that_is_not_the_creator_is_refused_once_four_places_were_taken_and_l
     assert_eq!(set_policy(&chain, bob, "lobby", (false, 0, 3), 7000), "");
     assert_eq!(admins(bob, vec![bob, alice]), "");
     assert_eq!(places(), 4);
-    // ITS OWN LEAVING IS NEVER REFUSED BY THAT COUNT. Bob leaves: he is no member and no admin, and his
-    // seat's end is a change of the log, dated in this block.
+    // THE CREATOR HAS A PLACE WHERE FOUR WERE TAKEN: its `setAdmins` that seats carol passes, the very
+    // call bob was refused, and three turns of the timer after it.
+    assert_eq!(admins(alice, vec![alice, bob, carol]), "");
+    assert_eq!(room_row(&chain, "lobby").unwrap().admins, vec![alice, bob, carol]);
+    assert_eq!(places(), 5);
+    for timer in 5..=7 {
+        assert_eq!(turn(alice, timer), "", "{timer}");
+    }
+    assert_eq!(places(), 8);
+    // EIGHT WERE TAKEN IN THESE 24 HOURS: a ninth is refused, the creator's too, a change of the settings
+    // and a seating alike.
+    assert!(turn(alice, 9).contains(TOO_OFTEN));
+    assert!(admins(alice, vec![alice, bob, carol, dave]).contains(TOO_OFTEN));
+    assert!(turn(bob, 9).contains(TOO_OFTEN));
+    assert_eq!(places(), 8);
+    // BOB'S OWN LEAVING IS NEVER REFUSED BY THAT COUNT, WITH ALL EIGHT TAKEN (where a change that the
+    // creator asks is refused, as the lines above hold). He is no member and no admin, and his seat's
+    // end is a change of the log, dated in this block.
     let left = now(&chain);
     let leaves = Wrapper::push_from(&chain, bob)
         .leaveRoom(room_name("lobby"))
         .get();
     assert_eq!(why(leaves), "");
     let row = room_row(&chain, "lobby").unwrap();
-    assert_eq!((row.members, &row.admins), (2, &vec![alice]));
-    assert_eq!(places(), 5);
+    assert_eq!((row.members, &row.admins), (3, &vec![alice, carol]));
+    assert_eq!(places(), 9);
     let policy = policy_row(&chain, "lobby").unwrap();
     let rights = |at_ms: u64| match policy.at(bob.value, at_ms) {
         Read::Stood(stood) => stood.rights,
         Read::BeyondReach => panic!("the log reaches that"),
     };
     assert_eq!((rights(ms(left) - 1), rights(ms(left))), (EVERY_RIGHT, 0));
-    // His leaving is one of the places taken: the creator has three left of the eight. (Seats that are
-    // held already are no change.)
-    assert_eq!(admins(alice, vec![alice]), "");
-    assert_eq!(places(), 5);
-    for timer in 6..=8 {
-        assert_eq!(turn(alice, timer), "", "{timer}");
-    }
-    assert_eq!(places(), 8);
-    // EIGHT WERE TAKEN IN THESE 24 HOURS: a ninth is refused, the creator's too.
+    // His leaving is one of the places taken: nine entries lie in these 24 hours, and what is counted is
+    // refused until fewer than eight do. (Seats that are held already are no change.)
+    assert_eq!(admins(alice, vec![alice, carol]), "");
     assert!(turn(alice, 9).contains(TOO_OFTEN));
-    assert!(admins(alice, vec![alice, carol]).contains(TOO_OFTEN));
     pass(&chain, 23 * 3600);
     assert!(turn(alice, 9).contains(TOO_OFTEN));
-    assert_eq!(places(), 8);
+    assert_eq!(places(), 9);
     // A day after them the places are free again.
     pass(&chain, 3600 + 60);
     assert_eq!(turn(alice, 9), "");
-    assert_eq!(admins(alice, vec![alice, carol]), "");
-    assert_eq!(places(), 10);
+    assert_eq!(admins(alice, vec![alice, carol, dave]), "");
+    assert_eq!(places(), 11);
+    rooms_agree(&chain, false);
+    Ok(())
+}
+
+/// WHO ASKS AS THE CREATOR IS THE ROOM'S CREATOR NOW. After a room is
+/// handed over, the account it was handed to has what is left of the
+/// eight places, whoever took the others, and the account that made the
+/// room asks as any other admin. (The policy's rule is told who asks and
+/// knows no creator: `chat_wire::policy`.)
+#[psibase::test_case(packages("Chat"))]
+fn after_a_room_is_handed_over_its_new_creator_has_the_creators_places_and_who_made_it_an_admins(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, _, _] = people(&chain)?;
+    create(&chain, alice, "lobby")?;
+    join(&chain, bob, "lobby")?;
+    let admins = |who: AccountNumber, list: Vec<AccountNumber>| {
+        why(Wrapper::push_from(&chain, who)
+            .setAdmins(room_name("lobby"), list)
+            .get())
+    };
+    let turn = |who: AccountNumber, timer: u32| set_policy(&chain, who, "lobby", (false, 0, timer), 0);
+    let places = || policy_row(&chain, "lobby").unwrap().log.len();
+    // The creator seats bob and turns the timer three times: four places of this day.
+    assert_eq!(admins(alice, vec![alice, bob]), "");
+    for timer in 1..=3 {
+        assert_eq!(turn(alice, timer), "", "{timer}");
+    }
+    assert_eq!(places(), 4);
+    // Bob is an admin that is not the creator: he has no place where four were taken.
+    assert!(turn(bob, 4).contains(TOO_OFTEN));
+    // THE ROOM IS HANDED OVER TO BOB, which is no change of the policy's log.
+    let hands = Wrapper::push_from(&chain, alice)
+        .handOver(room_name("lobby"), bob)
+        .get();
+    assert_eq!(why(hands), "");
+    assert_eq!(room_row(&chain, "lobby").unwrap().creator, bob);
+    assert_eq!(places(), 4);
+    // WHO MADE THE ROOM ASKS AS ANY OTHER ADMIN NOW: alice, who had four places left a block ago, has
+    // none where four were taken.
+    assert!(turn(alice, 4).contains(TOO_OFTEN));
+    // THE NEW CREATOR HAS WHAT IS LEFT OF THE EIGHT, whoever took the others: four, and no more.
+    for timer in 4..=7 {
+        assert_eq!(turn(bob, timer), "", "{timer}");
+    }
+    assert_eq!(places(), 8);
+    assert!(turn(bob, 8).contains(TOO_OFTEN));
+    // And it takes a seat away though every place was taken: alice's.
+    assert_eq!(admins(bob, vec![bob]), "");
+    assert_eq!(room_row(&chain, "lobby").unwrap().admins, vec![bob]);
+    assert_eq!(places(), 9);
+    assert!(turn(alice, 8).contains(ADMINS_ONLY));
     rooms_agree(&chain, false);
     Ok(())
 }
