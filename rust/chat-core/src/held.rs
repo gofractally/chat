@@ -70,6 +70,31 @@
 //! missing above it, and the floor comes down past it in its time. The
 //! floor is written (in the head), and never moves up.
 //!
+//! ASKED DOWN TO. The peer that answers judged a line when it took it;
+//! the asker judges it now. A line whose author has since left the
+//! room, was banned or was removed is given by every device that was
+//! there and refused by every one that comes later. Such lines can fill
+//! a whole answer, and then nothing of it is held and the floor stays.
+//! So an answer to an ask for what lies below, whose lowest line in its
+//! turn is not held, says the next ask FOR THE PEER THAT GAVE IT
+//! ([`AnswerTook::more`]): what lies below that line. That peer is
+//! followed down by itself from there, answer after answer, for as long
+//! as it gives lines in their turn; the place it was asked down to is
+//! its own, and no other peer is asked from it. THE FLOOR DOES NOT MOVE
+//! FOR IT: what such an ask brings stands apart, and a page is still
+//! told that something is missing above it, which is true. So a peer
+//! that gives lines nobody holds at a low place hides nothing that
+//! another peer has: the others are asked from the floor. With the edge
+//! set, or of a peer that is spent, nothing is asked so.
+//!
+//! WIPED ([`HeldRoom::wipe`]). When the chain says that an account is
+//! banned from the room, has left it or was removed, the caller says so
+//! once and every line the value holds of that account leaves: it is
+//! shown to nobody and given to nobody, and its slot is free. The
+//! marks of that account's own deletes stay, as marks of nothing. The
+//! edge does not move: the judge keeps the lines out from then on, and
+//! takes them again if the account is a member again.
+//!
 //! ASKING ([`HeldRoom::ask`]). WANTED: the ids that lines name and the
 //! value does not know, what the newest lines name first; and before
 //! them the pinned message's, while the value does not know it. With a
@@ -210,6 +235,8 @@
 //! - slots (lines, Gone, Ended together): `keep`, by the oldest leaving;
 //! - marks: `keep`, by the oldest leaving;
 //! - the edge and the floor: one place each; the ceiling: one time;
+//!   the place each peer was asked down to: one a peer, of at most
+//!   `ROOM_ASK_PEERS`;
 //! - the round of asking for notes: of each of at most `ROOM_ASK_PEERS`
 //!   peers, three numbers; whether the lines written since were asked
 //!   for: one bit;
@@ -254,9 +281,9 @@
 //! there (below): lines of a second burst stand on the devices that
 //! heard them live, and are left by those that come later.
 //! AND NO MORE LINES ARE TAKEN FROM ONE PEER, between two of its comings
-//! ([`HeldRoom::peer_came`]), than the value keeps: what it gives after
-//! that is left ([`Why::Enough`]), and it need be asked no more
-//! ([`HeldRoom::spent`]). A peer has a number under `ROOM_ASK_PEERS`,
+//! ([`HeldRoom::peer_came`]), than the value keeps: a line it gives
+//! after that, which would else be taken, is left ([`Why::Enough`]),
+//! and it need be asked no more ([`HeldRoom::spent`]). A peer has a number under `ROOM_ASK_PEERS`,
 //! which is the caller's for it from its coming on.
 //!
 //! ROWS. Row 0 is the head; every slot and every mark is one row, at the
@@ -267,8 +294,8 @@
 //! that a risen edge passed. An answer taken writes what its notes and
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
 //! rates, what is remembered of asking, the round of asking for notes,
-//! whether the lines written since were asked for, and how many lines
-//! each peer gave. A value made
+//! whether the lines written since were asked for, how many lines
+//! each peer gave, and where each was asked down to. A value made
 //! again has every writer with nothing on account (a burst is forgiven),
 //! and has asked nothing: its round is to begin, and it asks for the
 //! lines written since.
@@ -351,7 +378,7 @@ pub enum Why {
     /// stretch of time than the writer's rate allows there.
     PastRate,
     /// In an answer of a peer that gave, since it came, as many lines as
-    /// the value keeps.
+    /// the value keeps: it would else have been taken.
     Enough,
     /// A note that is not newer than the one that holds.
     Older,
@@ -448,10 +475,12 @@ pub struct AnswerTook {
     pub notes: Vec<Outcome>,
     pub lines: Vec<Outcome>,
     pub writes: Writes,
-    /// The next ask FOR THE PEER THAT GAVE THIS ANSWER, and for no other:
-    /// it answered an ask for notes alone with as many as an answer
-    /// holds, and may hold more under the last. The caller sends it to
-    /// that peer, and hands it back with the peer's answer.
+    /// The next ask FOR THE PEER THAT GAVE THIS ANSWER, and for no other.
+    /// It answered an ask for notes alone with as many as an answer
+    /// holds, and may hold more under the last; or it answered an ask
+    /// for what lies below with lines of which the lowest is not held,
+    /// and is asked for what lies below that one. The caller sends it
+    /// to that peer, and hands it back with the peer's answer.
     pub more: Option<RoomAsk>,
 }
 
@@ -582,7 +611,17 @@ pub struct HeldRoom {
     /// How many lines were taken from each peer since it came, by its
     /// number.
     taken: BTreeMap<u32, u32>,
+    /// The place each peer was asked down to, below the floor: where its
+    /// own ask for what lies below ends.
+    down: BTreeMap<u32, RoomKey>,
 }
+
+/// Under every line's place.
+const FIRST: RoomKey = RoomKey {
+    at_ms: 0,
+    tick: 0,
+    id: [0; 16],
+};
 
 impl HeldRoom {
     /// A room of which nothing is held yet, and its first row. `keep`: the
@@ -615,6 +654,7 @@ impl HeldRoom {
             round: None,
             newer: false,
             taken: BTreeMap::new(),
+            down: BTreeMap::new(),
         };
         let writes = Writes {
             put: vec![room.head()],
@@ -997,12 +1037,7 @@ impl HeldRoom {
     /// between its two, or as one of them, can be new.)
     fn within_rate(&self, writer: Account, at_ms: u64, every_ms: u64) -> bool {
         let every = i128::from(rate_interval(every_ms).max(1));
-        let first = RoomKey {
-            at_ms: 0,
-            tick: 0,
-            id: [0; 16],
-        };
-        let stands = self.wrote.range((writer, first)..=(writer, RoomKey::LAST));
+        let stands = self.wrote.range((writer, FIRST)..=(writer, RoomKey::LAST));
         let mut dates: Vec<u64> = stands.map(|(_, key)| key.at_ms).collect();
         let place = dates.partition_point(|date| *date <= at_ms);
         dates.insert(place, at_ms);
@@ -1044,6 +1079,23 @@ impl HeldRoom {
         self.close(head, writes)
     }
 
+    /// WHAT THE VALUE HOLDS OF ONE WRITER IS DROPPED: the chain says that
+    /// `author` is banned from the room, has left it or was removed.
+    /// Every line of that account leaves, whatever it is to the room (the
+    /// pinned line too: a page reads the pin's id and no line), and its
+    /// slot is free. Its own deletes stay as they are held. See the
+    /// module.
+    pub fn wipe(&mut self, author: Account) -> Writes {
+        let head = self.head();
+        let mut writes = Writes::default();
+        let its = self.wrote.range((author, FIRST)..=(author, RoomKey::LAST));
+        let lines: Vec<RoomKey> = its.map(|(_, key)| *key).collect();
+        for key in lines {
+            self.remove_slot(&key, &mut writes);
+        }
+        self.close(head, writes)
+    }
+
     /// A line of the room reached this device. `by`: what the caller read
     /// of its author for its time.
     pub fn take_line(
@@ -1056,7 +1108,7 @@ impl HeldRoom {
         let head = self.head();
         let mut writes = Writes::default();
         self.end_lines(now_ms, &mut writes);
-        let what = self.line_in(line, by, arrival, now_ms, &mut writes);
+        let what = self.line_in(line, by, arrival, None, now_ms, &mut writes);
         // (A line handed in by itself is in its order, by the caller's word.)
         if let Some(id) = room_line_id(&line.line)
             .ok()
@@ -1090,11 +1142,14 @@ impl HeldRoom {
         }
     }
 
+    /// `from`: the peer in whose answer the line came; none: it came by
+    /// itself.
     fn line_in(
         &mut self,
         line: &RoomLine,
         by: &Writer,
         arrival: Arrival,
+        from: Option<u32>,
         now_ms: u64,
         writes: &mut Writes,
     ) -> Outcome {
@@ -1140,6 +1195,13 @@ impl HeldRoom {
         }
         if !self.has_rate(author, by, &taken, now_ms) {
             return Outcome::Left(Why::Busy);
+        }
+        // Of one peer no more lines are taken than the value keeps.
+        if let Some(from) = from {
+            if self.spent(from) {
+                return Outcome::Left(Why::Enough);
+            }
+            *self.taken.entry(from).or_default() += 1;
         }
         if let Some(oldest) = oldest {
             self.remove_slot(&oldest, writes);
@@ -1551,6 +1613,7 @@ impl HeldRoom {
         self.round = None;
         self.newer = false;
         self.taken.remove(&from);
+        self.down.clear();
     }
 
     /// Whether peer `from` gave, since it came, as many lines as the value
@@ -1621,8 +1684,7 @@ impl HeldRoom {
         }
         let after = RoomKey {
             at_ms: self.ceiling.unwrap_or(0),
-            tick: 0,
-            id: [0; 16],
+            ..FIRST
         };
         self.round = Some(Round {
             after,
@@ -1856,7 +1918,15 @@ impl HeldRoom {
         // Whether its range begins at the floor or above it: what it gives
         // from its newest end then comes down to the floor in order.
         let down = |range: &RoomRange| !self.floor.is_some_and(|floor| range.before < floor);
-        let from_floor = range.filter(down).filter(|_| !notes_alone);
+        // Whether it answers this peer's own ask for what lies below the
+        // place it was asked down to: nothing of it is in the floor's
+        // order. And whether it is an ask for what lies below at all.
+        let lower = range.filter(|range| range.after.is_none() && !notes_alone);
+        let own = lower.is_some_and(|range| {
+            range != below && self.down.get(&from) == Some(&range.before)
+        });
+        let lower = lower.filter(|range| own || *range == below);
+        let from_floor = range.filter(down).filter(|_| !notes_alone && !own);
         let request = self.asking(&missing).and_then(|noted| noted.request);
         let counts = range == Some(below)
             && request
@@ -1899,17 +1969,12 @@ impl HeldRoom {
             });
             lines.push(if !asked {
                 Outcome::Left(Why::NotAsked)
-            } else if self.spent(from) {
-                Outcome::Left(Why::Enough)
             } else {
                 let block = signed.work.block;
                 match writer(signed.author, signed.author_version, signed.at_ms, block).into() {
                     Reads::Writer(by) => {
-                        let what = self.line_in(line, &by, Arrival::History, now_ms, &mut writes);
-                        if what == Outcome::Kept {
-                            *self.taken.entry(from).or_default() += 1;
-                        }
-                        what
+                        let history = Arrival::History;
+                        self.line_in(line, &by, history, Some(from), now_ms, &mut writes)
                     }
                     Reads::NotYet => {
                         unknown = true;
@@ -1942,21 +2007,57 @@ impl HeldRoom {
         // A line outside the range was not asked for and brings no floor
         // down, though the value holds it: one that stands apart, given
         // for a gap's ask, would else be read as filled in order.
-        if let Some(range) = from_floor.filter(|_| !unknown) {
+        let in_turn = |range: RoomRange| {
             let first = range == RoomRange::ALL;
             let pinned = |id: &Id| {
                 let names = |note: &RoomNote| note.note.what == RoomNoteWhat::Pin(Some(*id));
                 first && answer.notes.iter().any(names)
             };
-            for line in &answer.lines {
-                let Ok(id) = room_line_id(&line.line) else {
-                    continue;
-                };
-                let key = RoomKey::of(&line.line, id);
-                let its_turn = range.holds(&key) && !wanted(&id) && !pinned(&id);
-                if its_turn && self.ids.get(&id) == Some(&key) {
+            let placed = answer.lines.iter().filter_map(|line| {
+                let id = room_line_id(&line.line).ok()?;
+                Some(RoomKey::of(&line.line, id))
+            });
+            let its_turn =
+                move |key: &RoomKey| range.holds(key) && !wanted(&key.id) && !pinned(&key.id);
+            placed.filter(its_turn).collect::<Vec<RoomKey>>()
+        };
+        if let Some(range) = from_floor.filter(|_| !unknown) {
+            for key in in_turn(range) {
+                if self.ids.get(&key.id) == Some(&key) {
                     self.reached(key);
                 }
+            }
+        }
+        // ASKED DOWN TO: the lowest line that an answer to an ask for what
+        // lies below gave in its turn is not held (the floor did not reach
+        // it), or the ask was this peer's own. What lies below that line
+        // is asked of this peer, and of no other.
+        let mut lower_ask = None;
+        if let Some(range) = lower.filter(|_| !unknown) {
+            let lowest = in_turn(range).into_iter().min();
+            let on = lowest.filter(|lowest| {
+                let held = self.ids.get(&lowest.id) == Some(lowest);
+                let further = !self.down.get(&from).is_some_and(|asked| asked <= lowest);
+                (own || !held) && further && self.edge.is_none() && !self.spent(from)
+            });
+            match on {
+                Some(lowest) => {
+                    self.down.insert(from, lowest);
+                    lower_ask = Some(RoomAsk {
+                        room: self.name.clone(),
+                        wanted: vec![],
+                        range: Some(RoomRange {
+                            after: None,
+                            before: lowest,
+                        }),
+                        most: ask.most,
+                    });
+                }
+                // (This peer's own ask brought nothing more: it is over.)
+                None if own => {
+                    self.down.remove(&from);
+                }
+                None => {}
             }
         }
         // A gap's ask that left the newest gap as it was: it is passed
@@ -1978,6 +2079,7 @@ impl HeldRoom {
         } else {
             None
         };
+        let more = more.or(lower_ask);
         AnswerTook {
             notes,
             lines,

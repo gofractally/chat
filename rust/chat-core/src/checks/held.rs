@@ -4124,12 +4124,12 @@ fn no_more_lines_are_taken_from_one_peer_between_two_of_its_comings_than_the_dev
     let first = device.ask(2).unwrap();
     assert!(!device.room.spent(0));
     // Peer 0 answers the first ask with ten lines, the newest first: eight are taken, which is what the
-    // device keeps, and the last two are left.
+    // device keeps, and the last two are older than all it holds now.
     let ten: Vec<u16> = (11..=20).rev().collect();
     let enough = Outcome::Left(Why::Enough);
     assert_eq!(
         device.answer(&first, &gives(&ten), 0).1,
-        [vec![KEPT; 8], vec![enough; 2]].concat()
+        [vec![KEPT; 8], vec![Outcome::Left(Why::BeyondKept); 2]].concat()
     );
     assert_eq!(device.shown(NOW), (13..=20).collect::<Vec<u16>>());
     assert_eq!((device.room.spent(0), device.room.spent(1)), (true, false));
@@ -4152,4 +4152,208 @@ fn no_more_lines_are_taken_from_one_peer_between_two_of_its_comings_than_the_dev
     );
     assert_eq!(device.shown(NOW), (23..=30).collect::<Vec<u16>>());
     assert!(device.room.spent(0));
+}
+
+// --------------------------------- lines the judge refuses for good
+
+/// What the caller reads once who(2) is a member no longer.
+fn after_leaving(author: Account, _version: u32, _at_ms: u64, _block: u32) -> Option<Writer> {
+    let n = (author - 1000) as u8;
+    let mut by = reads(&who(n), 0);
+    by.standing.member = n != 2;
+    Some(by)
+}
+
+impl Device {
+    /// Asks peer 0 of `peers`, a device, until nothing is left to ask, and follows what each answer says to ask
+    /// that peer next. `writer`: what the caller reads. How many answers it took.
+    fn asks_down(
+        &mut self,
+        peer: &Device,
+        peers: u32,
+        writer: fn(Account, u32, u64, u32) -> Option<Writer>,
+    ) -> usize {
+        let mut answers = 0;
+        let mut asks: Vec<RoomAsk> = self.room.ask(peers, NOW, 64).into_iter().collect();
+        while let Some(ask) = asks.pop() {
+            let answer = peer.room.answer(&ask, peers, NOW, WAIT).unwrap();
+            let took = self.room.take_answer(&ask, &answer, 0, NOW, writer);
+            self.write(took.writes);
+            answers += 1;
+            assert!(answers < 200, "{ask:?}");
+            asks.extend(self.room.ask(peers, NOW, 64));
+            asks.extend(took.more);
+        }
+        answers
+    }
+}
+
+/// A device that was there: lines 1 to 20 of alice, then TEN LONG LINES
+/// of who(2), written at once while it was a member, then lines 31 to
+/// 43 of alice. One answer holds seven such lines and nothing else.
+fn behind_a_wall() -> Device {
+    let (alice, mallory) = (who(1), who(2));
+    let mut there = Device::new(256, true);
+    let mut hears = |line: &RoomLine, by: &Who| {
+        let at = line.line.at_ms;
+        assert_eq!(there.line(line, &reads(by, 0), Live, at), (KEPT, true));
+    };
+    for n in 1..=20u16 {
+        hears(&line(&alice, n, THEN + n as u64 * S, &[]), &alice);
+    }
+    let long = "w".repeat(MAX_ROOM_TEXT);
+    for n in 21..=30u16 {
+        let mut wall = texted(&mallory, n, THEN + 21 * S, 0, &long).line;
+        wall.tick = n;
+        hears(&sign_room_line(&mallory.id, wall).unwrap(), &mallory);
+    }
+    for n in 31..=43u16 {
+        hears(&line(&alice, n, THEN + n as u64 * S, &[]), &alice);
+    }
+    drop(hears);
+    there
+}
+
+/// HISTORY DOES NOT STOP AT A RUN OF LINES THE JUDGE REFUSES. A member
+/// writes ten long lines and leaves the room. Devices that were there
+/// keep them and give them; a device that comes later refuses each. Seven
+/// fill an answer. (Once the newcomer kept nothing of such an answer, its
+/// floor stayed, and it asked no further: everything older could not be
+/// read by anybody who came later.) The peer that gave them is asked for
+/// what lies below the lowest it gave, and so on down; what comes stands
+/// apart, and the page still says that something is missing there.
+#[test]
+fn a_newcomer_reads_what_lies_below_a_run_of_lines_whose_author_has_left() {
+    let there = behind_a_wall();
+    // One answer to an ask from the top of the wall holds seven of the ten and nothing else.
+    let top = line(&who(1), 31, THEN + 31 * S, &[]);
+    let wall = there.room.answer(&asks(&[], Some((None, key(&top))), 64), 1, NOW, WAIT).unwrap();
+    assert_eq!((wall.lines.len(), wall.whole), (7, false));
+    assert!(wall.lines.iter().all(|line| line.line.author == who(2).account));
+    // THE NEWCOMER asks until nothing is left to ask.
+    let mut nick = Device::new(256, false);
+    let answers = nick.asks_down(&there, 1, after_leaving);
+    assert!(answers >= 4, "{answers}");
+    // It reads everything but the ten lines, those below them too.
+    let read: Vec<u16> = (1..=20).chain(31..=43).collect();
+    assert_eq!(nick.shown(NOW), read);
+    // The floor is where the lines came in their order, above the wall; what lies below stands apart, and the
+    // page says that something is missing before line 31 and nowhere else.
+    assert_eq!(nick.head().floor, Some(key(&top)));
+    let gaps: Vec<u16> = nick
+        .room
+        .lines(NOW)
+        .iter()
+        .filter(|line| line.gap)
+        .map(|line| line.text.parse().unwrap())
+        .collect();
+    assert_eq!(gaps, [31]);
+    // The value made again from its rows shows the same.
+    let again = HeldRoom::from_rows(lobby(), nick.stored()).unwrap();
+    assert_eq!(again.lines(NOW), nick.room.lines(NOW));
+}
+
+/// ONE PEER THAT GIVES LINES NOBODY HOLDS AT A LOW PLACE HIDES NOTHING
+/// THAT ANOTHER PEER HAS: it is followed down by itself, and the others
+/// are asked from the floor.
+#[test]
+fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another_peer_has() {
+    let (alice, mallory) = (who(1), who(2));
+    let mut there = Device::new(256, true);
+    for n in 1..=40u16 {
+        let at = THEN + n as u64 * S;
+        assert_eq!(there.line(&line(&alice, n, at, &[]), &reads(&alice, 0), Live, at), (KEPT, true));
+    }
+    let mut nick = Device::new(256, false);
+    let first = nick.room.ask(2, NOW, 10).unwrap();
+    // Peer 0 answers the first ask with one line of an account that is no member, dated before everything.
+    let junk = RoomAnswer {
+        lines: vec![line(&mallory, 900, THEN - 3600 * S, &[])],
+        ..nothing(false)
+    };
+    let took = nick.room.take_answer(&first, &junk, 0, NOW, after_leaving);
+    assert_eq!(took.lines, [Outcome::Dropped(Dropped::NotMember)]);
+    // It is asked for what lies below that line: an ask of its own.
+    let lower = asks(&[], Some((None, key(&junk.lines[0]))), 10);
+    assert_eq!(took.more, Some(lower.clone()));
+    // Nothing moved: no floor, and the first ask is what everybody else is still asked.
+    assert_eq!(nick.head().floor, None);
+    // Peer 1 answers the same first ask honestly, and is asked on from the floor: the newcomer reads all 40.
+    let answer = there.room.answer(&first, 2, NOW, WAIT).unwrap();
+    assert_eq!(nick.answer(&first, &answer, 1).1, vec![KEPT; 10]);
+    let mut asked = 1;
+    while let Some(ask) = nick.room.ask(2, NOW, 10) {
+        let answer = there.room.answer(&ask, 2, NOW, WAIT).unwrap();
+        nick.answer(&ask, &answer, 1);
+        asked += 1;
+        assert!(asked < 20);
+    }
+    assert_eq!(nick.shown(NOW), (1..=40).collect::<Vec<u16>>());
+    // Peer 0's own ask ends when it gives nothing more for it.
+    let took = nick.room.take_answer(&lower, &nothing(false), 0, NOW, after_leaving);
+    assert_eq!(took.more, None);
+    // WITH THE EDGE SET nothing is asked so: a device that dropped lines for its bound takes nothing as old.
+    let mut small = Device::new(4, false);
+    let first = small.room.ask(1, NOW, 10).unwrap();
+    let answer = there.room.answer(&first, 1, NOW, WAIT).unwrap();
+    small.answer(&first, &answer, 0);
+    assert!(small.head().edge.is_some());
+    let below = small.room.ask(1, NOW, 10);
+    assert_eq!(below, None);
+}
+
+/// A REMOVAL WIPES, BY A NAMED CALL. The caller says that an account is
+/// a member no longer: every line the device holds of it leaves, is
+/// shown to nobody and given to nobody, and the slots are free. Its own
+/// deletes stay as they are held.
+#[test]
+fn what_a_device_holds_of_one_author_is_dropped_when_the_caller_says_so() {
+    let (alice, mallory, carol) = (who(1), who(2), who(3));
+    let (by_alice, by_mallory) = (reads(&alice, 0), reads(&mallory, 0));
+    let mut device = Device::new(8, false);
+    // Four lines of each, in turns; line 5 of alice names one of mallory's, and mallory's line 4 is pinned.
+    let mut made: BTreeMap<u16, RoomLine> = BTreeMap::new();
+    for n in 1..=8u16 {
+        let (by, reads) = if n % 2 == 0 { (&mallory, &by_mallory) } else { (&alice, &by_alice) };
+        let after: Vec<Id> = made.get(&(n - 1)).filter(|_| n == 5).map(id).into_iter().collect();
+        let line = line(by, n, THEN + n as u64 * S, &after);
+        assert_eq!(device.line(&line, reads, History, NOW), (KEPT, false));
+        made.insert(n, line);
+    }
+    let pinned = pin(&carol, THEN + 9 * S, Some(id(&made[&4])));
+    assert_eq!(device.note(&pinned, &reads(&carol, RIGHT_PIN), History, NOW), (KEPT, false));
+    // Mallory took back its line 2 itself, and a line that this device never held: a Gone slot and a mark.
+    let never = line(&mallory, 77, THEN + 10 * S, &[]);
+    for note in [own_delete(&mallory, THEN + 11 * S, &made[&2]), own_delete(&mallory, THEN + 12 * S, &never)] {
+        assert_eq!(device.note(&note, &by_mallory, History, NOW), (KEPT, false));
+    }
+    assert_eq!(device.shown(NOW), [1, 3, 4, 5, 6, 7, 8]);
+    assert_eq!((device.count("line"), device.count("gone"), device.count("mark")), (7, 1, 1));
+    // THE WIPE.
+    let writes = device.room.wipe(mallory.account);
+    assert_eq!(writes.drop.len(), 3);
+    device.write(writes);
+    assert_eq!(device.shown(NOW), [1, 3, 5, 7]);
+    assert_eq!((device.count("line"), device.count("gone"), device.count("mark")), (4, 1, 1));
+    // The pin still names the id; a page reads no line for it.
+    assert_eq!(device.pinned(NOW), Some((id(&made[&4]), None)));
+    // Nobody is given those lines: not for the stretch, not by their ids.
+    let wanted: Vec<Id> = [4, 6, 8].iter().map(|n| id(&made[n])).collect();
+    let answer = device.room.answer(&asks(&wanted, Some(ALL), 64), 1, NOW, WAIT).unwrap();
+    let given: Vec<u64> = answer.lines.iter().map(|line| line.line.author).collect();
+    assert_eq!(given, vec![alice.account; 4]);
+    // What a line of alice named of them is missing now, and the page says so.
+    assert_eq!(device.room.lines(NOW).iter().filter(|line| line.gap).count(), 1);
+    // THE SLOTS ARE FREE: three more lines are taken and nothing leaves for them.
+    for n in 11..=13u16 {
+        let line = line(&alice, n, THEN + 20 * S + n as u64 * S, &[]);
+        assert_eq!(device.line(&line, &by_alice, History, NOW), (KEPT, false));
+    }
+    assert_eq!(device.shown(NOW), [1, 3, 5, 7, 11, 12, 13]);
+    assert_eq!(device.head().edge, None);
+    // The rows are what the value is.
+    let again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
+    assert_eq!(again.rows(), device.room.rows());
+    // Wiping an account of which nothing is held writes nothing.
+    assert_eq!(device.room.wipe(mallory.account), Writes::default());
 }

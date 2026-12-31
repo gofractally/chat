@@ -348,6 +348,14 @@ pub struct Said {
     pub expire: u32,
 }
 
+/// The chain says that `author` is banned from the room, has left it or
+/// was removed: what this device holds of its lines is dropped, and
+/// shown and given to nobody (`HeldRoom::wipe`). NOTHING HERE READS THE
+/// CHAIN: the caller that does calls this.
+pub async fn wipe(room: &RoomName, author: Account) -> Result<()> {
+    change(room, |held| ((), held.wipe(author))).await
+}
+
 /// The time is `now_ms`: the lines whose end has come are lines no longer.
 pub async fn at(room: &RoomName, now_ms: u64) -> Result<()> {
     change(room, |held| ((), held.at(now_ms))).await
