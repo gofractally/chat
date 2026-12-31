@@ -27,6 +27,13 @@ python3 native/test.py --psibase /path/to/psibase --chain \
 
 If PSIO is outside the Psibase checkout, include `--psio /path/to/psio`. Set `CARGO_TARGET_DIR` outside this project for a persistent build cache. Once Cargo's pinned inputs are cached locally, set `CARGO_NET_OFFLINE=true` for offline runs. The chain checks exercise the contract and queries in psitest. They do not launch the Home page.
 
+### The two roads of the service tests
+
+The suite file names the service tests for the kit's own runner as well: `rustTests` in [tests/suite.json](../tests/suite.json) lists the crate `chat`, the package `Chat`, and under `pages` the package `ChatPages`, which is this project's package together with its pages.
+
+- The suite needs a kit whose test compiler reads `rustTests.pages`. An older kit does not skip the entry: it refuses `tests/suite.json` as a whole, as an invalid `rustTests` configuration, and then runs nothing the file names, the web tests included. Update the kit before concluding that the web tests fail.
+- The `--chain` command above builds the historical fixture's package, which is named `Chat`. Nothing on that road makes a package named `ChatPages`. One service test, `the_query_service_answers_pql_and_serves_the_site_from_files`, asks for `ChatPages` and does not start there. It is started by the kit's runner (PsiDE, or `psidk test .`) with a kit as described above, which builds that package from this project. Every other service test asks for `Chat`.
+
 ## Live browser scenarios
 
 The [e2e](e2e) scripts are optional integration scenarios inherited from the platform. They create accounts or exercise account operations and may generate screenshots. Run them only against a disposable test chain. Their headers document the scenarios and environment. Set `PSIBASE_ROOT` to the above platform checkout for shared Home, Supervisor, Tokens, Vault and PQL helpers. The multi-device scenarios also need the external `CHAT_LIB` scratch-chain harness, or a configured test host, test certificate and Playwright depending on the script. PsiDE's in-editor tests are independent of this external harness.
