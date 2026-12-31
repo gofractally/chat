@@ -46,7 +46,9 @@
 //! is now; the settings and the writer's rights as they stood at the
 //! record's own date; a record dated before the policy's log reaches
 //! could not be checked and is refused; and so is one of a writer of
-//! which the chain has no key row.
+//! which the chain has no key row. (A note by a right its author held
+//! at the note's date is not asked for its author's membership now:
+//! only a ban voids it. `chat_core::room`.)
 //!
 //! THE KEY ROW HANDED IN IS THE CHAIN'S CURRENT ONE, read anew when a
 //! line names a newer version than the one a caller holds, and never an
@@ -590,8 +592,10 @@ pub struct Chain<'a> {
 }
 
 /// WHAT THE JUDGE IS HANDED for a record of `account` dated `at_ms`:
-/// membership and the ban as they are now (a removal wipes at once), the
-/// room's settings and the account's rights as they stood at `at_ms`,
+/// membership and the ban as they are now (nothing more is taken of a
+/// writer that left or is banned; what the device holds of it already
+/// is dropped by [`wipe`], which the caller that reads the chain calls),
+/// the room's settings and the account's rights as they stood at `at_ms`,
 /// the interval of the rate as it is now, and the work asked at
 /// `at_ms` with the block handed in. Dated before the policy's log
 /// reaches: it could not be checked, and nothing is guessed. No key row:

@@ -1047,6 +1047,88 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
     );
 }
 
+#[test]
+fn a_note_by_a_right_stands_by_the_seat_at_its_date_unless_its_author_is_banned_now() {
+    let alice = who(1);
+    let key = alice.pin();
+    let good = line(&alice, NOW - 10);
+    // Three notes dated when alice held the rights: a delete by the right, a pin, and a delete of a line of
+    // her own (which a holder of the right writes by the right too).
+    let notes = [
+        note_at(&alice, NOW - 5, takes_back(MESSAGE)),
+        note_at(&alice, NOW - 5, RoomNoteWhat::Pin(Some(MESSAGE))),
+        note_at(&alice, NOW - 5, takes_back_own(&good)),
+    ];
+    // What a device that comes later is handed: the rights AT THE NOTE'S DATE, the membership NOW, and the
+    // room's wait.
+    let later = |rights: u32, now: Standing, wait_ms: u64| {
+        let at = as_history(reception(&key));
+        Reception {
+            standing: Standing { rights, ..now },
+            room: Room { wait_ms, ..at.room },
+            ..at
+        }
+    };
+    let seat = RIGHT_DELETE | RIGHT_PIN;
+    // SHE LEFT THE ROOM; and she left, and joined again after the notes were written, in a room with a wait.
+    let left = Standing {
+        member: false,
+        ..member()
+    };
+    let back = Standing {
+        joined_ms: NOW,
+        ..member()
+    };
+    // SHE IS BANNED NOW (a ban takes the membership too; it voids by itself).
+    let banned = [
+        Standing {
+            removed: true,
+            ..left
+        },
+        Standing {
+            removed: true,
+            ..member()
+        },
+    ];
+    for note in &notes {
+        // By the seat at its date the note stands, whatever became of the membership since.
+        assert!(judge_note(note, &later(seat, left, 0)).accepted());
+        assert!(judge_note(note, &later(seat, back, 60_000)).accepted());
+        // UNLESS ITS AUTHOR IS BANNED NOW: every note of hers is void, the true ones too.
+        for now in banned {
+            assert_eq!(
+                judge_note(note, &later(seat, now, 0)),
+                Judged::Dropped(Dropped::Removed)
+            );
+        }
+        // With no seat at its date it is its author's as a member now, as before.
+        assert_eq!(
+            judge_note(note, &later(0, left, 0)),
+            Judged::Dropped(Dropped::NotMember)
+        );
+        assert_eq!(
+            judge_note(note, &later(0, back, 60_000)),
+            Judged::Dropped(Dropped::Waiting)
+        );
+    }
+    // As it comes live the same holds, and it counts as a note by a right does.
+    let live = Reception {
+        arrival: Arrival::Live,
+        ..later(seat, left, 0)
+    };
+    assert_eq!(judge_note(&notes[0], &live), once_by_right());
+    // A LINE is never by a right: the line of an administrator that left is a line of no member, and one
+    // written within the wait after it joined again waits.
+    assert_eq!(
+        judge_line(&good, &later(seat, left, 0)),
+        Judged::Dropped(Dropped::NotMember)
+    );
+    assert_eq!(
+        judge_line(&good, &later(seat, back, 60_000)),
+        Judged::Dropped(Dropped::Waiting)
+    );
+}
+
 fn pin_note(at_ms: u64, what: RoomNoteWhat) -> RoomNoteSigned {
     RoomNoteSigned {
         room: named(ROOM).clone(),

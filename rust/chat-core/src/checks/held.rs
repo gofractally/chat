@@ -2737,6 +2737,71 @@ fn more_notes_than_an_answer_holds_are_asked_on_of_the_peer_that_gave_them_until
     );
 }
 
+/// What an administrator took back stays out for a device that comes
+/// later, whatever became of the administrator's membership since; and
+/// when the administrator is banned, its notes are void there.
+#[test]
+fn what_an_administrator_took_back_stays_out_for_a_newcomer_unless_the_administrator_is_banned_now() {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_DELETE);
+    // Two peers hold five lines of alice. An administrator took back the second and the fourth: one peer took
+    // the two deletes, the other never heard of them and gives all five lines.
+    let made = chain(5, &[]);
+    let all = [1, 2, 3, 4, 5];
+    let mut peer = Device::holding(16, false, &made, &all);
+    let keeper = Device::holding(16, false, &made, &all);
+    for n in [2u16, 4] {
+        let gone = delete(&carol, THEN + n as u64 * S + 1, id(&made[&n]));
+        assert_eq!(peer.note(&gone, &admin, History, NOW).0, Outcome::Kept);
+    }
+    // A NEWCOMER asks the first peer for the notes and then the other for the lines. Of the administrator it
+    // is told its seat at each note's date, and of its membership what the chain says NOW.
+    let came = |now: fn(Standing) -> Standing, wait_ms: u64| {
+        let mut device = Device::new(16, false);
+        let read = move |author: Account, version: u32, at_ms: u64, block: u32| {
+            let by = everyone(author, version, at_ms, block)?;
+            let its = author == who(3).account;
+            Some(match its {
+                true => Writer {
+                    standing: now(by.standing),
+                    wait_ms,
+                    ..by
+                },
+                false => by,
+            })
+        };
+        let ask = device.room.ask_notes(1).unwrap();
+        let answer = peer.room.answer(&ask, 0, NOW, WAIT).unwrap();
+        let notes = device.answer_read(&ask, &answer, 0, read).0;
+        let ask = asks(&[], Some(ALL), 10);
+        device.asked(&ask);
+        let answer = keeper.room.answer(&ask, 0, NOW, WAIT).unwrap();
+        device.answer_read(&ask, &answer, 0, read);
+        (notes, device.shown(NOW))
+    };
+    let stands = (vec![Outcome::Kept; 2], vec![1, 3, 5]);
+    // IT LEFT the room.
+    let left = |standing: Standing| Standing {
+        member: false,
+        ..standing
+    };
+    assert_eq!(came(left, 0), stands);
+    // It left, and joined again after it wrote them, in a room with a wait.
+    let back = |standing: Standing| Standing {
+        joined_ms: NOW,
+        ..standing
+    };
+    assert_eq!(came(back, 60_000), stands);
+    // IT IS BANNED NOW: its notes are void for the newcomer, and the lines it took back are lines again there.
+    let banned = |standing: Standing| Standing {
+        member: false,
+        removed: true,
+        ..standing
+    };
+    let void = vec![Outcome::Dropped(Dropped::Removed); 2];
+    assert_eq!(came(banned, 0), (void, vec![1, 2, 3, 4, 5]));
+}
+
 #[test]
 fn an_answer_that_is_cut_passes_by_no_delete_of_a_line_that_its_giver_never_held() {
     let carol = who(3);

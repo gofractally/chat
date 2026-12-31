@@ -42,18 +42,32 @@
 //! would otherwise be the newest for a year.
 //!
 //! WHAT THE CALLER HANDS IN, AND FOR WHICH TIME. MEMBERSHIP AS IT IS NOW:
-//! whether the writer is a member and whether it was removed are read at
-//! the time of judging, so a removal wipes at once, notes included. A
-//! RIGHT AND THE ROOM'S SETTINGS AS THEY WERE AT THE RECORD'S OWN DATE:
-//! `Standing::rights` are the rights the account held at the time the
-//! line or the note is dated, and admins-only, the wait and the timer
-//! are those in force then, all read from the chain's bounded log of the
-//! room's changes. So a delete or a pin by an administrator stands for
-//! every device that comes later, also after the seat was taken away.
+//! whether the writer is a member and whether it is banned are read at
+//! the time of judging, so nothing more of a writer that left or was
+//! banned is taken from then on. (What a device holds of such a writer
+//! already is not judged again: it is dropped by a call of its own,
+//! `crate::held::HeldRoom::wipe`.) A RIGHT AND THE ROOM'S SETTINGS AS
+//! THEY WERE AT THE RECORD'S OWN DATE: `Standing::rights` are the rights
+//! the account held at the time the line or the note is dated, and
+//! admins-only, the wait and the timer are those in force then, all read
+//! from the chain's bounded log of the room's changes.
 //! WHERE THAT LOG DOES NOT REACH A RECORD'S DATE the caller refuses the
 //! record as history itself ("could not be checked") and hands nothing
 //! in: never a guess, and never "unknown means held". Only the interval
 //! of the rate is read now: no history is ever judged by it.
+//!
+//! A NOTE BY A RIGHT STANDS BY THE SEAT AT ITS DATE, whatever became of
+//! its author's membership since. A delete by the right to delete and a
+//! pin are not asked whether their author is a member now, nor when it
+//! joined: an administrator that left the room, that left and joined
+//! again, or whose seat was taken away keeps its deletes and its pins
+//! for every device that comes later. UNLESS ITS AUTHOR IS BANNED FROM
+//! THE ROOM NOW: a ban voids every note of its author for every device
+//! that comes later, the true ones with the others, and is a room's
+//! answer to an administrator whose notes it does not want. A member's
+//! lines, and the notes it writes as any member may (a delete of a line
+//! of its own with no right to delete), are its author's as a member
+//! now.
 //!
 //! THE ID IS COMPUTED. No line and no note carries an id: it is the first
 //! 16 bytes of a digest of its author and of what its author signed
@@ -106,10 +120,13 @@ pub const RIGHT_PIN: u32 = 16;
 /// A writer's standing in a room, as the caller read it from the chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Standing {
+    /// Whether it is a member now, and when it joined, in milliseconds.
+    /// Neither is asked of a note by a right its author held at the
+    /// note's date (the module).
     pub member: bool,
-    /// When it joined, in milliseconds.
     pub joined_ms: u64,
-    /// Removed from the room: nothing of it is taken, whatever else is so.
+    /// Banned from the room now: nothing of it is taken, whatever else
+    /// is so.
     pub removed: bool,
     /// Its rights as an administrator of the room AT THE DATE OF THE
     /// RECORD THAT IS JUDGED; 0: it was none then. The room's owner is
@@ -267,11 +284,13 @@ pub enum Dropped {
     Unsigned(ClearError),
     /// Signed for another room than the one it came in.
     OtherRoom,
-    /// Its author was removed from the room.
+    /// Its author is banned from the room.
     Removed,
-    /// Its author is no member of the room.
+    /// Its author is no member of the room (and it is no note by a right
+    /// its author held at the note's date).
     NotMember,
-    /// Written sooner after its author joined than the room's wait.
+    /// Written sooner after its author joined than the room's wait (the
+    /// same).
     Waiting,
     /// Only administrators write here, and its author is none.
     AdminsOnly,
@@ -373,17 +392,23 @@ fn judged(
     if at.standing.removed {
         return Err(Dropped::Removed);
     }
-    if !at.standing.member {
-        return Err(Dropped::NotMember);
-    }
-    // (By the line's own time, so that every device answers alike.)
-    if at_ms < at.standing.joined_ms.saturating_add(at.room.wait_ms) {
-        return Err(Dropped::Waiting);
+    // A NOTE BY A RIGHT stands by the seat at its date, whatever became
+    // of its author's membership since: only the ban, above, voids it.
+    // Everything else is its author's as a member now.
+    let by_right = right();
+    if by_right != Ok(true) {
+        if !at.standing.member {
+            return Err(Dropped::NotMember);
+        }
+        // (By the line's own time, so that every device answers alike.)
+        if at_ms < at.standing.joined_ms.saturating_add(at.room.wait_ms) {
+            return Err(Dropped::Waiting);
+        }
     }
     if line && at.room.admins_only && at.standing.rights == 0 {
         return Err(Dropped::AdminsOnly);
     }
-    let by_right = right()?;
+    let by_right = by_right?;
     let live = at.arrival == Arrival::Live;
     if at_ms > at.now_ms.saturating_add(ROOM_LIVE_WINDOW_MS)
         || (live && at_ms.saturating_add(ROOM_LIVE_WINDOW_MS) < at.now_ms)
@@ -507,9 +532,11 @@ impl Believed {
 
 /// Judges a note on a message of a public room that reached this device.
 ///
-/// A note is held to all a line is held to but two things: where only
-/// administrators write, a member still takes back a line of its own; and
-/// a note has no end, whatever the room's timer. And
+/// A note is held to all a line is held to but three things: where only
+/// administrators write, a member still takes back a line of its own; a
+/// note has no end, whatever the room's timer; and A NOTE BY A RIGHT its
+/// author held at the note's date is not asked whether its author is a
+/// member now, nor when it joined (the module: only a ban voids it). And
 /// its author must have the right to say what it says. PINNED, or no
 /// longer: by a holder of the right to pin. TAKEN BACK: by a holder of the
 /// right to delete; or by the line's own author, who shows that it is so.
