@@ -343,7 +343,7 @@ struct Settings;
 
 /// One administrator seat.
 /// @type Seat
-/// @field account Seat holder.
+/// @field account Seat holder, by the account's number: an unsigned 64-bit number here, where other records show an account by its name.
 /// @field rights Bit set of rights. Every administrator currently holds all of them.
 struct Seat;
 

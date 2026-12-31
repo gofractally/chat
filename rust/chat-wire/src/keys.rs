@@ -116,18 +116,19 @@ mod tests {
 
     #[test]
     fn the_chain_keeps_the_newest_eight_versions_and_the_oldest_leaves() {
-        let versions = |times: u32| {
-            let (earlier, in_force) = after(times);
-            let kept: Vec<u32> = earlier.iter().map(|row| row.version).collect();
-            (kept, in_force.version)
+        // The earlier versions the row keeps once the keys were set this many times. (The version in
+        // force is the test's own: nothing is asked of it here.)
+        let versions = |times: u32| -> Vec<u32> {
+            let (earlier, _) = after(times);
+            earlier.iter().map(|row| row.version).collect()
         };
-        assert_eq!(versions(1), (vec![], 1));
-        assert_eq!(versions(2), (vec![1], 2));
+        assert_eq!(versions(1), Vec::<u32>::new());
+        assert_eq!(versions(2), [1]);
         // Eight in all: the seven before the one in force, the oldest first.
-        assert_eq!(versions(8), ((1..=7).collect(), 8));
+        assert_eq!(versions(8), (1..=7).collect::<Vec<u32>>());
         // One more, and version 1 is kept no longer; and so on, however often the keys are set.
-        assert_eq!(versions(9), ((2..=8).collect(), 9));
-        assert_eq!(versions(100), ((93..=99).collect(), 100));
+        assert_eq!(versions(9), (2..=8).collect::<Vec<u32>>());
+        assert_eq!(versions(100), (93..=99).collect::<Vec<u32>>());
         // What is kept is what the row said: the keys and the time they were set.
         let (earlier, _) = after(9);
         assert_eq!(earlier[0], row(2));

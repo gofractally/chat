@@ -169,8 +169,11 @@ pub mod events {
         pub const APP_ROOM_CHANGED: u8 = 8;
     }
 
-    /// An account set its chat keys: the whole new row of the key
-    /// directory, except the time. To everybody: the directory is public.
+    /// An account set its chat keys: the keys in force from now on, as
+    /// the key directory's row has them (the account, their version and
+    /// the two keys). NOT THE WHOLE ROW: not the time they were set, and
+    /// not the earlier versions the row keeps beside them. Who needs
+    /// those reads the row. To everybody: the directory is public.
     #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
     pub struct KeysChanged {
         pub account: Account,

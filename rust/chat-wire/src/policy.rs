@@ -553,11 +553,10 @@ mod tests {
         );
     }
 
-    /// ONE CALL TAKES ONE PLACE. Fifteen seats given at once are one
-    /// change, and so are fifteen taken away and fifteen others given:
-    /// the entry holds the seats after it. (Once each seat given or taken
-    /// was an entry: one call that changed sixteen took a quarter of the
-    /// log, and four of them cut off everything written before.)
+    /// THE TIME OF THE NEWEST CHANGE is where the reading of a date turns
+    /// into the reading of now: the room's making, until a change took a
+    /// place. A change that changes nothing does not move it, nor does
+    /// the interval of the rate, nor the folding of a full log.
     #[test]
     fn from_the_newest_change_on_what_is_read_for_a_date_is_what_stands_now() {
         const PIN: u32 = 16;
@@ -588,6 +587,11 @@ mod tests {
         assert!(policy.since_ms > MADE);
     }
 
+    /// ONE CALL TAKES ONE PLACE. Fifteen seats given at once are one
+    /// change, and so are fifteen taken away and fifteen others given:
+    /// the entry holds the seats after it. (Once each seat given or taken
+    /// was an entry: one call that changed sixteen took a quarter of the
+    /// log, and four of them cut off everything written before.)
     #[test]
     fn one_change_of_the_seats_is_one_place_however_many_seats_it_changes() {
         let mut policy = Policy::new(MADE, OWNER);
