@@ -1582,4 +1582,29 @@ fn an_own_note_is_dated_no_earlier_than_its_seat_and_its_line_and_after_the_pin_
     assert_eq!(at, (NOW + 90_000, 1));
     assert_eq!(judges_note(&bob, &rows, &unpin, "alice", NOW + 13_000), (Outcome::Kept, true));
     assert_eq!(page(&bob, lobby, 0).pinned, None);
+
+    // BY A RIGHT, NEITHER MEMBERSHIP NOR THE WAIT IS ASKED, as the judge asks neither. Another room asks
+    // whoever joins to wait ten minutes, and she joined it a minute ago; she holds the right to pin there
+    // since long. Her pin is written and holds on every device. A line of hers is not written: her wait
+    // is not over.
+    let mut asks = Policy::new(made, account("dave"));
+    asks.set_seats(made + 1000, &seats, By::Creator).unwrap();
+    let ten_minutes = Settings {
+        wait_s: 600,
+        ..Settings::default()
+    };
+    asks.set(made + 2000, ten_minutes, By::Creator).unwrap();
+    let waits = Rows {
+        room: room("waits"),
+        policy: asks,
+        made_s: MADE_S,
+        joined_s: ((NOW - 60_000) / 1000) as u32,
+    };
+    open_as_made([&alice, &bob], &waits);
+    let said = Noted::Pin(Some([5; 16]));
+    let (note, what, _) = notes(&alice, "alice", &waits, NOW, said).unwrap();
+    assert_eq!((note.note.at_ms, what), (NOW, Outcome::Kept));
+    assert_eq!(judges_note(&bob, &waits, &note, "alice", NOW), (Outcome::Kept, true));
+    assert_eq!(page(&bob, &waits.room, 0).pinned, Some([5; 16]));
+    assert!(writes(&alice, "alice", &waits, NOW).is_err());
 }
