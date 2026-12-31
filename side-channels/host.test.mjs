@@ -51,6 +51,7 @@ async function room() {
     roster,
     posts,
     advance: (ms) => (t += ms),
+    settings,
     revoke: () => (authorized = false),
   }
 }
@@ -147,4 +148,28 @@ test('bad data never consumes the honest author quota or crosses rooms', async (
   assert.ok(b.receive('1', line))
   assert.equal((await diff.snapshot()).events.length, 0)
   assert.equal((await sub.snapshot()).events.length, 1)
+})
+
+test('membership generation invalidates retained messages and a recreated room closes stale handles', async () => {
+  const {
+    hosts: [a, b],
+    roster,
+    posts,
+    settings,
+  } = await room()
+  const source = await writer(a),
+    dest = await reader(b)
+  await source.publish(body)
+  assert.ok(b.receive('1', posts[0].data))
+  roster['1'].version++
+  assert.equal((await dest.snapshot()).events.length, 0)
+  settings.incarnation = 'second'
+  try {
+    assert.deepEqual(a.routes('2'), [])
+    await assert.rejects(source.publish(body), /Closed/)
+    await assert.rejects(dest.snapshot(), /Closed/)
+    assert.equal((await (await reader(b)).snapshot()).events.length, 0)
+  } finally {
+    delete settings.incarnation
+  }
 })
