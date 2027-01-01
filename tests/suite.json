@@ -19,5 +19,10 @@
   },
   "artifacts": [
     "site/chat-tests.wasm"
-  ]
+  ],
+  "rustTests": {
+    "crates": ["chat"],
+    "packages": ["Chat"],
+    "pages": "ChatPages"
+  }
 }

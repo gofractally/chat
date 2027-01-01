@@ -7,6 +7,23 @@
 //!
 //! Every record is pssz (psio derives). An account is its number (`u64`),
 //! which packs exactly as the chain's `AccountNumber` does.
+//!
+//! `serde_json` IS NAMED AMONG THE DEPENDENCIES OF NONE OF FOUR
+//! MANIFESTS: not this crate's, on which the service and the query
+//! service depend, not theirs, and not `chat-core`'s (the service's
+//! names it for its tests alone), and no source of the four calls it
+//! but those tests. That is not to say that it is in no build, nor
+//! that no JSON text is made here. IT IS IN THE BUILD OF EACH OF THE
+//! FOUR: `psio` names it, and each of the four names `psio`; into the
+//! builds of the service and of the query service other crates of the
+//! platform bring it as well (`psibase` among them). And the records
+//! derive psio's text of their type (`JsonText`) beside their packing.
+//! `vectors`, beside `src`, is TEST DATA AND NO CODE: files of what a
+//! client asks Chat's query service and what it is answered, for one
+//! small state that each file names. The service's tests hold the query
+//! service's answers to them and the client plugin's tests read them
+//! with the plugin's own readers, each by a relative path; nothing of
+//! this crate reads them.
 
 /// An account, as its number.
 pub type Account = u64;
@@ -23,6 +40,9 @@ pub type Account = u64;
 /// it are the network's own name and logo (read from Branding when shown):
 /// the row's `title` and `picture` are stored and not shown.
 pub const DEFAULT_ROOM: &str = "everyone";
+
+pub mod keys;
+pub mod policy;
 
 /// The bounds of the service's inputs and what it keeps.
 pub mod limits {
@@ -157,8 +177,11 @@ pub mod events {
         pub const APP_ROOM_CHANGED: u8 = 8;
     }
 
-    /// An account set its chat keys: the whole new row of the key
-    /// directory, except the time. To everybody: the directory is public.
+    /// An account set its chat keys: the keys in force from now on, as
+    /// the key directory's row has them (the account, their version and
+    /// the two keys). NOT THE WHOLE ROW: not the time they were set, and
+    /// not the earlier versions the row keeps beside them. Who needs
+    /// those reads the row. To everybody: the directory is public.
     #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
     pub struct KeysChanged {
         pub account: Account,

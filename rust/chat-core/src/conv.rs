@@ -4,10 +4,10 @@ use crate::wire::Account;
 use crate::Id;
 use sha2::{Digest, Sha256};
 
-pub const DOMAIN_DM: &[u8] = b"psibase chat/1/dm";
-pub const DOMAIN_GROUP: &[u8] = b"psibase chat/1/group";
+pub const DOMAIN_DM: &[u8] = crate::label::Label::Dm.bytes();
+pub const DOMAIN_GROUP: &[u8] = crate::label::Label::Group.bytes();
 
-fn first16(hash: [u8; 32]) -> Id {
+pub(crate) fn first16(hash: [u8; 32]) -> Id {
     let mut out = [0u8; 16];
     out.copy_from_slice(&hash[..16]);
     out

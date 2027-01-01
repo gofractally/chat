@@ -15,5 +15,8 @@ psibase = "*"
 psibase_service = "*"
 psibase_macros = "*"
 serde = "*"
-serde_json = "*"
 psibase_user_workspace_hack = "*"
+
+[dev-dependencies]
+event_wire = "*"
+serde_json = "1"

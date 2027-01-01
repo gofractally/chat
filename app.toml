@@ -33,3 +33,6 @@ media-src = "'self' blob: mediastream:"
 "civility" = "Apply personal text filters when sending and reading messages."
 "veil" = "Check images before they are sent or displayed."
 "transact" = "Bind public posts to the authorizing transaction."
+
+[[install]]
+method = "init"

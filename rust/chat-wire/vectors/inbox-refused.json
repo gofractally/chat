@@ -1,0 +1,24 @@
+{
+  "state": "TWO MAILS FOR BOB. alice, bob and carol each set their chat keys once: byte n 33 times with the first byte 2 or 3 (2 + n % 2), the encryption key of n and the signing key of 10 + n, for alice 0, bob 1, carol 2. mallory is an account that set no keys; chat is the service's own account; no account is named nobody. The first two mails of the chain are bob's: 'sealed one' from alice (id 1) and 'sealed two' from carol (id 2), each kept for the default 30 days. THE TIMES ARE THE CHAIN'S OWN: a file says 1800000000 for the time a mail was sent, and a test on a chain puts the time of its own block there; the block number likewise.",
+  "asked_by": "carol",
+  "query": "query { inbox(user: \"bob\", first: 50) { edges { node { id from sent expires size body } } pageInfo { hasNextPage endCursor } } }",
+  "answer": {
+    "data": {
+      "inbox": null
+    },
+    "errors": [
+      {
+        "message": "permission denied: this is answered to 'bob' only, signed in to chat",
+        "locations": [
+          {
+            "line": 1,
+            "column": 9
+          }
+        ],
+        "path": [
+          "inbox"
+        ]
+      }
+    ]
+  }
+}

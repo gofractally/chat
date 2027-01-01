@@ -2,17 +2,24 @@
 use chat_core::group::Group;
 use chat_core::keys::{Identity, Key, PinnedKey};
 use chat_core::receive::{Lookup, Membership};
-use chat_core::wire::{Account, Body, Message, Text};
+use chat_core::clear::ClearError;
+use chat_core::room::{
+    judge_line, judge_note, Arrival, Dropped, Judged, Rate, Reception, Room, Standing,
+};
+use chat_core::wire::{
+    Account, Body, Message, RoomLine, RoomName, RoomNote, Text, ROOM_RATE_EVERY_MS,
+};
 use chat_core::Id;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 pub const CHAIN: &[u8] = b"chat test chain";
 
 pub struct Who {
     pub account: Account,
     pub version: u32,
-    pub id: Identity,
+    pub id: Arc<Identity>,
 }
 
 impl Who {
@@ -21,12 +28,26 @@ impl Who {
     }
 }
 
+/// The identity of a seed on the chain of these tests, DERIVED ONCE and
+/// handed out again for the same seed. A derivation is two
+/// multiplications on the curve, more than the checking of one
+/// signature: a check that reads a writer's keys anew for every record
+/// it hands in spends more on that than on the records. (What is derived
+/// is a function of the seed alone: no check can tell the one handed out
+/// again from one derived anew.)
+pub fn identity(seed: &[u8; 32]) -> Arc<Identity> {
+    static DERIVED: Mutex<BTreeMap<[u8; 32], Arc<Identity>>> = Mutex::new(BTreeMap::new());
+    let mut derived = DERIVED.lock().unwrap_or_else(|failed| failed.into_inner());
+    let anew = || Arc::new(Identity::from_seed(seed, CHAIN));
+    derived.entry(*seed).or_insert_with(anew).clone()
+}
+
 /// A person: seed [n; 32], account 1000 + n, key version 1.
 pub fn who(n: u8) -> Who {
     Who {
         account: 1000 + n as u64,
         version: 1,
-        id: Identity::from_seed(&[n; 32], CHAIN),
+        id: identity(&[n; 32]),
     }
 }
 
@@ -50,6 +71,73 @@ pub fn text(conv: Id, id: u8, s: &str) -> Message {
             attachments: vec![],
         }),
     }
+}
+
+/// This text as a room's name, whether it may be one or not: what a
+/// device may be handed off the wire. (Kept for the test's whole run.)
+pub fn named(text: &str) -> &'static RoomName {
+    Box::leak(Box::new(RoomName(psio::pssz::BoundedString(
+        text.to_string(),
+    ))))
+}
+
+/// What a device knows when nothing but the signature can be wrong: the
+/// room is the one named, the writer a member with every right, the time
+/// the line's own, and it comes as history, not seen before.
+fn willing<'a>(room: &'a RoomName, key: &'a PinnedKey, now_ms: u64) -> Reception<'a> {
+    Reception {
+        room: Room {
+            name: room,
+            admins_only: false,
+            wait_ms: 0,
+            timer: 0,
+            every_ms: ROOM_RATE_EVERY_MS,
+            work: Default::default(),
+        },
+        key,
+        replaced_ms: None,
+        set_ms: 0,
+        standing: Standing {
+            member: true,
+            joined_ms: 0,
+            removed: false,
+            rights: u32::MAX,
+        },
+        arrival: Arrival::History,
+        now_ms,
+        seen: false,
+        rate: Rate::default(),
+        by_right: Rate::default(),
+    }
+}
+
+fn believed(judged: Judged) -> Result<(), Dropped> {
+    match judged {
+        Judged::Accepted(_) => Ok(()),
+        Judged::Dropped(why) => Err(why),
+    }
+}
+
+/// What the judge, the one door to a room line's signature, says of a line
+/// where nothing but its signature can be wrong.
+pub fn line_believed(line: &RoomLine, key: &PinnedKey) -> Result<(), Dropped> {
+    believed(judge_line(
+        line,
+        &willing(&line.line.room, key, line.line.at_ms),
+    ))
+}
+
+/// The same of a note.
+pub fn note_believed(note: &RoomNote, key: &PinnedKey) -> Result<(), Dropped> {
+    believed(judge_note(
+        note,
+        &willing(&note.note.room, key, note.note.at_ms),
+    ))
+}
+
+/// The judge's word for what is not its author's.
+pub fn unsigned(why: ClearError) -> Result<(), Dropped> {
+    Err(Dropped::Unsigned(why))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
