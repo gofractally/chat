@@ -43,7 +43,11 @@ async function line(t, options = {}) {
         if (j >= 0 && Math.abs(j - i) <= 1)
           return { key: peers[j].identity.key, version: 1 }
       },
-      policy: () => ({ ...policy(), ...options.policy }),
+      policy: () => ({
+        ...policy(),
+        ...options.policy,
+        ...options.policies?.[i],
+      }),
       now: options.now,
       grant: () => true,
       send: (to, frame, except) => p.queue.push({ to, frame, except }),
@@ -460,4 +464,97 @@ test('local score state follows retention, expiry and close', async (t) => {
   await a.handle.publish(Uint8Array.of(3))
   a.host.close()
   assert.deepEqual(released, [1, 2, 3])
+})
+
+test('different anchored floors share the route and relay a real worked line', async (t) => {
+  const start = async () => ({
+    block: 72,
+    madeMs: 90000,
+    id: new Uint8Array(32).fill(11),
+  })
+  const [a, b, c, step] = await advance(t, {
+    policy: { start },
+    policies: [
+      { work: 3 },
+      { work: 2, adaptive: { max: 4, target: 4 } },
+      { work: 1 },
+    ],
+  })
+  assert.deepEqual(a.host.routes(b.id), b.host.routes(a.id))
+  assert.deepEqual(b.host.routes(c.id), c.host.routes(b.id))
+  let result
+  const publish = a.handle.publish(Uint8Array.of(5)).then((id) => (result = id))
+  await eventually(() => {
+    step(1)
+    return !!result
+  })
+  await publish
+  for (const [from, to, bits] of [
+    [a, b, 3],
+    [b, c, 2],
+  ]) {
+    step()
+    const ad = next(from, to)
+    assert.equal((ad[37] >> 5) + 1, bits)
+    assert.equal(unpack(ad), undefined)
+    assert.equal(unpack(ad, true).offers.length, 1)
+    to.host.receive(from.id, ad)
+    step()
+    from.host.receive(to.id, next(to, from))
+    step()
+    const reply = next(from, to)
+    assert.equal(unpack(reply, true).replies.length, 1)
+    to.host.receive(from.id, reply)
+    await eventually(() => to.handle.read(result))
+    assert.equal(to.handle.workStatus().bits, bits - 1)
+  }
+})
+test('unresolved anchors, withdrawn publications and invalid adaptive policies fail closed', async (t) => {
+  const [a, b] = await line(t, {
+    policies: [
+      { work: 1, start: async () => undefined },
+      {
+        work: 1,
+        start: () => ({ block: 1, madeMs: Date.now(), id: new Uint8Array(32) }),
+      },
+    ],
+  })
+  await assert.rejects(a.handle.publish(Uint8Array.of(1)), /anchor/)
+  await assert.rejects(
+    b.handle.publish(Uint8Array.of(1), 10000, () => false),
+    /cancelled/,
+  )
+  assert.equal((await b.handle.snapshot()).events.length, 0)
+  for (const adaptive of [
+    { max: 1, target: 1 },
+    { max: 3, target: 0 },
+    { max: 9, target: 1 },
+    { max: 3, target: 11 },
+  ]) {
+    await assert.rejects(
+      line(t, { policy: { work: 2, start: () => null, adaptive } }),
+      /policy/,
+    )
+  }
+})
+
+test('a new local floor keeps the same scope and cannot reset the author quota', async (t) => {
+  const policy = {
+    work: 1,
+    start: () => ({
+      block: 1,
+      madeMs: Date.now() - 1000,
+      id: new Uint8Array(32).fill(9),
+    }),
+  }
+  const [a, b] = await line(t, { policy })
+  const routes = a.host.routes(b.id)
+  const id = await a.handle.publish(Uint8Array.of(2))
+  a.handle.close()
+  policy.work = 4
+  const handle = await a.host.forApp('paint').open(ref, 'publish')
+  assert.deepEqual(a.host.routes(b.id), routes)
+  assert.equal(handle.workStatus().bits, 4)
+  assert.equal(handle.read(id).bytes[0], 2)
+  await assert.rejects(handle.publish(Uint8Array.of(3)), /rate limit/)
 })

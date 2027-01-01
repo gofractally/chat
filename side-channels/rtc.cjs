@@ -18,7 +18,16 @@ async function main() {
         const k = new URL(r.request().url()).pathname.slice(1)
         if (!k)
           return r.fulfill({ contentType: 'text/html', body: '<body></body>' })
-        if (!['codec.mjs', 'host.mjs', 'pull.mjs', 'webrtc.mjs', 'judge.wasm'].includes(k))
+        if (
+          ![
+            'codec.mjs',
+            'work.mjs',
+            'host.mjs',
+            'pull.mjs',
+            'webrtc.mjs',
+            'judge.wasm',
+          ].includes(k)
+        )
           return r.abort()
         return r.fulfill({
           path: path.join(__dirname, k),

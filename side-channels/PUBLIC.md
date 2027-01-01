@@ -19,10 +19,10 @@ Enable [XIntro and XPeers](FEDERATION.md) on each serving node. XPeers supplies 
 
 ## App integration
 
-- Create one publicRoom per market or other public topic. Both sides must select the same chain, room, protocol owner, protocol name, major version, policy revision and channel work policy. Close the handle on a room or account change. Each participant needs only a disposable signing key to verify the outer Chat stream. A calling app must verify its own payload and determine the account entitled to make a statement.
+- Create one publicRoom per market or other public topic. Both sides must select the same chain, room, protocol owner, protocol name, major version, policy revision and whether work is required. Local difficulty and tuning may differ. Close the handle on a room or account change. Each participant needs only a disposable signing key to verify the outer Chat stream. A calling app must verify its own payload and determine the account entitled to make a statement.
 - Provide `codec.open(Join)` and `codec.signal(Signal)` returning promises of binary PSSZ bytes, and `codec.read(bytes)` returning a promise of `PeerUpdate`. Use [the wire types](discovery/rust/roomlink/src/wire.rs). Preserve the full u64 identifiers. Keep the private signing key in the browser.
 - A nonzero `id` establishes your session. `peers` and `removed` update your direct edges only. `signals` carries addressed SDP. Each browser receives up to eight assignments. `update` reports `joined`, the current number of assigned edges and the number of open WebRTC channels as `assigned` and `peers`. No field represents room population.
-- Embed `pull.mjs` alongside `codec.mjs`, `host.mjs`, `webrtc.mjs` and `public.mjs`. Deploy matching public clients together. The public v4 scope separates these channels from v3 peers. The ChatRoomLink node service, XIntro, XPeers and managed-room protocol are unchanged.
+- Embed `work.mjs` and `pull.mjs` alongside `codec.mjs`, `host.mjs`, `webrtc.mjs` and `public.mjs`. Deploy matching public clients together. Ordinary public streams keep their v4 scope. Worked public streams use v5 and require updated clients. The ChatRoomLink node service, XIntro and XPeers do not change.
 - The service keeps only its local sockets and bounded bridge samples for remote topics. Local close removes the session. Remote advertisements expire after 24 seconds of chain time without renewal. Public offers can remain valid until signed expiry even when the author's connection closes.
 - A server or relay can learn metadata and interfere with discovery. WebRTC peers may learn network addresses. An anonymous session key establishes no authority to trade. Each application verifies its own payload. Public rooms are independent of Home's private contact preferences.
 - The current node cap is 2,048 local subscriptions and six per app per account. The channel host retains bounded recent history. See [federation and the WebRTC benchmark](FEDERATION.md) for the other resource limits.
@@ -30,6 +30,14 @@ Enable [XIntro and XPeers](FEDERATION.md) on each serving node. XPeers supplies 
 ## Receiver options
 
 See [verification and freshness](README.md#signature-verification-in-a-browser) for the native P-256 verifier and WASM fallback. The local `minRemainingMs` policy is optional. Use it for replaceable data where a missed old update is preferable to a growing backlog. Old, busy and evicted events are counted locally. Normal room messages keep the existing policy unless their host opts in.
+
+## Local proof of work
+
+For anchored messages use, for example, `{ work: 1, adaptive: { max: 4, target: 25 }, start }` in addition to the existing stream policy. `start(block?)` resolves a recent final block locally. [Work policy and limits](README.md#adaptive-work) describe its result. With no `adaptive` object the positive floor is fixed. With zero work the format is unanchored.
+
+Each public peer advertises its current admission floor in the top three bits of the reply count on **existing** anchored packets. The hint is advisory. A strict majority of connected neighbors with hints fresher than three seconds asking for more can raise a publisher’s effort by one bit within its own ceiling. Silence counts against that majority. A hint cannot lower admission, change the channel, force a vote, or raise the local ceiling. No heartbeats or per-line difficulty fields are needed.
+
+Relays preserve the signed line. They cannot increase its work. Two peers on the same route may accept different subsets. Work already admitted stays in the cache until normal eviction or expiry. Raising the floor affects subsequent checks. A sender can observe `room.workStatus()` and supply a synchronous `stillCurrent` callback to `room.publish(bytes, ttlMs, stillCurrent)` to abandon pending work. Once sent, bytes cannot be recalled.
 
 ## Public data channel v4
 
@@ -77,7 +85,7 @@ Public v4 short IDs are unsigned big-endian 64-bit integers in the JavaScript co
 | In order | Encoding |
 |---|---|
 | Kind and scope | One byte equal to 5, followed by 32 bytes of channel scope |
-| Counts | Five unsigned bytes for short offers, full offers, short requests, full requests and replies |
+| Counts | Four u8 counts for short offers, full offers, short requests and full requests. Byte 37 is the reply count in v4. In anchored v5 its low five bits count replies and the high three encode floor minus one |
 | Inventory and requests | Four arrays of raw IDs in count order, 8 or 16 bytes per ID |
 | Each reply | Two-byte little-endian line length, 16-byte ID, 33-byte compressed public key and the signed line |
 

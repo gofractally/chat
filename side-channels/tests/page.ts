@@ -25,7 +25,7 @@ RTCDataChannel.prototype.send = function (data) {
       frames.short += data[33]
       frames.full += data[34]
       frames.wants += data[35] + data[36]
-      frames.bodies += data[37]
+      frames.bodies += data[37] & 31
     }
     if (data[0] === 0) frames.live++
     if (data[0] === 2) frames.repaired++
