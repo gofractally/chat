@@ -1845,7 +1845,7 @@ mod profile_notice;
 mod calls;
 
 psibase_client_plugin::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag, api::rooms::api::Tag, api::events::api::Tag, civility::api::Tag, civility::events::api::Tag, contact_settings::api::Tag],
     tables: [contact_settings::Stored, store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic, store::Talk],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
