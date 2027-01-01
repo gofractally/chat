@@ -1,16 +1,12 @@
 import { dock } from "@psibase/common-lib";
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
-// @ts-ignore Pinned PSIO runtime.
-import { PsszSchema } from "../../psio/pssz.js";
+import { viewWire } from "../lib/view-wire";
+import { blocksSelector as query } from "../lib/view-schema";
 import { accountPattern } from "../lib/portrait";
 import { type ChatPlugin, why } from "../plugin";
 import { Account } from "./account";
 
-const accounts = new PsszSchema({
-    u8: { Int: { bits: 8, isSigned: false } },
-    text: { Custom: { id: "utf8", type: { List: "u8" } } },
-}).type({ List: "text" });
-const query = new TextEncoder().encode("CB01");
+const accounts = viewWire.type("BlockedAccounts");
 
 type People = {
     user: string;

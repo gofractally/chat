@@ -34,6 +34,12 @@ fn main() {
         chat_client_api::CARD_NOTICE
     )
     .unwrap();
+    writeln!(
+        out,
+        "export const blocksSelector = Uint8Array.from({:?});",
+        chat_client_api::CHAT_BLOCKS
+    )
+    .unwrap();
     out.push_str("export const viewSchema = Uint8Array.of(\n");
     for row in bytes.chunks(24) {
         out.push_str("   ");
