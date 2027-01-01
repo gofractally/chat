@@ -5,7 +5,7 @@
 // rules that the page shows the refusals of (only the admin removes; a
 // request has no attachment to give).
 // @ts-ignore Pinned PSIO runtime.
-import { PsszSchema } from "../../ui/psio/pssz.js";
+import { viewWire } from "../../ui/src/lib/view-wire";
 import { accountNamePattern } from "../shared/account-form.ts";
 import type { ClientPluginState } from "@psibase/common-lib";
 
@@ -150,10 +150,7 @@ export class FakePlugin implements ChatPlugin {
 
     // ---- the plugin ----
 
-    private readonly blockList = new PsszSchema({
-        u8: { Int: { bits: 8, isSigned: false } },
-        text: { Custom: { id: "utf8", type: { List: "u8" } } },
-    }).type({ List: "text" });
+    private readonly blockList = viewWire.type("BlockedAccounts");
     readonly blocked = new Set<string>();
     private listener?: (item: { answer: Uint8Array }) => void;
     publishBlocks() { this.listener?.({ answer: this.blockList.encode([...this.blocked]) }); }

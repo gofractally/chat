@@ -10,7 +10,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-PSIBASE = "7bcb9f233ad3e6ac648e6627c89936587731245c"
+PSIBASE = "01a90c36638a649d3a5fac7a952c163dee682baa"
 # Only --chain needs the historical cargo-psibase Chat package scaffold.
 SERVICE_FIXTURE = "dcea9c728f779e3fd1c2b515b4c639d3470f5dba"
 PSIO = "c9504032f069cdb49c6d6b7f6cf6a7add4a0413d"
@@ -169,6 +169,7 @@ def main():
     parser.add_argument("--psibase", required=True, type=Path, help="Git checkout containing the pinned Psibase revision")
     parser.add_argument("--psio", type=Path, help="PSIO Git checkout, defaults to PSIBASE/external/psio")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--view-schema", action="store_true", help="Regenerate the reflected PSIO browser schema")
     mode.add_argument("--chain", action="store_true", help="Run psitest service tests instead of host Rust tests")
     mode.add_argument("--plugin", action="store_true", help="Run the core and current plugin tests offline")
     parser.add_argument("--only", action="append", choices=["chat-core", "chat-wire", "chat-client-plugin"],
@@ -207,7 +208,21 @@ def main():
             command = [Path(cargo).absolute(), "test", "--manifest-path", "Chat/service/Cargo.toml",
                        "--target-dir", target, "--psitest", Path(tester).absolute()]
         else:
-            workspace = plugin_sources(scratch, args.psibase, psio, not args.plugin, inputs, args.check_service)
+            workspace = plugin_sources(scratch, args.psibase, psio, not args.plugin and not args.view_schema, inputs, args.check_service)
+            if not args.plugin:
+                examples = workspace / "chat-client-api/examples"
+                examples.mkdir(exist_ok=True)
+                shutil.copyfile(ROOT / "native/view-schema.rs", examples / "view-schema.rs")
+                generated = scratch / "view-schema.ts"
+                subprocess.run(["cargo", "run", "--target-dir", target, "-p", "chat-client-api",
+                                "--example", "view-schema", "--", generated],
+                               cwd=workspace, env=env, check=True)
+                checked_in = ROOT / "ui/src/lib/view-schema.ts"
+                if args.view_schema:
+                    shutil.copyfile(generated, checked_in)
+                    return
+                if generated.read_bytes() != checked_in.read_bytes():
+                    parser.error("Rust browser schema changed. Run native/test.py --view-schema with the same inputs")
             command = ["cargo", "check" if args.check_service else "test", "--target-dir", target]
             checked = ["chat"] if args.check_service else None
             for crate in checked or (args.plugin and args.only) or ["chat-core", "chat-wire", "chat-client-plugin"]:

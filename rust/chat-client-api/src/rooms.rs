@@ -26,7 +26,7 @@ pub struct Page {
 }
 
 /// The text-only Message and Page remain unchanged for AR01 readers.
-#[derive(Clone, Debug, PartialEq, PsszPack, PsszUnpack)]
+#[derive(Clone, Debug, PartialEq, PsszPack, PsszUnpack, psio::ToPsszSchema)]
 pub struct EnhancedMessage {
     pub id: u64,
     pub author: String,
@@ -38,12 +38,19 @@ pub struct EnhancedMessage {
     pub reactions: Vec<(String, u8)>,
 }
 
-#[derive(Clone, Debug, PartialEq, PsszPack, PsszUnpack)]
+#[derive(Clone, Debug, PartialEq, PsszPack, PsszUnpack, psio::ToPsszSchema)]
 pub struct EnhancedPage {
     pub exists: bool,
     pub closed: bool,
     pub messages: Vec<EnhancedMessage>,
 }
+
+/// Live query filter after the AR01/AR02 selector.
+pub type RoomAddress = (String, String);
+
+/// WebRTC refresh hint. Both id and wall-clock milliseconds are full u64s.
+/// The receiver can only request a fresh plugin read.
+pub type RoomTip = (u64, u64);
 
 /// The complete public post shown in Chat's own consent sheet.
 #[derive(Clone, Debug, PartialEq, PsszPack, PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
@@ -92,7 +99,8 @@ pub fn enhanced_messages(owner: &str, room: &str) -> pcp::Stream<Live> {
 
 fn subscribe(version: &[u8; 4], owner: &str, room: &str) -> pcp::Stream<Live> {
     let mut query = version.to_vec();
-    query.extend(psio::to_pssz(&(owner.to_string(), room.to_string())));
+    let address: RoomAddress = (owner.to_string(), room.to_string());
+    query.extend(psio::to_pssz(&address));
     pcp::live::open(SERVICE, query)
 }
 

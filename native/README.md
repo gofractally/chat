@@ -4,7 +4,7 @@ PsiDE and `psidk test .` read [tests/suite.json](../tests/suite.json) from the p
 
 ## Rust and service tests
 
-The plugin tests use Python 3.12 or newer, Rust 1.100.0 and local Git checkouts containing [Psibase `7bcb9f233a`](https://github.com/gofractally/psibase/commit/7bcb9f233ad3e6ac648e6627c89936587731245c) and PSIO `c9504032f069cdb49c6d6b7f6cf6a7add4a0413d`. The runner links this checkout’s Chat crates to that runtime in a temporary directory. Pass `--psio /path/to/psio` when PSIO is outside `psibase/external/psio`.
+The plugin tests use Python 3.12 or newer, Rust 1.100.0 and local Git checkouts containing [Psibase `01a90c3663`](https://github.com/gofractally/psibase/commit/01a90c36638a649d3a5fac7a952c163dee682baa) and PSIO `c9504032f069cdb49c6d6b7f6cf6a7add4a0413d`. The runner links this checkout’s Chat crates to that runtime in a temporary directory. Pass `--psio /path/to/psio` when PSIO is outside `psibase/external/psio`.
 
 **Native prerequisite** — Even with `--source`, the runner needs Psinet’s `tools/native-workspace.py` and `tools/app-deps.py`. For a standalone clone, pass `--psinet /path/to/psinet` unless Psibase is checked out at `psinet/psibase`. By default it reads the exact provider commits from the local Psinet mirrors. To supply the libraries yourself, use `--source DIR` with a directory of CID folders or a project containing `libraries/`. Pin verification runs in a temporary cache using `psidk` on PATH or `--psidk /path/to/psidk`.
 
@@ -39,3 +39,11 @@ The suite file names the service tests for the kit's own runner as well: `rustTe
 ## Live browser scenarios
 
 The [e2e](e2e) scripts are optional integration scenarios inherited from the platform. They create accounts or exercise account operations and may generate screenshots. Run them only against a disposable test chain. Their headers document the scenarios and environment. Set `PSIBASE_ROOT` to the above platform checkout for shared Home, Supervisor, Tokens, Vault and PQL helpers. The multi-device scenarios also need the external `CHAT_LIB` scratch-chain harness, or a configured test host, test certificate and Playwright depending on the script. PsiDE's in-editor tests are independent of this external harness.
+
+## Browser schema
+
+The public room and profile notice codecs come from PSIO reflection of the types in `rust/chat-client-api`. [The generator](view-schema.rs) registers the API types with `SchemaBuilder`. It writes the packed schema and the existing subscription selectors into [view-schema.ts](../ui/src/lib/view-schema.ts). The TypeScript views load it with `PsszSchema.decode`. The full native run compares a fresh generation with the checked-in module. Regenerate after changing a wire type with the same provider inputs as the native suite.
+
+```sh
+python3 native/test.py --view-schema --psibase /path/to/psibase --psinet /path/to/psinet --psidk /path/to/psidk
+```

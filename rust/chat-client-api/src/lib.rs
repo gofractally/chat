@@ -889,5 +889,9 @@ pub mod events {
 /// picture:String, picture_block:u32, revision:u64). Zero revision means no
 /// authorized snapshot. The first valid snapshot quietly sets the baseline.
 pub const CARD_NOTICE: &[u8; 4] = b"CN01";
+pub type CardNotice = (bool, String, String, String, u32, u64);
+pub type CardDecision = (String, u64, bool);
+pub type CardAccepted = bool;
 /// Chat view only. Live PSSZ Vec<String> of blocked account names.
 pub const CHAT_BLOCKS: &[u8; 4] = b"CB01";
+pub type BlockedAccounts = Vec<String>;

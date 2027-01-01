@@ -91,8 +91,8 @@ pub async fn serve_blocks() -> Result<Live> {
             }
             load_blocks().await?
         };
-        let names =
-            kept::worded_now(|| ids.iter().copied().map(kept::written).collect::<Vec<_>>()).await?;
+        let names: crate::api::BlockedAccounts =
+            kept::worded_now(|| ids.iter().copied().map(kept::written).collect()).await?;
         if owner != viewer()? {
             return Err(Error::new("Account changed."));
         }

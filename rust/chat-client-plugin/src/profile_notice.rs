@@ -170,11 +170,11 @@ pub async fn acknowledge(request: Vec<u8>) -> Result<Vec<u8>> {
     if request.len() > 128 {
         return Err(Error::new("Invalid card notice"));
     }
-    let (peer, revision, keep_mine): (String, u64, bool) = store::unpack(&request)?;
+    let (peer, revision, keep_mine): crate::api::CardDecision = store::unpack(&request)?;
     let direct = Direct::open(&peer)?;
     let _guard = engine::lock().await;
     let mut mark = direct.load().await?.unwrap_or_default();
-    let ok = mark.acknowledge(revision, keep_mine);
+    let ok: crate::api::CardAccepted = mark.acknowledge(revision, keep_mine);
     if ok {
         direct.save(&mark).await?;
         changed();
@@ -210,9 +210,13 @@ fn read(peer: &str, item: Result<Live>) -> Option<Observation> {
     })
 }
 
+fn card_notice(value: crate::api::CardNotice) -> Vec<u8> {
+    store::pack(&value)
+}
+
 fn empty() -> Live {
     Live {
-        answer: store::pack(&(
+        answer: card_notice((
             false,
             String::new(),
             String::new(),
@@ -273,7 +277,7 @@ impl StreamState {
             block: item.block,
             pending: false,
             followed: item.followed,
-            answer: store::pack(&(
+            answer: card_notice((
                 mark.pending,
                 card.name.clone(),
                 card.bio.clone(),

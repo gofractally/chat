@@ -416,7 +416,7 @@ pub async fn serve(filter: &[u8], enhanced: bool) -> Result<Live> {
     if filter.len() > 128 {
         return Err(Error::new("Invalid room address"));
     }
-    let (owner, room): (String, String) =
+    let (owner, room): rooms::RoomAddress =
         psio::from_pssz(filter).map_err(|_| Error::new("Invalid room address"))?;
     let owner = account(&owner)?;
     if owner == 0 || !a_room_name(&room) {

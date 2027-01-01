@@ -2,7 +2,7 @@ import { picture } from "../ui/src/lib/pictures";
 import { publicPhoto } from "../ui/src/lib/portrait";
 import * as publicRoom from "./public-room";
 // @ts-ignore Pinned PSIO runtime.
-import { PsszSchema } from "../ui/psio/pssz.js";
+import { viewWire } from "../ui/src/lib/view-wire";
 import { opened } from "./test/common-lib";
 import { fixture } from "./portrait";
 import { fields, sources } from "./sources";
@@ -407,13 +407,7 @@ describe("app-scoped public rooms", () => {
     it("groups by author and day, preserves origin changes and targets one exact post from the timestamp or avatar", async () => {
         const plugin = new FakePlugin();
         await show(plugin, "/rooms/oply/lobby");
-        const snapshot = new PsszSchema({
-            u8: { Int: { bits: 8, isSigned: false } },
-            u32: { Int: { bits: 32, isSigned: false } },
-            u64: { Int: { bits: 64, isSigned: false } },
-            text: { Custom: { id: "utf8", type: { List: "u8" } } },
-            post: { Tuple: ["u64", "text", "text", "u32", "text", "u64", { List: { Tuple: ["text", "u8"] } }] },
-        }).type({ Tuple: ["u8", "u8", { List: "post" }] });
+        const snapshot = viewWire.type("EnhancedPage");
         const now = Math.floor(new Date(2026, 0, 12, 12).getTime() / 1000);
         const id = 9007199254740993n;
         const rows = [
@@ -422,9 +416,9 @@ describe("app-scoped public rooms", () => {
             [id + 2n, "bob", "courier", now + 20, "Another source"],
             [id + 3n, "bob", "oply", now + 86400, "Tomorrow"],
             [id + 4n, "alice", "chat", now + 86410, "Reply"],
-        ].map(row => [...row, 0n, []]);
+        ].map(([id, author, via, sent, text]) => ({ id, author, via, sent, text, reply_to: 0n, reactions: [] }));
         const receive = plugin.watching.get(publicRoom.room)!;
-        await say(() => receive({ answer: snapshot.encode([1, 0, rows]) }));
+        await say(() => receive({ answer: snapshot.encode({ exists: true, closed: false, messages: rows }) }));
         const posts = all("room-post");
         expect(document.querySelectorAll(".room li time").length).toBe(1);
         expect(posts.map(el => !!find("room-avatar", el))).toEqual([false, false, true, true, true]);
@@ -450,7 +444,7 @@ describe("app-scoped public rooms", () => {
                 return { author: "bob", scope: "message", item, path: "/" + item };
             }));
             await press(find("room-time", posts[0]));
-            await say(() => receive({ answer: snapshot.encode([1, 0, rows.slice(1)]) }));
+            await say(() => receive({ answer: snapshot.encode({ exists: true, closed: false, messages: rows.slice(1) }) }));
             expect(find("room-report")).toBeNull();
             expect(drafts).toHaveLength(2);
         } finally { window.Civility = saved; }
@@ -572,8 +566,7 @@ describe("account cards", () => {
         const publish = plugin.watching.get("CN01bob")!;
         await say(() => publish({ answer: quiet }));
         expect(find("profile-notice")).toBeNull();
-        const unauthorized = change.slice();
-        unauthorized.fill(0, 21, 29);
+        const unauthorized = viewWire.type("CardNotice").encode([true, "Rob", "Writer", "/avatar/bob", 99, 0n]);
         await say(() => publish({ answer: unauthorized }));
         expect(find("profile-notice")).toBeNull();
         await say(() => publish({ answer: change }));
@@ -592,8 +585,7 @@ describe("account cards", () => {
         expect(find("profile-notice")).toBeNull();
         await say(() => publish({ answer: change }));
         expect(find("profile-notice")).toBeNull();
-        const newer = change.slice();
-        newer[21]++;
+        const newer = viewWire.type("CardNotice").encode([true, "Rob", "Writer", "/avatar/bob", 99, 0x1020304050607081n]);
         await say(() => publish({ answer: newer }));
         expect(find("profile-notice")).toBeTruthy();
         await say(() => publish({ answer: quiet }));
