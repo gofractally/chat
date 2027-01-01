@@ -777,7 +777,10 @@ pub enum Earlier {
     /// of MORE and of NONE, neither of which is known while nobody can
     /// be asked: a peer's word that it answers no more for now is not a
     /// word that it has nothing. NOTHING ASKS BY ITSELF AT THAT TIME:
-    /// the caller asks at its next event after it.
+    /// the caller asks at its next event after it. NO PEER IS ASKED
+    /// EARLIER THAN THE TIME TOLD, AND AFTER THIS DEVICE'S CLOCK WENT
+    /// BACK ONE MAY BE ASKED LATER: the time told then moves with each
+    /// reading until the caller next asks what is due (`crate::held`).
     NotNow { again_ms: u64 },
     /// A request is open.
     Arriving,

@@ -6867,6 +6867,22 @@ fn while_every_peer_is_shut_what_lies_earlier_is_not_now_with_the_time_one_is_as
     assert_eq!(nick.room.ask(1, end, 64), Some(asks(&[], Some(ALL), 64)));
     assert_eq!(nick.room.earlier(1, end, WAIT), Earlier::Arriving);
 
+    // AFTER A CLOCK WENT BACK NO PEER IS ASKED EARLIER THAN THE TIME TOLD, AND THE TIME FIRST TOLD IS NOT
+    // KEPT. The clock shows two hours before the word: a reading says a window from then. Half an hour on
+    // the device asks what is due (nothing: the peer is shut), and that asking writes where the window
+    // begins. At the time first told the word is "not now" still, with half an hour to go, and nobody is
+    // asked; a window after that asking the peer is asked.
+    let mut nick = Device::new(64, false);
+    let writes = nick.room.refused(0, word);
+    nick.write(writes);
+    let (hour, back) = (ROOM_ANSWER_WINDOW_MS, word - 2 * ROOM_ANSWER_WINDOW_MS);
+    assert_eq!(nick.room.earlier(1, back, WAIT), Earlier::NotNow { again_ms: back + hour });
+    assert!(nick.room.again(1, back + hour / 2, 64).is_empty());
+    let told = Earlier::NotNow { again_ms: back + hour / 2 + hour };
+    assert_eq!(nick.room.earlier(1, back + hour, WAIT), told);
+    assert!(nick.room.again(1, back + hour, 64).is_empty());
+    assert_eq!(nick.room.again(1, back + hour / 2 + hour, 64), [(0, notes_ask(0, LAST))]);
+
     // THE REQUEST ENDED ON THE PEERS' WORD. Two peers are asked for everything; each says that it answers
     // no more, a second apart. While one of them is waited for, the request is open.
     let mut nick = Device::new(64, false);
