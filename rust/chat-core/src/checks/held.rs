@@ -5820,6 +5820,77 @@ fn a_peers_own_ask_for_what_lies_lower_takes_one_answer_while_it_waits_and_none_
     assert!(nick.stored() == stored && nick.shown(NOW) == [30]);
 }
 
+/// ONE ANSWER AN ASK WHILE IT WAITS, FOR EACH OTHER ASK THAT IS A PEER'S
+/// OWN: for the lines written since, for the notes of a round, and for
+/// what the peers before it were asked in vain. (For the request, and
+/// for an ask for a gap or by ids, the case of that name; for a peer's
+/// own ask for what lies lower, the case before this.)
+#[test]
+fn while_an_answer_waits_no_other_is_judged_for_the_lines_since_the_notes_and_what_was_asked_in_vain() {
+    let (alice, carol) = (who(1), who(3));
+    let not_asked = Outcome::Left(Why::NotAsked);
+    let unknown = Outcome::Left(Why::UnknownWriter);
+    let made = chain(9, &[]);
+    // What the caller has read: of carol only where the check says so.
+    let carol_is = carol.account;
+    let knows = |carol_too: bool| {
+        move |author: Account, version: u32, at_ms: u64, block: u32| {
+            everyone(author, version, at_ms, block).filter(|_| carol_too || author != carol_is)
+        }
+    };
+    let lines = |lines: &[&RoomLine]| RoomAnswer {
+        lines: lines.iter().map(|line| (*line).clone()).collect(),
+        ..nothing(false)
+    };
+    // ONE ASK, TRIED. Answer `a` holds one record, of carol, of whom the caller knows nothing yet: it waits.
+    // Of `b`, another answer of that peer to that ask, every record of which the device would take, nothing
+    // is judged, whatever the caller has read by now, and nothing is written. `a` again, with carol read, is
+    // taken.
+    let tried = |device: &mut Device, ask: &RoomAsk, from: u32, a: &RoomAnswer, b: &RoomAnswer, what: &str| {
+        let all = |of: &RoomAnswer, outcome: &Outcome| {
+            (vec![outcome.clone(); of.notes.len()], vec![outcome.clone(); of.lines.len()])
+        };
+        assert_eq!(a.notes.len() + a.lines.len(), 1, "{what}");
+        assert_eq!(device.answer_read(ask, a, from, knows(false)), all(a, &unknown), "{what}");
+        let stored = device.stored();
+        for carol_too in [false, true] {
+            let took = device.answer_read(ask, b, from, knows(carol_too));
+            assert_eq!(took, all(b, &not_asked), "{what} {carol_too}");
+        }
+        assert!(device.stored() == stored, "{what}");
+        assert_eq!(device.answer_read(ask, a, from, knows(true)), all(a, &KEPT), "{what}");
+    };
+    let mut device = Device::holding(16, false, &made, &[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    // THE LINES WRITTEN SINCE.
+    let since = device.room.ask_newer(1, 10).unwrap();
+    let ten = line(&carol, 10, THEN + 10 * S, &[]);
+    let eleven = line(&alice, 11, THEN + 11 * S, &[]);
+    tried(&mut device, &since, 0, &lines(&[&ten]), &lines(&[&eleven]), "the lines since");
+    assert_eq!(device.shown(NOW), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // THE NOTES OF A ROUND. (Alice takes back her own line 9: a note the device would take.)
+    let notes = device.room.ask_notes(1).unwrap();
+    let first = delete(&carol, THEN + 20 * S, [7; 16]);
+    let second = own_delete(&alice, THEN + 21 * S, &made[&9]);
+    tried(&mut device, &notes, 0, &noting(&[&first]), &noting(&[&second]), "the notes");
+    assert_eq!(device.shown(NOW), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // WHAT THE PEERS BEFORE IT WERE ASKED IN VAIN. A line names one of carol's that the device does not hold;
+    // the one peer there is asked for it and brings nothing; then peer 1 comes, and is asked for it by an ask
+    // of its own. Its other answer holds that very line and one more that stands in the place asked.
+    let lost = line(&carol, 50, THEN + 9 * S + 300, &[]);
+    let beside = line(&alice, 51, THEN + 11 * S, &[]);
+    let names = line(&alice, 12, THEN + 12 * S, &[id(&ten), id(&lost)]);
+    let mut device = Device::holding(16, false, &made, &[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    device.line(&ten, &reads(&carol, 0), History, NOW);
+    device.line(&names, &reads(&alice, 0), History, NOW);
+    let gap = asks(&[id(&lost)], Some((Some(key(&ten)), key(&names))), 10);
+    assert_eq!(device.ask(1), Some(gap.clone()));
+    assert_eq!(device.answer(&gap, &nothing(false), 0), (vec![], vec![]));
+    let came = device.room.peer_came(1, NOW, 10);
+    assert_eq!(came.last(), Some(&gap));
+    tried(&mut device, &gap, 1, &lines(&[&lost]), &lines(&[&lost, &beside]), "asked in vain");
+    assert_eq!(device.shown(NOW), [1, 2, 3, 4, 5, 6, 7, 8, 9, 50, 10, 12]);
+}
+
 /// A REMOVAL WIPES, BY A NAMED CALL. The caller says that an account is
 /// a member no longer: every line the device holds of it leaves, is
 /// shown to nobody and given to nobody, and the slots are free. Its own
