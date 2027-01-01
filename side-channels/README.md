@@ -2,7 +2,7 @@
 
 Public room pages load `openRoom` from the network's common SDK. XRooms assigns neighbors and exchanges signaling through XIntro and XPeers. Chat sends a short binary notice with the newest public post ID and timestamp. A peer cannot insert a post through this channel. The Chat plugin supplies every displayed message, author and reaction. The live subscription remains primary. When it is unavailable a newer notice can request a refresh at most once every ten seconds.
 
-The shared transport, PSSZ discovery types and local service live in Psibase. The optional signed-line verifier stays here. To test those signed channels against the SDK, build `judge.wasm` with the existing Chat native test inputs, then stage a fresh fixture.
+The shared transport, PSSZ discovery and inventory schemas, and local service live in Psibase. The staging script needs `esbuild` to bundle the SDK's reflected inventory codec and its PSIO runtime. The optional signed-line verifier stays here. To test those signed channels against the SDK, build `judge.wasm` with the existing Chat native test inputs, then stage a fresh fixture.
 
 ```sh
 python3 -I build.py "$PSIBASE" "$PSIBASE/external/psio" --psinet "$PSINET" --psidk "$PSIDK"

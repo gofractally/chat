@@ -1,4 +1,4 @@
-// Run from a directory with Playwright. Pass two v4 side-channels directories.
+// Run from a directory with Playwright. Pass two staged side-channels directories.
 import { chromium } from 'playwright'
 import { resolve } from 'node:path'
 const roots = process.argv.slice(2)
@@ -12,7 +12,9 @@ try {
     const url = r.request().url()
     if (url === origin)
       return r.fulfill({ contentType: 'text/html', body: '<body></body>' })
-    const m = new URL(url).pathname.match(/^\/(0|1)\/(codec|pull)\.mjs$/)
+    const m = new URL(url).pathname.match(
+      /^\/(0|1)\/(codec|pull|inventory)\.mjs$/,
+    )
     if (!m) return r.abort()
     return r.fulfill({
       path: resolve(roots[Number(m[1])], m[2] + '.mjs'),
@@ -25,36 +27,29 @@ try {
       import('/0/pull.mjs'),
       import('/1/pull.mjs'),
     ])
-    // One binary v4 fixture, 32 ads, 32 requests and 16 signed-line-sized
-    // records. No signing, routing or verification in this codec measurement.
-    const frame = new Uint8Array(38 + 64 * 8 + 16 * (51 + 560))
-    crypto.getRandomValues(frame)
-    frame[0] = 5
-    frame.set([32, 0, 32, 0, 16], 33)
-    for (let at = 38 + 64 * 8; at < frame.length; at += 611) {
-      frame[at] = 560 & 255
-      frame[at + 1] = 560 >> 8
-      frame[at + 18] = 2
-    }
-    const scope = frame.subarray(1, 33)
+    // Give both implementations the same logical inputs. Each uses its
+    // own codec for packing and reading the resulting datagram.
+    const scope = crypto.getRandomValues(new Uint8Array(32))
+    const ids = Array.from({ length: 64 }, (_, i) => BigInt(i))
+    const replies = Array.from({ length: 16 }, (_, i) => ({
+      id: i.toString(16).padStart(32, '0'),
+      key: '02' + 'aa'.repeat(32),
+      line: crypto.getRandomValues(new Uint8Array(560)),
+    }))
     const scenarios = codecs.map(({ pack, unpack }) => {
-      const { offers, wants, replies } = unpack(frame)
-      for (const r of replies) {
-        if (r.record) {
-          r.record = new Uint8Array(r.record)
-          r.line = r.record.subarray(49)
-        } else r.key = r.key.toHex()
-      }
-      const encode = () => pack(scope, offers, wants, replies)
-      const check = encode()
+      const encode = () => pack(scope, ids.slice(0, 32), ids.slice(32), replies)
+      const frame = encode()
+      const data = unpack(frame)
       if (
-        check.length !== frame.length ||
-        !frame.every((v, i) => check[i] === v)
+        data.offers.length !== 32 ||
+        data.wants.length !== 32 ||
+        data.replies.length !== 16
       )
         throw Error('round trip')
       return {
+        bytes: frame.length,
         parse: () => unpack(frame).replies.length,
-        pack: () => encode()[37],
+        pack: () => encode().length,
       }
     })
     const rows = {}
@@ -68,7 +63,8 @@ try {
           const t = performance.now()
           for (let n = 0; n < count; ++n) sum += work()
           const elapsed = performance.now() - t
-          if (sum !== 16 * count) throw Error('lost records')
+          if (sum !== (op === 'parse' ? 16 : scenarios[version].bytes) * count)
+            throw Error('lost records')
           if (i) rounds[version].push((elapsed * 1000) / count)
         }
       rows[op] = rounds.map((raw) => ({
@@ -76,7 +72,12 @@ try {
         rawUs: raw,
       }))
     }
-    return { bytes: frame.length, iterationsPerRound: 2000, rounds: 9, rows }
+    return {
+      bytes: scenarios.map((s) => s.bytes),
+      iterationsPerRound: 2000,
+      rounds: 9,
+      rows,
+    }
   })
   console.log(JSON.stringify({ chrome: browser.version(), ...result }, null, 2))
 } finally {

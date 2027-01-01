@@ -1,4 +1,5 @@
 import { setTimeout as pause } from 'node:timers/promises'
+import { inventory } from './inventory.mjs'
 import { pack, unpack, pullStream } from './pull.mjs'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
@@ -124,14 +125,19 @@ test('full ID mismatch is refused before crypto and invalid signatures do not co
   const f = ask(a, b, step)
   const verification = t.mock.method(crypto.subtle, 'verify')
   const bad = f.slice()
-  bad[38 + 2 + 12] ^= 1
+  inventory.view(bad).get('replies').at(0).get('id')[12] ^= 1
   b.host.receive(a.id, bad)
   await pause(15)
   assert.equal(verification.mock.callCount(), 0)
   assert.equal(b.handle.read(id), undefined)
   a.host.sync(b.id)
   const wrong = ask(a, b, step)
-  wrong.set(bytes(b.identity.key), 38 + 2 + 16)
+  inventory
+    .view(wrong)
+    .get('replies')
+    .at(0)
+    .get('key')
+    .set(bytes(b.identity.key))
   b.host.receive(a.id, wrong)
   await pause(15)
   assert.equal(b.handle.read(id), undefined)
@@ -144,7 +150,6 @@ test('two suppliers advertise one 64-bit hint, one receives a request, then the 
   const id = await a.handle.publish(Uint8Array.of(33))
   step()
   const ad = next(a, b)
-  assert.equal(ad.length, 46)
   assert.deepEqual(unpack(ad).offers, [hint(id)])
   b.host.receive(a.id, ad)
   b.host.receive(c.id, ad)
@@ -318,16 +323,33 @@ test('disconnect after requesting a line promotes a second advertising peer', as
   step()
   assert.equal(unpack(next(b, c)).wants.length, 1)
 })
-test('a partial, trailing, empty or excessive packet never gets admitted', (t) => {
+test('a mismatched channel or a changed final payload is refused', async (t) => {
+  const [a, b, , step] = await advance(t)
+  const id = await a.handle.publish(Uint8Array.of(11))
+  const reply = ask(a, b, step)
+  const wrong = reply.slice()
+  inventory.view(wrong).get('scope')[0] ^= 1
+  assert.equal(b.host.receive(a.id, wrong, b.host.routes(a.id)[0]), false)
+  assert.equal(b.host.receive(a.id, reply, 'ff'.repeat(32)), false)
+  // PSSZ uses the datagram boundary to delimit the last body.
+  const changed = Uint8Array.of(...reply, 0)
+  assert.ok(unpack(changed))
+  b.host.receive(a.id, changed)
+  await pause(15)
+  assert.equal(b.handle.read(id), undefined)
+  a.host.sync(b.id)
+  b.host.receive(a.id, ask(a, b, step))
+  await eventually(() => b.handle.read(id))
+})
+
+test('invalid, empty or excessive inventory never gets admitted', (t) => {
   const { s, add } = stream(t)
   const e = add(1)
-  const frame = pack(s.scope, [hint(e.id)], [e.id], [e])
-  for (let i = 0; i < frame.length; i++)
-    assert.equal(unpack(frame.subarray(0, i)), undefined)
-  assert.equal(unpack(new Uint8Array([...frame, 0])), undefined)
+  const frame = pack(s.scope, [hint(e.id)], [e.id], [])
+  assert.equal(unpack(frame.subarray(0, -1)), undefined)
+  assert.equal(unpack(Uint8Array.of(...frame, 0)), undefined)
   assert.equal(unpack(pack(s.scope, [], [], [])), undefined)
-  const overflow = frame.slice()
-  overflow[33] = 33
+  const overflow = pack(s.scope, [...Array(32).fill(0n), e.id], [], [])
   assert.equal(unpack(overflow), undefined)
   assert.equal(unpack(new Uint8Array(12289)), undefined)
 })
@@ -345,10 +367,10 @@ test('binary hints and borrowed records preserve offsets, zero and all 64 bits',
   const decoded = unpack(shifted)
   assert.deepEqual(decoded.offers, ids)
   assert.deepEqual(decoded.wants, ids)
-  assert.deepEqual(shifted.subarray(54, 62), bytes('8000000000000000'))
-  assert.equal(decoded.replies[0].record.buffer, shifted.buffer)
+  assert.equal(decoded.replies[0].key.buffer, shifted.buffer)
+  assert.equal(decoded.replies[0].line.buffer, shifted.buffer)
   assert.equal(decoded.replies[0].hint, ids[3])
-  assert.equal(decoded.replies[0].record.length, 61)
+  assert.equal(decoded.replies[0].line.length, 12)
 })
 
 test('a relay owns the selected record across verification and local ranking', async (t) => {
@@ -386,7 +408,6 @@ test('each relay ranks from its own view, with no priority fields on the wire', 
   const second = await a.handle.publish(Uint8Array.of(2))
   step()
   const ad = next(a, b)
-  assert.equal(ad.length, 38 + 2 * 8)
   assert.deepEqual(unpack(ad).offers, [hint(first), hint(second)])
   b.host.receive(a.id, ad)
   step()
@@ -396,18 +417,14 @@ test('each relay ranks from its own view, with no priority fields on the wire', 
   step()
   // Simulate two packets spaced past the independent per-author limit.
   const frame = next(a, b)
-  const replies = unpack(frame).replies
+  const { scope, replies } = unpack(frame)
   assert.deepEqual(
     replies.map((e) => e.id),
     [first, second],
   )
-  for (const { id, record } of replies) {
-    const line = record.subarray(49)
-    b.host.receive(
-      a.id,
-      pack(frame.subarray(1, 33), [], [], [{ record, line }]),
-    )
-    await eventually(() => b.handle.read(id))
+  for (const reply of replies) {
+    b.host.receive(a.id, pack(scope, [], [], [reply]))
+    await eventually(() => b.handle.read(reply.id))
     step(1)
   }
   step()
@@ -496,7 +513,7 @@ test('different anchored floors share the route and relay a real worked line', a
   ]) {
     step()
     const ad = next(from, to)
-    assert.equal((ad[37] >> 5) + 1, bits)
+    assert.equal(unpack(ad, true).effort, bits)
     assert.equal(unpack(ad), undefined)
     assert.equal(unpack(ad, true).offers.length, 1)
     to.host.receive(from.id, ad)
@@ -591,7 +608,9 @@ test('a public app payload is scoped, verified at each hop and relayed without a
     [b, c],
   ]) {
     const frame = ask(from, to, step)
-    assert.equal(frame.length, 38 + 2 + 16 + 3)
+    const reply = unpack(frame, false, true).replies[0]
+    assert.equal(reply.key, null)
+    assert.deepEqual(reply.line, Uint8Array.of(0, 2, 3))
     assert.equal(unpack(frame), undefined)
     assert.equal(unpack(frame, false, true).replies[0].id, id)
     to.host.receive(from.id, frame)
@@ -638,7 +657,7 @@ test('application format is isolated from other scopes, incomplete policies and 
       admit: exampleAdmission,
       policy: { work: 1, start: () => null },
     }),
-    /cannot use Chat work/,
+    /cannot use signed-line work/,
   )
   for (const answer of [
     { every: 1 },

@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import shutil
+import subprocess
 
 parser = argparse.ArgumentParser()
 parser.add_argument("psibase", type=Path)
@@ -19,3 +20,7 @@ args.destination.mkdir()
 for path in modules + tests:
     shutil.copyfile(path, args.destination/("judge.wasm" if path.suffix == ".wasm" else path.name))
 shutil.copytree(source/"tests", args.destination/"tests")
+# Resolve the SDK's TypeScript PSIO dependency as the browser build does.
+subprocess.run(["esbuild", str(sdk/"src/rooms/inventory.mjs"), "--bundle",
+                "--format=esm", "--platform=neutral", "--external:./codec.mjs",
+                "--outfile="+str(args.destination/"inventory.mjs")], check=True)

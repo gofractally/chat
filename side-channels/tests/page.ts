@@ -1,5 +1,6 @@
 // Shared Chrome renderer, independent Chat actors, signing keys and data channels.
 // The driver bridges only XIntro to the disposable nodes' Unix sockets.
+import { inventory } from '../inventory.mjs'
 import { publicRoom } from '../public.mjs'
 import { bytes, hex } from '../codec.mjs'
 import { codecs } from './codec'
@@ -9,8 +10,6 @@ const time = () => performance.timeOrigin + performance.now()
 const frames = {
   sent: 0,
   bytes: 0,
-  live: 0,
-  repaired: 0,
   short: 0,
   full: 0,
   wants: 0,
@@ -21,14 +20,12 @@ RTCDataChannel.prototype.send = function (data) {
   if (data instanceof Uint8Array) {
     frames.sent++
     frames.bytes += data.length
-    if (data[0] === 5) {
-      frames.short += data[33]
-      frames.full += data[34]
-      frames.wants += data[35] + data[36]
-      frames.bodies += data[37] & 31
-    }
-    if (data[0] === 0) frames.live++
-    if (data[0] === 2) frames.repaired++
+    const packet = inventory.view(data)
+    frames.short += packet.get('offers').length
+    frames.full += packet.get('exact_offers').length
+    frames.wants +=
+      packet.get('wants').length + packet.get('exact_wants').length
+    frames.bodies += packet.get('replies').length
   }
   return original.call(this, data)
 }
