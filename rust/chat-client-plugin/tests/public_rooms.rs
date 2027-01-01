@@ -141,7 +141,7 @@ fn scoped_posts_and_foreign_confirmations() {
     let submit = only("submit");
     let (actions,): (Vec<Action>,) = from_pssz(&submit.body).unwrap();
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "postRoomAs");
+    assert_eq!(actions[0].method, psibase_client_plugin::method!("postRoomAs"));
     let (owner, room, via, text, proof): (u64, String, u64, String, Vec<u8>) =
         from_pssz(&actions[0].data).unwrap();
     assert_eq!(
@@ -181,7 +181,7 @@ fn replies_sign_the_full_parent_id_and_displayed_text() {
     let submit = only("submit");
     let (actions,): (Vec<Action>,) = from_pssz(&submit.body).unwrap();
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "replyRoom");
+    assert_eq!(actions[0].method, psibase_client_plugin::method!("replyRoom"));
     let (owner, room, target, text, proof): (u64, String, u64, String, Vec<u8>) =
         from_pssz(&actions[0].data).unwrap();
     assert_eq!(
@@ -430,7 +430,7 @@ fn a_single_approval_is_bound_to_the_exact_public_post() {
     assert_eq!(tx, 46);
     assert_eq!(how, psibase_client_plugin::host::Allowed::Once as u8);
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "postRoomAs");
+    assert_eq!(actions[0].method, psibase_client_plugin::method!("postRoomAs"));
     let (owner, room, via, text, proof): (u64, String, u64, String, Vec<u8>) =
         from_pssz(&actions[0].data).unwrap();
     assert_eq!(

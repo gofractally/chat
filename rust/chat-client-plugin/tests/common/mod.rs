@@ -163,8 +163,8 @@ impl Chain {
     }
 
     fn act(&mut self, sender: u64, action: &Action) -> Result<(), String> {
-        match action.method.as_str() {
-            "setKeys" => {
+        match action.method {
+            m if m == psibase_client_plugin::method!("setKeys") => {
                 let (expect, enc, sign): (u32, Vec<u8>, Vec<u8>) =
                     psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 let version = self.keys.get(&sender).map_or(0, |row| row.0);
@@ -184,7 +184,7 @@ impl Chain {
                 );
                 Ok(())
             }
-            "send" => {
+            m if m == psibase_client_plugin::method!("send") => {
                 let (to, ttl, body): (Vec<u64>, u32, Vec<u8>) =
                     psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 assert_eq!(
@@ -193,7 +193,7 @@ impl Chain {
                 );
                 self.send(sender, to, body).map(|_| ())
             }
-            "ack" => {
+            m if m == psibase_client_plugin::method!("ack") => {
                 let (ids,): (Vec<u64>,) =
                     psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 if ids.is_empty() || ids.len() > MAX_ACK {
@@ -220,7 +220,7 @@ impl Chain {
                 );
                 Ok(())
             }
-            "signal" => {
+            m if m == psibase_client_plugin::method!("signal") => {
                 let (to, data): (Vec<u64>, Vec<u8>) =
                     psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 if to.is_empty() || to.len() > MAX_SIGNAL_READERS {
@@ -244,7 +244,7 @@ impl Chain {
 
     /// One transaction: all of its actions, or none.
     pub fn apply(&mut self, sender: &str, actions: &[Action]) -> Result<(), String> {
-        let methods: Vec<String> = actions.iter().map(|action| action.method.clone()).collect();
+        let methods: Vec<String> = actions.iter().map(|action| action.method.to_string()).collect();
         if let Some(why) = self.refuse_next.take() {
             self.refused.push((sender.to_string(), why.clone()));
             return Err(why);
@@ -579,7 +579,7 @@ impl Host {
                 request,
                 OK,
                 psio::to_pssz(&Applied {
-                    id: "00".to_string(),
+                    id: Some([0; 32]),
                     ..Default::default()
                 }),
             ),
@@ -729,16 +729,16 @@ impl Host {
                             self.user = other.clone();
                             broker::login(plugin, &other, "chat", CHAIN_ID);
                         }
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap())
                     }
-                    "table_range" => {
-                        let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                    "table_scan" => {
+                        let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.scan(&a.table, &a.page).unwrap())
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         match self.writing {
-                            Writing::Done => psio::to_pssz(&self.store.apply(&a.writes)),
+                            Writing::Done => psio::to_pssz(&self.store.apply(&a.writes).unwrap()),
                             Writing::Fails => {
                                 let why = "host: the store took nothing of the write".to_string();
                                 broker::reply(plugin, id, ERROR, psio::to_pssz(&why));
@@ -1061,7 +1061,7 @@ impl Host {
     /// The host applies the writes it held (`Writing::Held`), in their order, and answers each.
     pub fn release_writes(&mut self) {
         for (id, a) in std::mem::take(&mut self.held_writes) {
-            broker::reply(plugin, id, OK, psio::to_pssz(&self.store.apply(&a.writes)));
+            broker::reply(plugin, id, OK, psio::to_pssz(&self.store.apply(&a.writes).unwrap()));
         }
         broker::tick();
         self.serve(None);
