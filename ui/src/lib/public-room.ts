@@ -73,3 +73,44 @@ export async function appTitle(owner: string, signal: AbortSignal) {
         await reader.cancel();
     }
 }
+
+const notice = wire.type({ Tuple: ["u64", "u64"] });
+
+/** A tip asks the local Chat subscription to catch up. Only the plugin supplies posts. */
+export async function liveRoom(owner: string, room: string, status: (text: string) => void, newer: (id: bigint) => void) {
+    const sdk = "/common/common-lib.js";
+    const { openRoom }: typeof import("@psibase/common-lib") = await import(sdk);
+    if (typeof openRoom !== "function") throw Error("XRooms unavailable");
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", roomQuery(owner, room)));
+    const topic = Array.from(digest.subarray(0, 15), b => b.toString(16).padStart(2, "0")).join("");
+    let high = 0n;
+    const channel = openRoom({
+        chain: "x-rooms",
+        ref: { room: topic, protocolOwner: "chat", protocolName: "public-posts", major: 1 },
+        policy: { revision: 1, keep: 4, ttl: 10, maxBytes: 16, every: 1000, perSecond: 2 },
+        async admit(data, { available, now }) {
+            if (data.length !== 16) return;
+            const [id, stamp] = notice.decode(data) as [bigint, bigint];
+            const issuedAt = Number(stamp);
+            if (!id || !available("tip", issuedAt) || issuedAt + 10000 <= now) return;
+            return { identity: "tip", issuedAt, expires: issuedAt + 10000 };
+        },
+        receive(data) {
+            const [id] = notice.decode(data) as [bigint, bigint];
+            if (id > high) newer(id);
+        },
+        update({ joined, peers }) {
+            status(!joined ? "Connecting" : peers ? peers + (peers === 1 ? " live link" : " live links") : "Waiting for peers");
+        },
+        report() { status("Peer updates offline"); },
+    });
+    return {
+        seen(id: bigint, mine: boolean) {
+            if (id <= high) return;
+            high = id;
+            if (mine && channel.ready() && channel.connections().length)
+                void channel.publish(notice.encode([id, BigInt(Date.now())]), 10000).catch(() => {});
+        },
+        close: () => channel.close(),
+    };
+}

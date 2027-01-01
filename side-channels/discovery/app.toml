@@ -1,3 +1,0 @@
-account = "roomlink"
-[service]
-source = "rust/roomlink"

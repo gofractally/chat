@@ -10,7 +10,7 @@ import { Face } from "../components/face";
 import { MessageField } from "../components/fields";
 import { clock, dayKey, dayName, timeGap } from "../lib/format";
 import { growToFit } from "../lib/grow";
-import { appTitle, roomPage, roomQuery, validRoom, type Post, type PublicPage } from "../lib/public-room";
+import { appTitle, liveRoom, roomPage, roomQuery, validRoom, type Post, type PublicPage } from "../lib/public-room";
 import { type ChatPlugin, why } from "../plugin";
 
 const back = <Link to="/" className="room-back" data-testid="room-back"><ArrowLeft aria-hidden />Chats</Link>;
@@ -55,6 +55,36 @@ function Room({ plugin, user, owner, room }: RoomProps) {
     const [followed, setFollowed] = useState(false);
     const [menu, setMenu] = useState<Menu>();
     const [notice, setNotice] = useState("");
+    const [links, setLinks] = useState("");
+    const feed = useRef<Awaited<ReturnType<typeof liveRoom>> | undefined>(undefined);
+    const fallback = useRef(false);
+    fallback.current = !followed || disconnected;
+    const live = !!user && !!snapshot?.exists && !snapshot.closed;
+    useEffect(() => {
+        if (!live) return;
+        let active = true, next = 0;
+        const status = (text: string) => { if (active) setLinks(text); };
+        void liveRoom(owner, room, status, () => {
+            if (!active || !fallback.current || Date.now() < next) return;
+            next = Date.now() + 10000;
+            setAttempt(n => n + 1);
+        }).then(link => {
+            if (active) feed.current = link;
+            else link.close();
+        }).catch(() => status("Peer updates offline"));
+        return () => {
+            active = false;
+            feed.current?.close();
+            feed.current = undefined;
+        };
+    }, [live, owner, room, user]);
+    useEffect(() => {
+        if (!snapshot) return;
+        let tip = 0n, mine = false;
+        for (const [id, author] of snapshot.messages)
+            if (id > tip) { tip = id; mine = author === user; }
+        feed.current?.seen(tip, mine);
+    }, [snapshot, user]);
     const actionPost = menu && byId.get(menu.id);
     const log = useRef<HTMLDivElement>(null);
     const atEnd = useRef(true);
@@ -149,7 +179,7 @@ function Room({ plugin, user, owner, room }: RoomProps) {
                 </button>
             </div>
             <BlockedAccounts />
-            <span className="badge">Public</span>
+            <span className="badge">Public{live && links ? " · " + links : ""}</span>
             {!followed && !disconnected && page && <button type="button" className="icon-btn" onClick={refresh} aria-label="Refresh room">
                 <RefreshCw aria-hidden />
             </button>}

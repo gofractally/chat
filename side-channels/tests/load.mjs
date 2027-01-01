@@ -80,7 +80,7 @@ async function client(n, node) {
     const raw = introCodec.pack({
       send: {
         id: ++c.requests,
-        to: 'roomlink',
+        to: 'x-rooms',
         app: 'pit',
         kind,
         instance: '0000000000000001',
@@ -110,7 +110,7 @@ async function client(n, node) {
       } else if (v.type === 'result') {
         if (v.status !== 'accepted') failed.push(n + ' ' + v.status)
       } else {
-        if (v.kind !== 243 || v.app !== 'pit' || v.from !== 'roomlink')
+        if (v.kind !== 243 || v.app !== 'pit' || v.from !== 'x-rooms')
           throw Error('delivery routing')
         const data = Buffer.from(v.data).toString('hex')
         delivery = delivery.then(() =>

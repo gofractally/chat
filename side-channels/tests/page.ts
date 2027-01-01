@@ -65,7 +65,7 @@ window.qa = {
         },
       },
       subscribe(service, receive, lost) {
-        if (service !== 'roomlink') throw Error('wrong service')
+        if (service !== 'x-rooms') throw Error('wrong service')
         s.accept = receive
         return {
           open: (d) => window.toIntro(i, 240, hex(d)).catch(lost),
