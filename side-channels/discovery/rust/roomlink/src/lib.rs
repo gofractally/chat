@@ -159,8 +159,22 @@ pub mod service {
     }
 
     #[action]
-    fn serveSys(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
-        mesh::http(request, socket)
+    fn peerTick(data: Vec<u8>) -> Vec<u8> {
+        if get_sender() != account!("x-peers") || data.len() > 56000 {
+            return vec![];
+        }
+        let status = kv_get::<StatusRow, _>(
+            &KvHandle::new(DbId::Native, &[], KvMode::Read),
+            &status_key(),
+        )
+        .unwrap()
+        .unwrap();
+        let db = KvHandle::new(
+            DbId::Session,
+            &psio::to_key(&get_service()),
+            KvMode::ReadWrite,
+        );
+        subjective_tx! {mesh::tick(&db,status.current.time.ticks(),status.chainId,&data)}
     }
 
     #[action]
