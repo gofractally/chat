@@ -75,6 +75,8 @@ export async function appTitle(owner: string, signal: AbortSignal) {
 }
 
 const notice = wire.type({ Tuple: ["u64", "u64"] });
+// Include the PSSZ tuple header in the transport and admission limits.
+const noticeSize = notice.encode([0n, 0n]).length;
 
 /** A tip asks the local Chat subscription to catch up. Only the plugin supplies posts. */
 export async function liveRoom(owner: string, room: string, status: (text: string) => void, newer: (id: bigint) => void) {
@@ -87,9 +89,9 @@ export async function liveRoom(owner: string, room: string, status: (text: strin
     const channel = openRoom({
         chain: "x-rooms",
         ref: { room: topic, protocolOwner: "chat", protocolName: "public-posts", major: 1 },
-        policy: { revision: 1, keep: 4, ttl: 10, maxBytes: 16, every: 1000, perSecond: 2 },
+        policy: { revision: 1, keep: 4, ttl: 10, maxBytes: noticeSize, every: 1000, perSecond: 2 },
         async admit(data, { available, now }) {
-            if (data.length !== 16) return;
+            if (data.length !== noticeSize) return;
             const [id, stamp] = notice.decode(data) as [bigint, bigint];
             const issuedAt = Number(stamp);
             if (!id || !available("tip", issuedAt) || issuedAt + 10000 <= now) return;
