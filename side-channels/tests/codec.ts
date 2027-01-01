@@ -8,10 +8,10 @@ const signal = record('Signal', {
   description: boundedUtf8(3800),
 })
 const member = record('Member', { id: u64, key: bytes })
-const roster = record('Roster', {
+const update = record('PeerUpdate', {
   id: u64,
-  members: list(member),
-  left: list(u64),
-  inbox: list(signal),
+  peers: list(member),
+  removed: list(u64),
+  signals: list(signal),
 })
-export const codecs = { join, signal, roster, introCodec }
+export const codecs = { join, signal, update, introCodec }

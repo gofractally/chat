@@ -1,8 +1,8 @@
-//! Soft state public-room discovery over negotiated XPeers links.
-//! Flood a room digest per site. Fetch changed members only on demand.
-//! Neither app messages nor browser session secrets enter these frames.
+//! Gossip only a site's bounded bridge sample. No remote roster pages.
+//! Signals follow the selected path to the target bridge endpoint.
 use super::{
-    service::{live, signal, update, wake},
+    graph,
+    service::{assigned, live, member_id, signal, update, wake},
     wire::{Member, Signal},
 };
 use psibase::*;
@@ -11,11 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 type Hash = [u8; 32];
 const MAX_HOPS: u8 = 8;
 const MAX_SITES: usize = 512;
-const MAX_MEMBERS: usize = 4096;
-const PAGE: usize = 72;
-const ROUTES: &[u8] = &[9];
-const MAIL: &[u8] = &[5];
-const NODE: &[u8] = &[6];
+const ROUTES: &[u8] = &[13];
+const MAIL: &[u8] = &[14];
+const NODE: &[u8] = &[15];
 #[derive(Clone, PsszPack, PsszUnpack)]
 struct Packet {
     peer: u64,
@@ -30,8 +28,8 @@ struct Batch {
 struct Ad {
     room: Hash,
     site: u64,
-    digest: Hash,
-    count: u16,
+    #[psio(max = 8)]
+    ports: Vec<Member>,
     until: u32,
     seq: u64,
     hops: u8,
@@ -40,13 +38,6 @@ struct Ad {
 pub(super) struct Route {
     ad: Ad,
     via: u64,
-    members: Vec<Member>,
-    // Keep the previous, verified page set until its own expiry. Otherwise
-    // one join briefly evicts an entire remote site during every re-fetch.
-    previous: Vec<Member>,
-    previous_until: u32,
-    asked: u32,
-    demand: u32,
 }
 #[derive(Clone, PsszPack, PsszUnpack)]
 struct Local {
@@ -54,15 +45,6 @@ struct Local {
     seq: u64,
     links: Vec<u64>,
     ads: Vec<Ad>,
-}
-#[derive(Clone, PsszPack, PsszUnpack)]
-struct Page {
-    room: Hash,
-    site: u64,
-    digest: Hash,
-    start: u16,
-    #[psio(max = 72)]
-    members: Vec<Member>,
 }
 #[derive(Clone, PsszPack, PsszUnpack)]
 struct Message {
@@ -76,11 +58,9 @@ struct Message {
 #[derive(Clone, PsszPack, PsszUnpack)]
 struct Frame {
     chain: Hash,
-    #[psio(max = 48)]
+    version: u8,
+    #[psio(max = 12)]
     ads: Vec<Ad>,
-    // An empty page requests a range, a nonempty page answers.
-    #[psio(max = 16)]
-    pages: Vec<Page>,
     #[psio(max = 8)]
     messages: Vec<Message>,
 }
@@ -94,45 +74,46 @@ pub(super) fn valid_room(room: &str) -> bool {
 fn topic(app: AccountNumber, room: &str) -> Hash {
     sha256(&to_pssz(&(app, room)))
 }
-fn digest(m: &Vec<Member>) -> Hash {
-    sha256(&to_pssz(m))
-}
 pub(super) fn routes(db: &KvHandle, now: u32) -> Vec<Route> {
     let mut all: Vec<Route> = kv_get_bytes(db, ROUTES)
         .map(|v| from_pssz(&v).unwrap())
         .unwrap_or_default();
     all.retain(|r| r.ad.until > now);
-    for r in &mut all {
-        if r.previous_until <= now {
-            r.previous.clear();
-        }
-    }
     all
 }
-impl Route {
-    fn visible(&self) -> &[Member] {
-        if self.complete() {
-            &self.members
-        } else {
-            &self.previous
-        }
-    }
-    fn complete(&self) -> bool {
-        self.members.len() == self.ad.count as usize
-    }
+pub(super) fn summary(paths: &[Route]) -> Vec<(Hash, u64, Vec<u64>)> {
+    paths
+        .iter()
+        .filter(|r| !r.ad.ports.is_empty())
+        .map(|r| {
+            (
+                r.ad.room,
+                r.ad.site,
+                r.ad.ports.iter().map(|m| m.id).collect(),
+            )
+        })
+        .collect()
 }
-pub(super) fn extend(all: &[Route], app: AccountNumber, room: &str, out: &mut Vec<Member>) {
+pub(super) fn bridge(
+    paths: &[Route],
+    site: u64,
+    app: AccountNumber,
+    room: &str,
+    edges: &mut [Vec<Member>],
+) {
     let key = topic(app, room);
-    let mut ids: BTreeSet<_> = out.iter().map(|m| m.id).collect();
-    for r in all.iter().filter(|r| r.ad.room == key) {
-        for m in r.visible() {
-            if out.len() >= 512 {
-                return;
-            }
-            if ids.insert(m.id) {
-                out.push(m.clone())
-            }
-        }
+    let mut sites: Vec<_> = paths
+        .iter()
+        .filter(|r| r.ad.room == key && !r.ad.ports.is_empty())
+        .map(|r| (r.ad.site, r.ad.ports.as_slice()))
+        .collect();
+    sites.push((site, &[]));
+    sites.sort_by_key(|(id, _)| *id);
+    let pos = sites.iter().position(|s| s.0 == site).unwrap();
+    let mut sizes: Vec<_> = sites.iter().map(|s| s.1.len()).collect();
+    sizes[pos] = edges.len().min(graph::PORTS);
+    for (a, other, b) in graph::bridges(sites.len(), pos, &sizes) {
+        edges[a].push(sites[other].1[b].clone());
     }
 }
 fn pending(db: &KvHandle, now: u32) -> Vec<Message> {
@@ -154,7 +135,7 @@ pub(super) fn send(
     let room = topic(app, room);
     if let Some(r) = all
         .iter()
-        .find(|r| r.ad.room == room && r.visible().iter().any(|m| m.id == s.peer))
+        .find(|r| r.ad.room == room && r.ad.ports.iter().any(|m| m.id == s.peer))
     {
         let mut q = pending(db, now);
         if q.len() < 64 {
@@ -177,11 +158,11 @@ struct Out {
     used: BTreeMap<u64, usize>,
 }
 impl Out {
-    fn frame(&mut self, peer: u64, ads: Vec<Ad>, pages: Vec<Page>, messages: Vec<Message>) -> bool {
+    fn frame(&mut self, peer: u64, ads: Vec<Ad>, messages: Vec<Message>) -> bool {
         let data = to_pssz(&Frame {
             chain: self.chain,
             ads,
-            pages,
+            version: 2,
             messages,
         });
         let size = data.len() + 40;
@@ -207,7 +188,8 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
     if batch.peers.is_empty() {
         kv_remove_bytes(db, ROUTES);
         kv_remove_bytes(db, MAIL);
-        update(db, &leases, &[]);
+        update(db, &leases, &[], 0);
+        kv_remove_bytes(db, NODE);
         return to_pssz(&Vec::<Packet>::new());
     }
     let mut node: Local = kv_get_bytes(db, NODE)
@@ -228,20 +210,18 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
     paths.retain(|r| batch.peers.contains(&r.via));
     let mut local: BTreeMap<Hash, Vec<Member>> = BTreeMap::new();
     for l in &leases {
-        local
-            .entry(topic(l.app, &l.room))
-            .or_default()
-            .push(l.member.clone());
+        let group = local.entry(topic(l.app, &l.room)).or_default();
+        if group.len() < graph::PORTS {
+            group.push(l.member.clone());
+        }
     }
     let mut news = BTreeSet::new();
     let mut ads = vec![];
     for (&room, list) in &mut local {
-        list.sort_by_key(|m| m.id);
-        let hash = digest(list);
         if let Some(ad) = node
             .ads
             .iter()
-            .find(|a| a.room == room && a.digest == hash && a.until > now + 18)
+            .find(|a| a.room == room && a.ports == *list && a.until > now + 18)
         {
             ads.push(ad.clone());
         } else {
@@ -249,8 +229,7 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
             ads.push(Ad {
                 room,
                 site: node.site,
-                digest: hash,
-                count: list.len() as u16,
+                ports: list.clone(),
                 until: now + 24,
                 seq: node.seq,
                 hops: 0,
@@ -262,21 +241,16 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
     for a in &node.ads {
         if !local.contains_key(&a.room) && a.until > now {
             let mut gone = a.clone();
-            if a.count != 0 {
+            if !a.ports.is_empty() {
                 node.seq += 1;
                 gone.seq = node.seq;
-                gone.count = 0;
-                gone.digest = [0; 32];
+                gone.ports.clear();
                 news.insert((a.room, node.site));
             }
             ads.push(gone);
         }
     }
     node.ads = ads;
-    // Charge advertised cardinality before allocating roster pages. A new
-    // sequence renews the route. An identical sequence can only shorten it.
-    let mut total: usize = paths.iter().map(|r| r.ad.count as usize).sum();
-    let mut retained: usize = paths.iter().map(|r| r.previous.len()).sum();
     let mut mail = pending(db, now);
     for packet in batch.packets {
         let via = packet.peer;
@@ -286,7 +260,7 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
         let Ok(frame) = from_pssz::<Frame>(&packet.data) else {
             continue;
         };
-        if frame.chain != chain {
+        if frame.version != 2 || frame.chain != chain {
             continue;
         }
         for mut ad in frame.ads {
@@ -294,7 +268,13 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                 || ad.site == 0
                 || ad.until <= now
                 || ad.until > now + 26
-                || ad.count > 512
+                || ad.ports.iter().any(|m| {
+                    m.id == 0
+                        || m.key.len() != 33
+                        || !matches!(m.key[0], 2 | 3)
+                        || member_id(&m.key) != m.id
+                })
+                || ad.ports.iter().map(|m| m.id).collect::<BTreeSet<_>>().len() != ad.ports.len()
                 || ad.hops >= MAX_HOPS
             {
                 continue;
@@ -306,100 +286,19 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                     || ad.until < r.ad.until
                     || (ad.seq == r.ad.seq
                         && (ad.hops >= r.ad.hops
-                            || ad.digest != r.ad.digest
-                            || ad.until != r.ad.until
-                            || ad.count != r.ad.count))
+                            || ad.ports != r.ad.ports
+                            || ad.until != r.ad.until))
                 {
                     continue;
                 }
-                let updated = total - r.ad.count as usize + ad.count as usize;
-                if updated > MAX_MEMBERS {
-                    continue;
-                }
-                total = updated;
-                if r.ad.digest != ad.digest || r.ad.count != ad.count {
-                    if ad.count == 0 {
-                        retained -= r.previous.len();
-                        r.previous.clear();
-                    } else if r.complete() && retained + r.members.len() <= MAX_MEMBERS {
-                        r.previous = std::mem::take(&mut r.members);
-                        r.previous_until = r.ad.until;
-                        retained += r.previous.len();
-                    }
-                    r.members.clear();
-                    r.asked = 0;
-                }
                 r.ad = ad;
                 r.via = via;
-            } else if paths.len() < MAX_SITES && total + ad.count as usize <= MAX_MEMBERS {
-                total += ad.count as usize;
-                paths.push(Route {
-                    ad,
-                    via,
-                    members: vec![],
-                    previous: vec![],
-                    previous_until: 0,
-                    asked: 0,
-                    demand: 0,
-                });
+            } else if paths.len() < MAX_SITES {
+                paths.push(Route { ad, via });
             } else {
                 continue;
             }
             news.insert(id);
-        }
-        for mut page in frame.pages {
-            let start = page.start as usize;
-            if page.members.is_empty() {
-                let source = if page.site == node.site {
-                    local.get(&page.room).filter(|_| {
-                        node.ads
-                            .iter()
-                            .any(|a| a.room == page.room && a.digest == page.digest)
-                    })
-                } else if let Some(r) = paths.iter_mut().find(|r| {
-                    r.via != via
-                        && r.ad.site == page.site
-                        && r.ad.room == page.room
-                        && r.ad.digest == page.digest
-                }) {
-                    r.demand = now + 8;
-                    Some(&r.members)
-                } else {
-                    None
-                };
-                if let Some(list) = source.filter(|l| start < l.len()) {
-                    page.members = list[start..list.len().min(start + PAGE)].to_vec();
-                    out.frame(via, vec![], vec![page], vec![]);
-                }
-            } else if let Some(r) = paths.iter_mut().find(|r| {
-                r.via == via
-                    && r.ad.site == page.site
-                    && r.ad.room == page.room
-                    && r.ad.digest == page.digest
-                    && r.members.len() == start
-                    && r.asked > 0
-            }) {
-                if start + page.members.len() > r.ad.count as usize
-                    || page
-                        .members
-                        .iter()
-                        .any(|m| m.id == 0 || m.key.len() != 33 || !matches!(m.key[0], 2 | 3))
-                {
-                    continue;
-                }
-                r.members.append(&mut page.members);
-                r.asked = 0;
-                if r.complete()
-                    && (digest(&r.members) != r.ad.digest
-                        || r.members.windows(2).any(|w| w[0].id >= w[1].id))
-                {
-                    r.members.clear();
-                    r.asked = now
-                } else if r.complete() {
-                    retained -= r.previous.len();
-                    r.previous.clear();
-                }
-            }
         }
         for mut m in frame.messages {
             if m.expires <= now
@@ -417,9 +316,10 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                     .iter()
                     .find(|l| l.member.id == m.packet.peer && topic(l.app, &l.room) == m.room)
                 {
-                    if paths
-                        .iter()
-                        .any(|r| r.ad.room == m.room && r.visible().iter().any(|s| s.id == m.from))
+                    if assigned(db, l.member.id, m.from)
+                        && paths.iter().any(|r| {
+                            r.ad.room == m.room && r.ad.ports.iter().any(|s| s.id == m.from)
+                        })
                     {
                         signal(l, m.from, &m.packet)
                     }
@@ -438,7 +338,7 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
             .iter()
             .find(|r| r.ad.site == m.site && r.ad.room == m.room)
         {
-            !out.frame(r.via, vec![], vec![], vec![m.clone()])
+            !out.frame(r.via, vec![], vec![m.clone()])
         } else {
             false
         }
@@ -459,34 +359,11 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
             .filter(|a| fresh || news.contains(&(a.room, a.site)))
             .cloned()
             .collect();
-        for chunk in update.chunks(48) {
-            out.frame(via, chunk.to_vec(), vec![], vec![]);
-        }
-        let mut wants = vec![];
-        for r in paths.iter_mut().filter(|r| {
-            r.via == via
-                && !r.complete()
-                && r.asked < now
-                && (local.contains_key(&r.ad.room) || r.demand > now)
-        }) {
-            wants.push(Page {
-                room: r.ad.room,
-                site: r.ad.site,
-                digest: r.ad.digest,
-                start: r.members.len() as u16,
-                members: vec![],
-            });
-            r.asked = now;
-            if wants.len() == 16 {
-                break;
-            }
-        }
-        if !wants.is_empty() {
-            out.frame(via, vec![], wants, vec![]);
+        for chunk in update.chunks(12) {
+            out.frame(via, chunk.to_vec(), vec![]);
         }
     }
-    update(db, &leases, &paths);
-    // Schedule just the earliest outstanding lease, page retry or queue drain.
+    update(db, &leases, &paths, node.site);
     let mut next = None;
     let mut deadline = |seconds: u32| {
         next = Some(
@@ -495,7 +372,7 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
         );
     };
     for a in &node.ads {
-        deadline(if a.count == 0 {
+        deadline(if a.ports.is_empty() {
             a.until
         } else {
             a.until.saturating_sub(18)
@@ -503,12 +380,6 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
     }
     for r in &paths {
         deadline(r.ad.until);
-        if !r.previous.is_empty() {
-            deadline(r.previous_until);
-        }
-        if !r.complete() && (local.contains_key(&r.ad.room) || r.demand > now) {
-            deadline(now + 1);
-        }
     }
     if !mail.is_empty() {
         wake(250)

@@ -1,15 +1,16 @@
 //! Public rooms over authenticated, node-local XIntro streams.
+mod graph;
 mod mesh;
 mod wire;
 #[psibase::service(name = "roomlink")]
 pub mod service {
-    use super::{mesh, wire::*};
+    use super::{graph, mesh, wire::*};
     use psibase::*;
     use psio::{from_pssz, to_pssz, PsszPack, PsszUnpack};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
-    const LIVE: &[u8] = &[7];
-    const VIEW: &[u8] = &[8];
+    const LIVE: &[u8] = &[10];
+    const LAYOUT: &[u8] = &[11];
     #[derive(Clone, PsszPack, PsszUnpack)]
     pub(super) struct Lease {
         pub(super) app: AccountNumber,
@@ -48,7 +49,7 @@ pub mod service {
         )
         .expect("schedule RoomLink");
     }
-    fn publish(handles: Vec<u64>, event: Roster) {
+    fn publish(handles: Vec<u64>, event: PeerUpdate) {
         if !handles.is_empty() {
             native::call(
                 get_service(),
@@ -65,27 +66,34 @@ pub mod service {
         packet.peer = from;
         publish(
             vec![l.handle],
-            Roster {
+            PeerUpdate {
                 id: 0,
-                members: vec![],
-                left: vec![],
-                inbox: vec![packet],
+                peers: vec![],
+                removed: vec![],
+                signals: vec![packet],
             },
         );
     }
-    #[derive(PsszPack, PsszUnpack)]
-    struct View {
-        app: AccountNumber,
-        room: String,
-        members: Vec<Member>,
+    fn view_key(id: u64) -> Vec<u8> {
+        psio::to_key(&(12u8, id))
     }
-    // Take each snapshot and its matching delta from one view. A subscriber
-    // joining mid-batch must never retain someone who also left mid-batch.
-    pub(super) fn update(db: &KvHandle, leases: &[Lease], paths: &[mesh::Route]) {
-        let old: Vec<View> = kv_get_bytes(db, VIEW)
-            .map(|v| from_pssz(&v).unwrap())
-            .unwrap_or_default();
-        let mut views = vec![];
+    fn view(db: &KvHandle, id: u64) -> Option<Vec<u64>> {
+        kv_get_bytes(db, &view_key(id)).and_then(|v| from_pssz(&v).ok())
+    }
+    pub(super) fn assigned(db: &KvHandle, id: u64, peer: u64) -> bool {
+        view(db, id).is_some_and(|v| v.contains(&peer))
+    }
+    pub(super) fn member_id(key: &[u8]) -> u64 {
+        u64::from_le_bytes(sha256(key)[..8].try_into().unwrap())
+    }
+    // Only local sockets have full membership records. Each view holds at
+    // most eight ids. On an unchanged renewal, do no per-subscriber work.
+    pub(super) fn update(db: &KvHandle, leases: &[Lease], paths: &[mesh::Route], site: u64) {
+        let digest = sha256(&to_pssz(&(leases.to_vec(), site, mesh::summary(paths))));
+        if kv_get_bytes(db, LAYOUT).is_some_and(|v| v == digest) {
+            return;
+        }
+        kv_put_bytes(db, LAYOUT, &digest);
         let mut rooms = BTreeMap::new();
         for l in leases {
             rooms
@@ -94,61 +102,42 @@ pub mod service {
                 .push(l);
         }
         for ((_, room), group) in rooms {
-            let app = group[0].app;
-            let prior = old.iter().find(|v| v.app == app && v.room == *room);
-            let mut members: Vec<Member> = group.iter().map(|l| l.member.clone()).collect();
-            mesh::extend(paths, app, room, &mut members);
-            members.sort_by_key(|m| m.id);
-            let prev = prior.map(|v| v.members.as_slice()).unwrap_or_default();
-            if members != prev {
-                let ids: BTreeSet<_> = members.iter().map(|m| m.id).collect();
-                let left = prev
-                    .iter()
-                    .filter(|m| !ids.contains(&m.id))
-                    .map(|m| m.id)
-                    .collect();
-                let added = members
-                    .iter()
-                    .filter(|m| {
-                        prev.binary_search_by_key(&m.id, |p| p.id)
-                            .map(|i| prev[i].key != m.key)
-                            .unwrap_or(true)
-                    })
-                    .cloned()
-                    .collect();
-                let mut existing = Vec::new();
-                for l in group {
-                    if prev.binary_search_by_key(&l.member.id, |m| m.id).is_ok() {
-                        existing.push(l.handle);
-                    } else {
-                        publish(
-                            vec![l.handle],
-                            Roster {
-                                id: l.member.id,
-                                members: members.clone(),
-                                left: vec![],
-                                inbox: vec![],
-                            },
-                        );
-                    }
+            let local = graph::local(group.len());
+            let mut edges = local
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|&i| group[i].member.clone())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            mesh::bridge(paths, site, group[0].app, room, &mut edges);
+            for (l, mut peers) in group.iter().zip(edges) {
+                let id = l.member.id;
+                peers.retain(|m| m.id != id);
+                peers.sort_by_key(|m| m.id);
+                peers.dedup_by_key(|m| m.id);
+                let ids: Vec<_> = peers.iter().map(|m| m.id).collect();
+                let old = view(db, id);
+                if old.as_ref() == Some(&ids) {
+                    continue;
                 }
+                let first = old.is_none();
+                let previous = old.unwrap_or_default();
+                peers.retain(|m| !previous.contains(&m.id));
+                let removed = previous.into_iter().filter(|n| !ids.contains(n)).collect();
+                kv_put_bytes(db, &view_key(id), &to_pssz(&ids));
                 publish(
-                    existing,
-                    Roster {
-                        id: 0,
-                        members: added,
-                        left,
-                        inbox: vec![],
+                    vec![l.handle],
+                    PeerUpdate {
+                        id: if first { id } else { 0 },
+                        peers,
+                        removed,
+                        signals: vec![],
                     },
                 );
             }
-            views.push(View {
-                app,
-                room: room.clone(),
-                members,
-            });
         }
-        kv_put_bytes(db, VIEW, &to_pssz(&views));
     }
     fn event(
         db: &KvHandle,
@@ -180,15 +169,8 @@ pub mod service {
                 {
                     return false;
                 }
-                let hash = sha256(&to_pssz(&(app, user, handle)));
-                let id = u64::from_le_bytes(hash[..8].try_into().unwrap()) | 1;
-                let mut members: Vec<Member> = leases
-                    .iter()
-                    .filter(|l| l.app == app && l.room == j.room)
-                    .map(|l| l.member.clone())
-                    .collect();
-                mesh::extend(&mesh::routes(db, now), app, &j.room, &mut members);
-                if members.len() >= 512 || members.iter().any(|m| m.id == id) {
+                let id = member_id(&j.key);
+                if id == 0 || leases.iter().any(|l| l.member.id == id) {
                     return false;
                 }
                 let member = Member { id, key: j.key };
@@ -214,6 +196,11 @@ pub mod service {
                 {
                     return false;
                 }
+                // An edge can be retired during gathering. Ignore late SDP
+                // without closing the active subscription.
+                if !assigned(db, me.member.id, s.peer) {
+                    return true;
+                }
                 if let Some(target) = leases
                     .iter()
                     .find(|l| l.app == app && l.room == me.room && l.member.id == s.peer)
@@ -234,7 +221,14 @@ pub mod service {
             }
             242 => {
                 if let Some(idx) = held {
-                    leases.swap_remove(idx);
+                    let old = &leases[idx];
+                    kv_remove_bytes(db, &view_key(old.member.id));
+                    let last = leases
+                        .iter()
+                        .rposition(|l| l.app == old.app && l.room == old.room)
+                        .unwrap();
+                    leases.swap(idx, last);
+                    leases.remove(last);
                     kv_put_bytes(db, LIVE, &to_pssz(&leases));
                     wake(60);
                 }

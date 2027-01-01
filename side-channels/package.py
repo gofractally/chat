@@ -9,7 +9,7 @@ import sys
 src, dest = map(Path, sys.argv[1:3])
 server = src / "server"
 service = "roomlink"
-meta = dict(name="ChatRoomLink", version="0.4.0", scope="local",
+meta = dict(name="ChatRoomLink", version="0.5.0", scope="local",
             description="Chat public room WebRTC introductions across nodes",
             depends=[], accounts=[service], services=[service], exports=[dict(name=service, service=service)])
 info = dict(flags=[], schema=json.loads((server / (service + ".schema.json")).read_bytes()))

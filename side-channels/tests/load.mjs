@@ -1,3 +1,4 @@
+import { chromium } from 'playwright'
 import { WebSocket } from 'ws'
 import { codecs } from './ws-codec.cjs'
 import http from 'node:http'
@@ -5,21 +6,36 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
-const { introCodec, join, signal, roster } = codecs
+const { introCodec } = codecs
 const sockets = process.argv.slice(2, 5)
 const domains = (process.env.QA_HOSTS || 'pitnet,pithub,pitwest').split(',')
 const dir = process.env.QA_USERS || 'users'
+const total = Number(process.env.SESSIONS || 500)
+const seconds = Number(process.env.SECONDS_PER_PHASE || 32)
+const external = Number(process.env.OBSERVE_SECONDS || 0)
+const room = process.env.QA_ROOM || 'm-2-12'
+const majority = process.env.PRODUCER_MAJORITY === '1' ? 0 : 2
+const site = (i) => (i % 10 < 8 ? majority : i % 10 === 8 ? 1 : 2 - majority)
 const members = [],
   failed = [],
-  received = new Set()
+  browsers = [],
+  pages = []
+let chain,
+  stopping = false
+if (
+  !Number.isInteger(total) ||
+  total < 10 ||
+  total > 500 ||
+  sockets.length !== 3
+)
+  throw Error(
+    'Expected 10..500 sessions, producer, relay and follower Unix socket paths',
+  )
 let countIn = 0,
   countOut = 0,
   bytesIn = 0,
   bytesOut = 0,
-  initial = 0,
-  deltas = 0,
-  signals = 0,
-  dup = 0
+  signals = 0
 function query(node, service, path, auth) {
   return new Promise((resolve, reject) => {
     const headers = { Host: service + '.' + domains[node] + '.localhost' }
@@ -57,91 +73,100 @@ async function client(n, node) {
       encodeURIComponent(ticket),
     { headers: { Host: 'x-intro.' + domains[node] + '.localhost' } },
   )
-  const c = {
-    sock,
-    n,
-    node,
-    ids: new Set(),
-    requests: 0,
-    connected: false,
-    own: 0n,
-    key: new Uint8Array([2, ...randomBytes(32)]),
-  }
+  const page = pages[n % pages.length]
+  const c = { sock, n, node, page, requests: 0 }
   members[n] = c
   c.send = (kind, data) => {
-    const msg = introCodec.pack({
+    const raw = introCodec.pack({
       send: {
         id: ++c.requests,
         to: 'roomlink',
-        app,
+        app: 'pit',
         kind,
         instance: '0000000000000001',
         data,
       },
     })
-    sock.send(msg)
+    sock.send(raw)
     countOut++
-    bytesOut += msg.length
+    bytesOut += raw.length
+    if (kind === 241) signals++
   }
   sock.on('error', () => failed.push('socket ' + n))
   sock.on('close', () => {
-    c.closed = true
+    if (!stopping) failed.push('early closure ' + n)
   })
+  let delivery = Promise.resolve()
   sock.on('message', (raw) => {
     try {
-      bytesIn += raw.length
       countIn++
+      bytesIn += raw.length
       const v = introCodec.unpack(new Uint8Array(raw))
       if (v.type === 'hello') {
         c.name = v.account
-        c.connected = true
-        c.send(240, join.encodeChecked({ room, key: c.key }))
+        delivery = delivery.then(() =>
+          page.evaluate((o) => window.qa.start(o), { i: n, chain, room }),
+        )
       } else if (v.type === 'result') {
-        if (v.status !== 'accepted') failed.push(n + ': ' + v.status)
+        if (v.status !== 'accepted') failed.push(n + ' ' + v.status)
       } else {
-        if (v.kind !== 243 || v.app !== app || v.from !== 'roomlink')
-          throw Error('stream routing')
-        const event = roster.decode(v.data)
-        if (event.id !== 0n) {
-          initial++
-          c.ids.clear()
-          c.own = event.id
-        } else if (event.left.length || event.members.length) deltas++
-        for (const id of event.left) c.ids.delete(id)
-        for (const m of event.members) c.ids.add(m.id)
-        for (const s of event.inbox) {
-          const i = Number(s.attempt)
-          if (!c.ids.has(s.peer) || i % 1000 !== c.n)
-            failed.push('wrong recipient')
-          if (received.has(i)) dup++
-          received.add(i)
-        }
+        if (v.kind !== 243 || v.app !== 'pit' || v.from !== 'roomlink')
+          throw Error('delivery routing')
+        const data = Buffer.from(v.data).toString('hex')
+        delivery = delivery.then(() =>
+          page.evaluate(([i, d]) => window.qa.deliver(i, d), [n, data]),
+        )
       }
-    } catch (e) {
-      failed.push(e.message.slice(0, 80))
+      delivery = delivery.catch(() => {
+        if (!stopping) failed.push('page delivery ' + n)
+      })
+    } catch {
+      failed.push('invalid packet ' + n)
     }
   })
-  return c
 }
-// Uses the real Home and psio codecs. No polling of discovery state.
-// The optional /channels observer samples heads and link counters only.
-const app = process.env.QA_APP || 'chatbench'
-const room = process.env.QA_ROOM || 'load-test'
-const total = Number(process.env.SESSIONS || 500)
-const seconds = Number(process.env.SECONDS_PER_PHASE || 32)
-const reverse = process.env.MAJORITY_AT_PRODUCER === '1'
-if (
-  !Number.isInteger(total) ||
-  total < 5 ||
-  total > 512 ||
-  sockets.length !== 3 ||
-  domains.length !== 3
-)
-  throw Error(
-    'expected three local sockets and 5..512 test sessions',
-  )
-const boundary = Math.ceil(total * 0.8)
-const site = (i) => (i < boundary !== reverse ? 2 : 0)
+const base = 'http://127.0.0.1:4791/'
+async function launch() {
+  const groups = Math.ceil(total / 25)
+  for (let i = 0; i < groups; i++) {
+    if (i % 2 === 0)
+      browsers.push(
+        await chromium.launch({
+          channel: 'chrome',
+          headless: true,
+          args: [
+            '--disable-background-timer-throttling',
+            '--disable-renderer-backgrounding',
+          ],
+        }),
+      )
+    const p = await browsers.at(-1).newPage()
+    pages.push(p)
+    p.on('pageerror', (e) => failed.push(e.message.slice(0, 100)))
+    await p.route('**/*', (r) => {
+      const url = r.request().url()
+      if (url === base)
+        return r.fulfill({
+          contentType: 'text/html',
+          body: '<body><script src="/page.js"></script></body>',
+        })
+      for (const f of ['page.js', 'judge.wasm'])
+        if (url === base + f)
+          return r.fulfill({
+            path: f,
+            contentType: f.endsWith('wasm')
+              ? 'application/wasm'
+              : 'application/javascript',
+          })
+      return r.abort()
+    })
+    await p.exposeFunction('toIntro', (i, kind, h) => {
+      const c = members[i]
+      if (!stopping && c?.page === p) c.send(kind, Buffer.from(h, 'hex'))
+    })
+    await p.goto(base)
+  }
+}
 const start = performance.now()
 const now = () => performance.now() - start
 const report = (event, data) =>
@@ -159,26 +184,63 @@ const counters = () => ({
   countOut,
   bytesIn,
   bytesOut,
-  initial,
-  deltas,
   signals,
-  read: received.size,
-  dup,
   errors: failed.length,
 })
 const subtract = (after, before) =>
   Object.fromEntries(Object.keys(after).map((k) => [k, after[k] - before[k]]))
-const rosterStats = () => ({
-  sessions: members.filter((c) => c.connected && !c.closed).length,
-  accounts: new Set(members.map((c) => c.name)).size,
-  snapshots: members.filter((c) => c.own).length,
-  full: members.filter((c) => c.ids.size === total && c.ids.has(c.own)).length,
-  sizes: stats(members.map((c) => c.ids.size)),
-  errors: failed.length,
-  sample: failed.slice(0, 2),
-})
+async function graph() {
+  const rows = await Promise.all(
+    pages.map((p) => p.evaluate(() => window.qa.stats())),
+  )
+  const peers = rows.flatMap((p) => p.peers)
+  const ids = new Map(peers.filter((s) => s.id).map((s) => [s.id, s]))
+  const seen = new Set(ids.size ? [ids.keys().next().value] : [])
+  let edges = 0,
+    cross = 0,
+    missing = 0
+  for (const id of seen) {
+    const peer = ids.get(id)
+    for (const next of peer.links) {
+      const other = ids.get(next)
+      if (!other || !other.links.includes(id)) {
+        missing++
+        continue
+      }
+      seen.add(next)
+      if (id < next) {
+        edges++
+        if (site(peer.i) !== site(other.i)) cross++
+      }
+    }
+  }
+  const frames = {}
+  for (const r of rows)
+    for (const [k, v] of Object.entries(r.frames))
+      frames[k] = (frames[k] || 0) + v
+  return {
+    peers: peers.length,
+    identities: ids.size,
+    accounts: new Set(members.filter((c) => c.name).map((c) => c.name)).size,
+    connected: peers.filter((p) => p.links.length > 0).length,
+    component: seen.size,
+    edges,
+    cross,
+    missing,
+    degree: stats(peers.map((p) => p.links.length)),
+    minDegree: Math.min(...peers.map((p) => p.links.length)),
+    maxAssigned: Math.max(...peers.map((p) => p.max)),
+    pending: peers.reduce(
+      (a, p) => a + Math.max(0, p.assigned - p.links.length),
+      0,
+    ),
+    frames,
+    issues: [...failed, ...peers.flatMap((p) => p.errors)].slice(0, 4),
+  }
+}
 async function phase(name, span, work = async () => {}) {
   const before = counters()
+  const old = members.length ? await graph() : undefined
   const heads = [new Map(), new Map(), new Map()],
     links = [{}, {}, {}]
   const go = now(),
@@ -189,6 +251,11 @@ async function phase(name, span, work = async () => {}) {
       const at = now()
       if (body.length !== (n === 1 ? 2 : 1)) throw Error('topology changed')
       const h = Number(head['psibase-block'])
+      if (
+        !Number.isInteger(h) ||
+        !/^[0-9a-f]{64}$/i.test(head['psibase-block-id'])
+      )
+        throw Error('missing chain headers')
       if (!heads[n].has(h))
         heads[n].set(h, { id: head['psibase-block-id'], at })
       for (const row of body) {
@@ -215,6 +282,7 @@ async function phase(name, span, work = async () => {}) {
     stats(common.slice(1).map((h) => a.get(h).at - heads[0].get(h).at)),
   )
   const last = common.at(-1)
+  const current = members.length ? await graph() : undefined
   report(name, {
     seconds: span / 1000,
     first: common[0],
@@ -224,96 +292,161 @@ async function phase(name, span, work = async () => {}) {
     lag,
     links: links.map((n) => Object.values(n).map((x) => x.delta)),
     frames: subtract(counters(), before),
-    rosters: members.length ? rosterStats() : undefined,
+    graph: current,
+    rtc: current
+      ? subtract(
+          current.frames,
+          old?.frames || { sent: 0, live: 0, bytes: 0, repaired: 0 },
+        )
+      : undefined,
   })
   if (common.length < 2 || bad.length || last - common[0] + 1 !== common.length)
     throw Error('block divergence or missing heads')
 }
-async function main() {
-  if (seconds) await phase('quiet', seconds * 1000)
-  const begin = now()
-  for (let i = 0; i < total; i += 5) {
-    await Promise.all(
-      Array.from({ length: Math.min(5, total - i) }, (_, j) =>
-        client(i + j, site(i + j)),
-      ),
-    )
-    await sleep(65)
+async function collect() {
+  return (
+    await Promise.all(pages.map((p) => p.evaluate(() => window.qa.collect())))
+  ).flat()
+}
+const probes = []
+async function emit(i) {
+  const body = randomBytes(210).toString('hex')
+  const source = members[i]
+  const r = await source.page.evaluate((v) => window.qa.emit(v), { i, body })
+  if (!r.links) throw Error('publisher disconnected')
+  probes.push({ i, body, at: r.at })
+}
+async function result() {
+  const events = await collect()
+  const all = [],
+    remote = [],
+    coverage = [],
+    summaries = []
+  let duplicates = 0
+  for (const { i, body, at } of probes) {
+    const lat = []
+    for (const [n, log] of events) {
+      if (n === i) continue
+      const matches = log.filter((e) => e.body === body)
+      if (!matches.length) continue
+      duplicates += matches.length - 1
+      const dt = matches[0].time - at
+      lat.push(dt)
+      all.push(dt)
+      if (site(i) !== site(n)) remote.push(dt)
+    }
+    coverage.push(lat.length)
+    summaries.push({ source: i, received: lat.length, latency: stats(lat) })
   }
-  let next = 0
-  while (now() - begin < 45000 && rosterStats().full !== total) {
-    if (next++ % 50 === 0) report('joining', rosterStats())
-    await sleep(100)
-  }
-  report('joined', {
-    ...rosterStats(),
-    ...counters(),
-    joinMs: Math.round(now() - begin),
-    majority: domains[site(0)],
+  report('delivery', {
+    probes: probes.length,
+    expected: probes.length * (total - 1),
+    received: all.length,
+    duplicates,
+    minimum: Math.min(...coverage),
+    latency: stats(all),
+    remote: stats(remote),
+    summaries,
   })
-  if (
-    rosterStats().full !== total ||
-    initial !== total ||
-    new Set(members.map((c) => c.name)).size !== total ||
-    !members.every((c) => members.every((t) => c.ids.has(t.own)))
-  )
-    throw Error('roster incomplete')
-  if (seconds) {
-    await phase('idle', seconds * 1000)
-    await phase('signaling', seconds * 1000, async (go) => {
-      const duration = seconds * 1000 - 8000
-      for (let i = 0; i < duration / 100; i++) {
-        await sleep(Math.max(0, go + 4000 + i * 100 - now()))
-        const a = members[i % boundary],
-          b = members[boundary + (i % (total - boundary))]
-        for (const [from, to] of [
-          [a, b],
-          [b, a],
-        ]) {
-          signals++
-          from.send(
-            241,
-            signal.encodeChecked({
-              peer: to.own,
-              attempt: BigInt(signals * 1000 + to.n),
-              answer: from === b,
-              description: 'v=0\r\n' + 'x'.repeat(1995),
-            }),
-          )
-        }
+  if (!probes.length || duplicates || Math.min(...coverage) !== total - 1)
+    throw Error('delivery incomplete')
+}
+async function main() {
+  chain = (await query(0, 'pit', '/common/chainid')).body.toLowerCase()
+  await launch()
+  report('launched', {
+    groups: pages.length,
+    chrome: browsers.length,
+    total,
+    room,
+    sites: [0, 1, 2].map(
+      (n) =>
+        Array.from({ length: total }, (_, i) => i).filter((i) => site(i) === n)
+          .length,
+    ),
+  })
+  if (seconds) await phase('quiet', seconds * 1000)
+  if (process.env.CONTROL_ONLY === '1') return
+  async function establish() {
+    const begin = now()
+    for (let i = 0; i < total; i += 5) {
+      await Promise.all(
+        Array.from({ length: Math.min(5, total - i) }, (_, j) =>
+          client(i + j, site(i + j)),
+        ),
+      )
+      await sleep(Number(process.env.JOIN_MS || 145))
+    }
+    let last
+    for (let i = 0; i < 140; i++) {
+      last = await graph()
+      if (i % 8 === 0) report('connecting', last)
+      if (last.component === total && !last.pending && !last.missing) break
+      if (failed.length > 15) break
+      await sleep(500)
+    }
+    report('connected', {
+      ...last,
+      joinMs: Math.round(now() - begin),
+      ...counters(),
+    })
+    if (
+      last.pending ||
+      last.missing ||
+      last.component !== total ||
+      last.maxAssigned > 8 ||
+      last.accounts !== total ||
+      last.identities !== total ||
+      failed.length
+    )
+      throw Error('incomplete graph')
+  }
+  if (seconds) await phase('joining', seconds * 1000, establish)
+  else await establish()
+  if (seconds) await phase('idle', seconds * 1000)
+  const run = async (go) => {
+    const n = seconds ? (seconds - 8) * 2 : 3
+    for (let j = 0; j < n; j++) {
+      await sleep(Math.max(0, go + (seconds ? 4000 : 0) + j * 500 - now()))
+      await emit((j * 37 + 9) % total)
+    }
+  }
+  if (!external) {
+    if (seconds) await phase('active', seconds * 1000, run)
+    else {
+      await run(now())
+      await sleep(4200)
+    }
+    await result()
+  }
+  if (external) {
+    report('observing', { seconds: external })
+    await phase('browser', external * 1000)
+    const events = await collect()
+    const messages = new Map()
+    for (const [i, log] of events)
+      for (const item of log) {
+        if (!messages.has(item.body)) messages.set(item.body, new Map())
+        messages.get(item.body).set(i, item.time)
       }
+    report('application', {
+      quotes: [...messages.values()].map((m) => ({
+        peers: m.size,
+        observed: stats([...m.values()]),
+        first: Math.min(...m.values()),
+        last: Math.max(...m.values()),
+      })),
     })
   }
-  const gone = members.at(-1)
-  gone.sock.close()
-  const started = now()
-  while (
-    members.slice(0, -1).some((c) => c.ids.has(gone.own)) &&
-    now() - started < 12000
-  )
-    await sleep(20)
-  report('disconnect', {
-    removed: members.filter((c) => !c.ids.has(gone.own)).length,
-    delay: Math.round(now() - started),
-    ...counters(),
-  })
-  if (
-    members.slice(0, -1).some((c) => c.closed || c.ids.size !== total - 1) ||
-    failed.length ||
-    received.size !== signals ||
-    dup ||
-    members.slice(0, -1).some((c) => c.ids.has(gone.own))
-  )
-    throw Error('incomplete delivery')
+  if (failed.length) throw Error('transport failures')
 }
 try {
   await main()
 } catch (e) {
-  console.error(e.message.slice(0, 110))
+  console.error(e.message.slice(0, 140))
   process.exitCode = 1
 } finally {
-  for (const c of members) if (c && !c.closed) c.sock.close()
-  setTimeout(() => {
-    for (const c of members) if (c && !c.closed) c.sock.terminate()
-  }, 3000).unref()
+  stopping = true
+  for (const c of members) if (c) c.sock.close()
+  await Promise.all(browsers.map((b) => b.close()))
 }
