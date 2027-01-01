@@ -93,15 +93,16 @@ def phase(load):
         w.join()
     after=list(map(count,range(3)))
     keys=sorted(set.intersection(*map(set,heads)))
-    assert len(keys)>2 and keys==list(range(keys[0],keys[-1]+1))
+    assert len(keys)>2
+    missed=sorted(set(range(keys[0],keys[-1]+1))-set(keys))
     assert all(len({x[h][0] for x in heads})==1 for h in keys)
-    result={"majority":nodes[2 if reverse else 0],"load":load,"seconds":duration,"heights":[keys[0],keys[-1]],"common_advances":len(keys)-1,
+    result={"majority":nodes[2 if reverse else 0],"load":load,"seconds":duration,"heights":[keys[0],keys[-1]],"common_advances":len(keys)-1, "missing_samples": missed,
             "errors":len(errors),"example":errors[:1],"nodes":{}}
     for n,name in enumerate(nodes):
         a=heads[n]
         observed=[1000*(a[h][1]-heads[0][h][1]) for h in keys[1:]]
         r={"lag_ms":stats(observed),
-           "interval_ms":stats([1000*(a[h][1]-a[h-1][1]) for h in keys[1:]]),
+           "interval_ms":stats([1000*(a[h][1]-a[h-1][1]) for h in keys[1:] if h-1 in a]),
            "channel_tx_rx_drops":{k:[b-a for a,b in zip(before[n][k],v)] for k,v in after[n].items()}}
         if polls[n]:
             r.update(polls=len(polls[n]),poll_ms=stats([x[2] for x in polls[n]]),
@@ -111,6 +112,7 @@ def phase(load):
                      first_full_s=next((round(t,2) for t,m,*_ in polls[n] if m==500),None))
         result["nodes"][name]=r
     print(json.dumps(result),flush=True)
+    assert not missed, 'Sample gap. Compare accepted block logs on the two followers.'
     assert not errors
     if load:
         assert all(result['nodes'][nodes[n]]['last_ten_min_members']==500 for n in (0,2))
