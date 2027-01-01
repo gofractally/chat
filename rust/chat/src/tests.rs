@@ -1827,14 +1827,17 @@ fn what_a_client_asks_is_answered_as_the_files_say(chain: psibase::Chain) -> Out
 /// as many mails as a page has at the most and says that there is
 /// another; what the file says is asked next (the text the plugin writes
 /// from the end cursor it read) is answered with the one mail left.
+/// AND A PAGE OF EXACTLY THE MOST: before the 51st mail is sent, the
+/// same text is answered with the file's fifty and their end, and the
+/// word that there is NO other.
 #[psibase::test_case(packages("Chat"))]
 fn a_full_page_and_the_page_after_its_cursor_are_answered_as_the_file_says(
     chain: psibase::Chain,
 ) -> Outcome {
     let [alice, bob, ..] = people(&chain)?;
-    // THE STATE the file names: the first 51 mails of the chain are bob's, all from alice, ten bytes each.
+    // THE FIRST 50 MAILS of the chain are bob's, all from alice, ten bytes each.
     let mut sent = vec![];
-    for n in 1..=51u64 {
+    for n in 1..=50u64 {
         sent.push(now(&chain));
         let body = format!("sealed {n:03}");
         assert_eq!(send(&chain, alice, &[bob], 0, body.as_bytes())?, n);
@@ -1850,6 +1853,14 @@ fn a_full_page_and_the_page_after_its_cursor_are_answered_as_the_file_says(
     for (mail, sent) in mails.iter_mut().zip(&sent) {
         sent_at(&mut mail["node"], *sent);
     }
+    // EXACTLY AS MANY AS A PAGE HAS AT THE MOST, AND NONE AFTER THEM: the file's fifty and their end, with
+    // the word that there is NO other.
+    let mut most = said.clone();
+    most["data"]["inbox"]["pageInfo"]["hasNextPage"] = false.into();
+    assert_eq!(ask(&chain, Some(bob), &query), most, "a page of exactly the most");
+    // THE 51ST: the state the file names.
+    sent.push(now(&chain));
+    assert_eq!(send(&chain, alice, &[bob], 0, b"sealed 051")?, 51);
     assert_eq!(ask(&chain, Some(bob), &query), said, "inbox-full.json");
     let (query, mut said) = next(file);
     sent_at(&mut said["data"]["inbox"]["edges"][0]["node"], sent[50]);

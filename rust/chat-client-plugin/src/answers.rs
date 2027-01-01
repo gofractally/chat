@@ -12,8 +12,9 @@
 //! nor the query service is built from this module, and no manifest of
 //! theirs, of `chat-wire` or of `chat-core` names `serde_json` among
 //! its dependencies, but the service's for its tests. (The platform's
-//! own crates bring it into those builds; no source of the four calls
-//! it but the service's tests.) THAT THE SERVICE ANSWERS
+//! own crates bring it into the build of each of the four, `psio`
+//! into every one; no source of the four calls it but the service's
+//! tests.) THAT THE SERVICE ANSWERS
 //! WHAT IS READ HERE IS HELD BY FILES (`rust/chat-wire/vectors`, test
 //! data and no code): each holds one text of this module and the answer
 //! that the query service gives to it for a small state the file names.
@@ -412,6 +413,22 @@ mod vectors {
         let all: Vec<MailRow> = first.mails.into_iter().chain(second.mails).collect();
         let sealed = |id: u64| mail_row(id, "alice", format!("sealed {id:03}").as_bytes());
         assert_eq!(all, (1..=51).map(sealed).collect::<Vec<MailRow>>());
+    }
+
+    /// A PAGE OF EXACTLY THE MOST, AND NO MAIL AFTER IT: the file's
+    /// fifty and their end, with the word that there is NO other. (The
+    /// service's tests hold the query service to that answer while the
+    /// file's 51st mail is not yet sent.) THE WORD IS READ, NOT THE
+    /// COUNT: the page is the last, though it is full.
+    #[test]
+    fn a_page_of_exactly_the_most_with_the_word_that_there_is_no_other_is_the_last() {
+        let file = include_str!("../../chat-wire/vectors/inbox-full.json");
+        let file: Value = serde_json::from_str(file).expect("a vector file is JSON");
+        let mut answer = file["answer"].clone();
+        answer["data"]["inbox"]["pageInfo"]["hasNextPage"] = false.into();
+        let page = read_inbox(&serde_json::to_vec(&answer).unwrap()).unwrap();
+        assert_eq!((page.mails.len(), page.more), (INBOX_PAGE as usize, false));
+        assert_eq!(page.end, Some("0000000000000032".into()));
     }
 
     #[test]

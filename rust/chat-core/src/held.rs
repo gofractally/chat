@@ -353,17 +353,7 @@
 //! made of it, and the asks made of it are counted (above): the caller
 //! keeps no count of its own. (What does not pack as an answer of the
 //! wire is no answer, and nothing of it is taken either.) What waits
-//! is forgotten when its peer leaves or comes. (For the caller that
-//! links devices, WHAT THE CHECKS WALK OF THIS AND WHAT THEY DO NOT.
-//! That a second answer is taken of nothing: for the request, an ask
-//! for a gap or by ids, a peer's own ask for the lines since and for
-//! what was asked in vain, and the asks of a round of notes; NOT for a
-//! peer's own ask for what lies lower once it brought nothing to ask
-//! on from. That no other answer is judged WHILE ONE WAITS for a
-//! writer: for the request and an ask for a gap or by ids; NOT for a
-//! peer's own asks, which the same lines decide. A link that can hand
-//! one answer in twice is to be tried with those before it is relied
-//! on.) IN THEIR TURN are the
+//! is forgotten when its peer leaves or comes. IN THEIR TURN are the
 //! lines inside
 //! a range that does not begin under the floor (an answer gives a range
 //! from its newest end) that were not asked for by their ids, and of a
@@ -2392,7 +2382,14 @@ impl HeldRoom {
     /// time at which one of them is asked again, which is one window
     /// after its window began ([`HeldRoom::again`] reads the same, and a
     /// clock that went back as it does). None: one of them may be asked
-    /// now, or there is none.
+    /// now, or there is none. AFTER A CLOCK WENT BACK (it shows a time
+    /// before the window began) THE TIME TOLD IS NOT KEPT: nothing is
+    /// written here, so each reading counts the window from its own
+    /// `now_ms`, until [`HeldRoom::again`] is called, which writes
+    /// where the window begins. From then on the time told is a window
+    /// after THAT call. So the time first told may pass with nobody
+    /// asked; while the clock runs on from a reading, the peer is
+    /// asked no earlier than that reading told.
     fn again_ms(&self, peers: u32, now_ms: u64) -> Option<u64> {
         let mut earliest: Option<u64> = None;
         for from in 0..peers.min(ROOM_ASK_PEERS) {
