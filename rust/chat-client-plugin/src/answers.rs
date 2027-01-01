@@ -12,8 +12,9 @@
 //! nor the query service is built from this module, and no manifest of
 //! theirs, of `chat-wire` or of `chat-core` names `serde_json` among
 //! its dependencies, but the service's for its tests. (The platform's
-//! own crates bring it into those builds; no source of the four calls
-//! it but the service's tests.) THAT THE SERVICE ANSWERS
+//! own crates bring it into the build of each of the four, `psio`
+//! into every one; no source of the four calls it but the service's
+//! tests.) THAT THE SERVICE ANSWERS
 //! WHAT IS READ HERE IS HELD BY FILES (`rust/chat-wire/vectors`, test
 //! data and no code): each holds one text of this module and the answer
 //! that the query service gives to it for a small state the file names.

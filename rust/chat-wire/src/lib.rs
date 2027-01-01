@@ -13,10 +13,11 @@
 //! service depend, not theirs, and not `chat-core`'s (the service's
 //! names it for its tests alone), and no source of the four calls it
 //! but those tests. That is not to say that it is in no build, nor
-//! that no JSON text is made here: the platform's own crates bring it
-//! into the builds of the service and of the query service (`psibase`
-//! and `psio` among them), and the records derive psio's text of their
-//! type (`JsonText`) beside their packing.
+//! that no JSON text is made here. IT IS IN THE BUILD OF EACH OF THE
+//! FOUR: `psio` names it, and each of the four names `psio`; into the
+//! builds of the service and of the query service other crates of the
+//! platform bring it as well (`psibase` among them). And the records
+//! derive psio's text of their type (`JsonText`) beside their packing.
 //! `vectors`, beside `src`, is TEST DATA AND NO CODE: files of what a
 //! client asks Chat's query service and what it is answered, for one
 //! small state that each file names. The service's tests hold the query
