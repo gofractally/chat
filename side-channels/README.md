@@ -49,6 +49,10 @@ Both paths can reject late data, unwanted repairs and known IDs before doing sig
 
 The checked-in Wasm is built with the core pinned by this branch. Set `work` to 1–8 leading zero bits for a bounded test policy. The host supplies `start(block?)`, returning the latest final block for publication or that exact final block for verification as `{ block, id: Uint8Array(32), madeMs }`. An unavailable anchor prevents publishing and acceptance. The host mines in batches of eight tries with a yield between batches and rechecks access before relay. Chat core checks work for live and history traffic. Zero disables work. Effort is local. The default for a positive floor is fixed until the host changes it. The page host is a testing boundary. An installed host must own both credentials and caller authentication.
 
+## Public streams with application authentication
+
+Use [application admission](PUBLIC.md#application-admission) for payloads that already carry verifiable authority and time bounds. Chat enforces local delivery and rate limits on the identity returned by the host's callback. This path skips the Chat signing and work judge. Managed rooms and ordinary signed channels retain their original validation.
+
 ## Adaptive work
 
 For worked channels the scope commits to the anchored format (public v5 or managed v3). The numeric floor, cap, target, current effort and neighbor hints are excluded. An unworked channel retains its original scope (public v4 or managed v2). Migrate all worked clients together. No judge or discovery service rebuild is needed.

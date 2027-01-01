@@ -37,6 +37,7 @@ async function line(t, options = {}) {
       chain: 'demo',
       identity: p.identity,
       openGossip: true,
+      admit: options.admission?.[i] ?? options.admit,
       priority: options.priorities?.[i],
       member: (id) => {
         const j = peers.findIndex((q) => q.id === id)
@@ -557,4 +558,114 @@ test('a new local floor keeps the same scope and cannot reset the author quota',
   assert.equal(handle.workStatus().bits, 4)
   assert.equal(handle.read(id).bytes[0], 2)
   await assert.rejects(handle.publish(Uint8Array.of(3)), /rate limit/)
+})
+
+function exampleAdmission(bytes, { available }) {
+  const issuedAt = 100000 + bytes[0] * 1000
+  if (bytes[0] === 255 || !available('writer', issuedAt)) return
+  return {
+    identity: 'writer',
+    issuedAt,
+    expires: issuedAt + 12000,
+    every: 3000,
+  }
+}
+test('a public app payload is scoped, verified at each hop and relayed without a Chat key or signature', async (t) => {
+  const calls = [0, 0, 0]
+  const [a, b, c, step] = await advance(t, {
+    admission: calls.map((_, i) => (data, ctx) => {
+      calls[i]++
+      const r = exampleAdmission(data, ctx)
+      data.fill(255)
+      return r
+    }),
+  })
+  const signature = t.mock.method(crypto.subtle, 'verify')
+  const payload = Uint8Array.of(0, 2, 3)
+  const publication = a.handle.publish(payload)
+  payload.fill(5)
+  const id = await publication
+  assert.equal(a.handle.read(id).local, true)
+  for (const [from, to] of [
+    [a, b],
+    [b, c],
+  ]) {
+    const frame = ask(from, to, step)
+    assert.equal(frame.length, 38 + 2 + 16 + 3)
+    assert.equal(unpack(frame), undefined)
+    assert.equal(unpack(frame, false, true).replies[0].id, id)
+    to.host.receive(from.id, frame)
+    frame.fill(0)
+    await eventually(() => to.handle.read(id))
+    assert.deepEqual(to.handle.read(id), {
+      author: 'writer',
+      local: false,
+      bytes: Uint8Array.of(0, 2, 3),
+      expires: 112000,
+    })
+  }
+  assert.deepEqual(calls, [1, 1, 1])
+  assert.equal(signature.mock.callCount(), 0)
+  step(12000)
+  assert.equal(c.handle.read(id), undefined)
+})
+test('app rejection, altered content IDs, replay and concurrent decisions cannot spend a second author quota', async (t) => {
+  const [a, b, , step] = await advance(t, { admit: exampleAdmission })
+  await assert.rejects(a.handle.publish(Uint8Array.of(255)))
+  const p = await a.handle.publish(Uint8Array.of(0, 5))
+  const data = ask(a, b, step)
+  data[data.length - 1] ^= 1
+  b.host.receive(a.id, data)
+  await pause(10)
+  assert.equal(b.handle.read(p), undefined)
+  const settled = await Promise.allSettled([
+    b.handle.publish(Uint8Array.of(0, 5)),
+    b.handle.publish(Uint8Array.of(0, 6)),
+  ])
+  assert.equal(settled.filter((x) => x.status === 'fulfilled').length, 1)
+  step(1600)
+  await assert.rejects(b.handle.publish(Uint8Array.of(2, 4)), /rate limit/)
+  step(1500)
+  await assert.rejects(b.handle.publish(Uint8Array.of(0, 9)))
+  await b.handle.publish(Uint8Array.of(3, 7))
+  assert.equal((await b.handle.snapshot()).events.length, 2)
+})
+test('application format is isolated from other scopes, incomplete policies and cancelled async work', async (t) => {
+  const [a, b] = await line(t, { admission: [exampleAdmission] })
+  assert.notDeepEqual(a.host.routes(b.id), b.host.routes(a.id))
+  await assert.rejects(
+    line(t, {
+      admit: exampleAdmission,
+      policy: { work: 1, start: () => null },
+    }),
+    /cannot use Chat work/,
+  )
+  for (const answer of [
+    { every: 1 },
+    { identity: '' },
+    { expires: 119000 },
+    { issuedAt: 999999 },
+    { expires: 99000 },
+  ]) {
+    const [x] = await line(t, {
+      admit: async () => ({
+        identity: 'w',
+        issuedAt: 100000,
+        expires: 114000,
+        ...answer,
+      }),
+      now: () => 100000,
+    })
+    await assert.rejects(x.handle.publish(Uint8Array.of(1)))
+  }
+  let current = true
+  const [y] = await line(t, {
+    now: () => 100000,
+    admit: async (d, c) => {
+      current = false
+      return exampleAdmission(d, c)
+    },
+  })
+  await assert.rejects(y.handle.publish(Uint8Array.of(1), 10000, () => current))
+  assert.equal((await y.handle.snapshot()).events.length, 0)
 })

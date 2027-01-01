@@ -19,7 +19,7 @@ Enable [XIntro and XPeers](FEDERATION.md) on each serving node. XPeers supplies 
 
 ## App integration
 
-- Create one publicRoom per market or other public topic. Both sides must select the same chain, room, protocol owner, protocol name, major version, policy revision and whether work is required. Local difficulty and tuning may differ. Close the handle on a room or account change. Each participant needs only a disposable signing key to verify the outer Chat stream. A calling app must verify its own payload and determine the account entitled to make a statement.
+- Create one publicRoom per market or other public topic. Both sides must select the same chain, room, protocol owner, protocol name, major version, policy revision and admission format. Local difficulty and tuning may differ. Close the handle on a room or account change. Each participant needs only a disposable signing key to verify the outer Chat stream. A calling app must verify its own payload and determine the account entitled to make a statement.
 - Provide `codec.open(Join)` and `codec.signal(Signal)` returning promises of binary PSSZ bytes, and `codec.read(bytes)` returning a promise of `PeerUpdate`. Use [the wire types](discovery/rust/roomlink/src/wire.rs). Preserve the full u64 identifiers. Keep the private signing key in the browser.
 - A nonzero `id` establishes your session. `peers` and `removed` update your direct edges only. `signals` carries addressed SDP. Each browser receives up to eight assignments. `update` reports `joined`, the current number of assigned edges and the number of open WebRTC channels as `assigned` and `peers`. No field represents room population.
 - Embed `work.mjs` and `pull.mjs` alongside `codec.mjs`, `host.mjs`, `webrtc.mjs` and `public.mjs`. Deploy matching public clients together. Ordinary public streams keep their v4 scope. Worked public streams use v5 and require updated clients. The ChatRoomLink node service, XIntro and XPeers do not change.
@@ -30,6 +30,34 @@ Enable [XIntro and XPeers](FEDERATION.md) on each serving node. XPeers supplies 
 ## Receiver options
 
 See [verification and freshness](README.md#signature-verification-in-a-browser) for the native P-256 verifier and WASM fallback. The local `minRemainingMs` policy is optional. Use it for replaceable data where a missed old update is preferable to a growing backlog. Old, busy and evicted events are counted locally. Normal room messages keep the existing policy unless their host opts in.
+
+## Application admission
+
+A public app may authenticate its own binary messages. Supply an asynchronous `admit` function when opening `publicRoom`. Both publication and receipt follow the same checks. Ordinary rooms keep the signed Chat path. This option is incompatible with Chat work and managed channels.
+
+```js
+async function admit(bytes, { ref, available, now }) {
+  const claim = decode(bytes)
+  if (!claim || claim.expires <= now || !matchesTopic(claim, ref)) return
+  const identity = canonicalIdentity(claim)
+  if (!available(identity, claim.issuedAt)) return
+  if (!(await verifyWithTrustedKey(claim, bytes))) return
+  return {
+    identity,
+    issuedAt: claim.issuedAt,
+    expires: claim.expires,
+    every: 1000,
+  }
+}
+```
+
+The application provides the decoding, topic checks, canonical identity and authority verification in this example. Authentication must cover the content, time bounds and intended application context. A room ID or peer-provided key cannot establish an account. A routing token still identifies each WebRTC session to RoomLink. It has no signing role. This mode requires no Chat judge module.
+
+* Return a nonempty identity string of at most 128 code units. Absolute times are safe integers in Unix milliseconds. Issuance must increase strictly for each identity. Chat allows at most two seconds of future skew. Expiration must follow issuance within the channel TTL. The remaining-time reserve applies as usual. Applications permitting independent simultaneous messages should batch them or use distinct authorized identities.
+* Optional `every` sets the minimum interval in milliseconds after acceptance, bounded below by the host policy and above by one hour. The interval belongs to the verified identity across all neighbors of this local stream. Local state is lost on room teardown. It is neither consensus nor a network-wide quota.
+* `available(identity, issuedAt)` is a read-only precheck. It cannot reserve quota or establish authenticity. Rejection, exceptions, stale work, withdrawal and lost membership prevent publication. Chat rechecks the request, time, local access, aggregate capacity and identity immediately before committing the rate and timestamp. The attempt budget still bounds unsuccessful work. An application must also bound its own external lookups and verification work.
+* `receive(bytes, identity, expires)` receives the admitted application identity. Local publications are suppressed by origin. The independent `priority` function only sees accepted bytes. Each relay verifies the message itself. The callback receives a snapshot separate from the forwarding buffer.
+* This format uses a distinct `chat/channel/open/app/v1` scope. The full message ID is the first 16 bytes of SHA-256 over the 32-byte scope followed by the exact application payload. The normal 8-byte hints and bulk requests are unchanged. An application reply is a little-endian u16 payload length, full ID and payload. It carries no Chat public key, outer signature, parents or work proof. The receiver checks the requested ID and recomputes it before calling the app.
 
 ## Local proof of work
 
@@ -87,7 +115,8 @@ Public v4 short IDs are unsigned big-endian 64-bit integers in the JavaScript co
 | Kind and scope | One byte equal to 5, followed by 32 bytes of channel scope |
 | Counts | Four u8 counts for short offers, full offers, short requests and full requests. Byte 37 is the reply count in v4. In anchored v5 its low five bits count replies and the high three encode floor minus one |
 | Inventory and requests | Four arrays of raw IDs in count order, 8 or 16 bytes per ID |
-| Each reply | Two-byte little-endian line length, 16-byte ID, 33-byte compressed public key and the signed line |
+| Signed Chat reply | Two-byte little-endian line length, 16-byte ID, 33-byte compressed public key and the signed line |
+| Application reply | Two-byte little-endian payload length, 16-byte ID and original application bytes |
 
 Each packet is at most 12 KiB, with at most 32 announcements, 32 requests and 16 replies. A reply may only be requested using a hint previously sent to that peer. The carrier pauses an edge before its buffered data plus the next packet exceeds 24 KiB. WebRTC's low-water event resumes it at 8 KiB. Each edge retains at most 64 queued announcements and 64 replies, evicting expired messages first, then the lowest priority and oldest within a tie. Expired and evicted bodies are checked again before sending. Bytes already inside WebRTC cannot be reprioritized.
 
