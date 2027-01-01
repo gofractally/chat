@@ -223,7 +223,7 @@ async function graph() {
     identities: ids.size,
     webcrypto: peers.filter((p) => p.verifier === 'webcrypto').length,
     drops: Object.fromEntries(
-      ['stale', 'busy', 'evicted'].map((key) => [
+      ['stale', 'busy', 'evicted', 'queue', 'backpressure'].map((key) => [
         key,
         peers.reduce((a, p) => a + (p.drops[key] || 0), 0),
       ]),

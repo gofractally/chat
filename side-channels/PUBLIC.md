@@ -22,7 +22,7 @@ Enable [XIntro and XPeers](FEDERATION.md) on each serving node. XPeers supplies 
 - Create one publicRoom per market or other public topic. Both sides must select the same chain, room, protocol owner, protocol name, major version, policy revision and channel work policy. Close the handle on a room or account change. Each participant needs only a disposable signing key to verify the outer Chat stream. A calling app must verify its own payload and determine the account entitled to make a statement.
 - Provide `codec.open(Join)` and `codec.signal(Signal)` returning promises of binary PSSZ bytes, and `codec.read(bytes)` returning a promise of `PeerUpdate`. Use [the wire types](discovery/rust/roomlink/src/wire.rs). Preserve the full u64 identifiers. Keep the private signing key in the browser.
 - A nonzero `id` establishes your session. `peers` and `removed` update your direct edges only. `signals` carries addressed SDP. Each browser receives up to eight assignments. `update` reports `joined`, the current number of assigned edges and the number of open WebRTC channels as `assigned` and `peers`. No field represents room population.
-- The open protocol has its own channel scope. It carries the originating public key with each signed line. Recipients derive its short routing id and use the full key and channel scope for verification. Relays may forward valid lines written by non-neighbors. Budgeting, expiration and deduplication still apply. The generic host keeps existing membership checks for managed channels by default.
+- Embed `pull.mjs` alongside `codec.mjs`, `host.mjs`, `webrtc.mjs` and `public.mjs`. Deploy matching public clients together. The public v4 scope separates these channels from v3 peers. The ChatRoomLink node service, XIntro, XPeers and managed-room protocol are unchanged.
 - The service keeps only its local sockets and bounded bridge samples for remote topics. Local close removes the session. Remote advertisements expire after 24 seconds of chain time without renewal. Public offers can remain valid until signed expiry even when the author's connection closes.
 - A server or relay can learn metadata and interfere with discovery. WebRTC peers may learn network addresses. An anonymous session key establishes no authority to trade. Each application verifies its own payload. Public rooms are independent of Home's private contact preferences.
 - The current node cap is 2,048 local subscriptions and six per app per account. The channel host retains bounded recent history. See [federation and the WebRTC benchmark](FEDERATION.md) for the other resource limits.
@@ -30,3 +30,40 @@ Enable [XIntro and XPeers](FEDERATION.md) on each serving node. XPeers supplies 
 ## Receiver options
 
 See [verification and freshness](README.md#signature-verification-in-a-browser) for the native P-256 verifier and WASM fallback. The local `minRemainingMs` policy is optional. Use it for replaceable data where a missed old update is preferable to a growing backlog. Old, busy and evicted events are counted locally. Normal room messages keep the existing policy unless their host opts in.
+
+## Public data channel v4
+
+The browser opens one reliable, ordered binary WebRTC channel per scope and neighbor. The application supplies its own opaque bytes, retention, membership and authorization policy. The transport has no knowledge of tokens, orders or settlement.
+
+```text
+Origin                       Neighbor                      Next neighbor
+  |   announce 8-byte IDs       |                                |
+  |---------------------------->| check local and pending IDs    |
+  |   request missing IDs       |                                |
+  |<----------------------------|                                |
+  |   requested signed lines    |                                |
+  |---------------------------->| verify, admit once             |
+  |                             |   announce admitted IDs        |
+  |                             |------------------------------->|
+```
+
+The three message types can travel together in one frame. The sender sorts queued announcements and replies by signed time and tick, newest first. A requester has only arrival order until it verifies a message. At most one neighbor is selected for a missing prefix at a time. A disconnected supplier, a rejected line, or a missing reply after 2.6 seconds lets another announcer supply the line. Six seconds without a fresh hint retires an unassigned request. This timer has no authority over signed message validity.
+
+A normal announcement uses the first eight bytes of the existing 16-byte Chat line ID. The 64-bit author routing ID is a separate field. An announcement conveys no authority. Full-ID inventories cover recent lines at link setup and after activity, with a 4.2-second coalescing window. A known prefix collision switches the relevant announcement to the full ID. A collision may delay discovery until repair. Repair is bounded to 32 recent lines. A rapid turnover can leave gaps.
+
+A receiver accepts a body for an outstanding request from that neighbor only. The canonical parser must reproduce the supplied **full** ID from the line. The host derives the original author from its public key, verifies the original signature, and enforces the live channel limits even for repair. A short prefix never enters the authenticated deduplication table. Requests carry no application claims.
+
+### Binary layout
+
+| In order | Encoding |
+|---|---|
+| Kind and scope | One byte equal to 5, followed by 32 bytes of channel scope |
+| Counts | Five unsigned bytes for short offers, full offers, short requests, full requests and replies |
+| Inventory and requests | Four arrays of raw IDs in count order, 8 or 16 bytes per ID |
+| Each reply | Two-byte little-endian line length, 16-byte ID, 33-byte compressed public key and the signed line |
+
+Each packet is at most 12 KiB, with at most 32 announcements, 32 requests and 16 replies. A reply may only be requested using a hint previously sent to that peer. The carrier pauses an edge before its buffered data plus the next packet exceeds 24 KiB. WebRTC's low-water event resumes it at 8 KiB. Each edge retains at most 64 queued announcements and 64 replies, evicting the oldest first. Expired and evicted bodies are checked again before sending. Bytes already inside WebRTC cannot be reprioritized.
+
+Each stream tracks at most 256 missing prefixes, 56 assigned requests and 64 queued incoming bodies. Capacity is checked before processing. Peers share the channel budget. Five new hints or local publications within a 250 ms counting window enable a 145 ms batching interval for 800 ms after activity. Quiet streams use a 5 ms coalescing delay with at least 8 ms between flushes. Only pending work and expiry schedule timers.
+
+The Chrome load driver reports short and full announcement counts, requests, transmitted bodies, packet bytes, queue drops and backpressure. Compare useful recipient copies with bodies transmitted. A reduction in redundant copies can coincide with a rise in total bytes when more people receive each message.

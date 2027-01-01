@@ -58,3 +58,40 @@ test('carrier isolates scoped channels, checks current membership and drops slow
   assert.equal(c.readyState, 'closed')
   assert.equal(added, removed)
 })
+
+test('a congested pull channel waits for bufferedamountlow and ignores stale channel callbacks', () => {
+  const events = [],
+    scope = '00'.repeat(32)
+  const host = {
+    routes: () => [scope],
+    flow: (...args) => events.push(args),
+    disconnect: (...args) => events.push(args),
+  }
+  const ch = {
+    ordered: true,
+    readyState: 'open',
+    bufferedAmount: 24000,
+    send() {},
+    close() {},
+  }
+  const rtc = {
+    addEventListener() {},
+    removeEventListener() {},
+    createDataChannel(label) {
+      ch.label = label
+      return ch
+    },
+  }
+  const c = carrier()
+  c.attach(host, '2', rtc, true)
+  const f = new Uint8Array(1024)
+  f[0] = 5
+  assert.equal(c.send('2', f), 0)
+  assert.equal(ch.bufferedAmountLowThreshold, 8192)
+  ch.bufferedAmount = 0
+  ch.onbufferedamountlow()
+  assert.equal(c.send('2', f), 1)
+  c.detach('2')
+  ch.onbufferedamountlow()
+  assert.deepEqual(events, [['2', scope, false], ['2', scope, true], ['2']])
+})

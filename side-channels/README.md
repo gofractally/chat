@@ -25,11 +25,11 @@ const unsubscribe = stream.subscribe(async reason => {
 await stream.publish(Uint8Array.of(0, 255, 1), 10000)
 ```
 
-TTL is in seconds in the policy. The optional publication lifetime is in whole seconds expressed in milliseconds. `every` is the minimum spacing in milliseconds per author. Snapshots copy the payload and sort by logical clock then signed ID. Replay of a prior message cannot reactivate it. History repair asks a peer for its last 32 retained messages on that stream. Histories converge when peers have the same valid events. Partial connectivity, expiry and local rate decisions can produce different views.
+TTL is in seconds in the policy. The optional publication lifetime is in whole seconds expressed in milliseconds. `every` is the minimum spacing in milliseconds per author. Snapshots copy the payload and sort by logical clock then signed ID. Replay of a prior message cannot reactivate it. Managed history repair asks a peer for its last 32 retained messages on that stream. Public streams use [compact inventory and targeted requests](PUBLIC.md#public-data-channel-v4). Histories converge when peers have the same valid events. Partial connectivity, expiry and local rate decisions can produce different views.
 
 ## Signature verification in a browser
 
-Use `await host.receive(peer, frame)` when you need an admission result. Signature verification is asynchronous. The carrier can hand it a frame without waiting. The host bounds concurrent work, copies input, and rechecks permission, membership, policy revision, deduplication, quota and expiry after the wait.
+For a managed channel, `await host.receive(peer, frame)` reports admission. A public batch may describe many lines and returns whether its envelope was handled. Use stream notifications and `read(id)` for verified public events. Signature verification is asynchronous. The carrier can hand it a frame without waiting. The host bounds concurrent work, copies input, and rechecks permission, membership, policy revision, deduplication, quota and expiry after the wait.
 
 The channel still uses Chat suite 1. At startup the host tries a locally signed message with a compressed P-256 key and WebCrypto. If that fails, the session uses the complete WASM judge. A failed check of a peer message cannot select a different verifier. `publicRoom().verifier()` reports the selected backend. This applies to binary Chat side channels. The private messaging plugin and account authorization stay unchanged.
 

@@ -6,12 +6,27 @@ import { codecs } from './codec'
 const modulePromise = WebAssembly.compileStreaming(fetch('/judge.wasm'))
 const sessions = new Map()
 const time = () => performance.timeOrigin + performance.now()
-const frames = { sent: 0, bytes: 0, live: 0, repaired: 0 }
+const frames = {
+  sent: 0,
+  bytes: 0,
+  live: 0,
+  repaired: 0,
+  short: 0,
+  full: 0,
+  wants: 0,
+  bodies: 0,
+}
 const original = RTCDataChannel.prototype.send
 RTCDataChannel.prototype.send = function (data) {
   if (data instanceof Uint8Array) {
     frames.sent++
     frames.bytes += data.length
+    if (data[0] === 5) {
+      frames.short += data[33]
+      frames.full += data[34]
+      frames.wants += data[35] + data[36]
+      frames.bodies += data[37]
+    }
     if (data[0] === 0) frames.live++
     if (data[0] === 2) frames.repaired++
   }
