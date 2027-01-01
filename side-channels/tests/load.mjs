@@ -73,7 +73,7 @@ async function client(n, node) {
       send: {
         id: ++c.requests,
         to: 'roomlink',
-        app: 'chatbench',
+        app,
         kind,
         instance: '0000000000000001',
         data,
@@ -95,11 +95,11 @@ async function client(n, node) {
       if (v.type === 'hello') {
         c.name = v.account
         c.connected = true
-        c.send(240, join.encodeChecked({ room: 'load-test', key: c.key }))
+        c.send(240, join.encodeChecked({ room, key: c.key }))
       } else if (v.type === 'result') {
         if (v.status !== 'accepted') failed.push(n + ': ' + v.status)
       } else {
-        if (v.kind !== 243 || v.app !== 'chatbench' || v.from !== 'roomlink')
+        if (v.kind !== 243 || v.app !== app || v.from !== 'roomlink')
           throw Error('stream routing')
         const event = roster.decode(v.data)
         if (event.id !== 0n) {
@@ -125,6 +125,8 @@ async function client(n, node) {
 }
 // Uses the real Home and psio codecs. No polling of discovery state.
 // The optional /channels observer samples heads and link counters only.
+const app = process.env.QA_APP || 'chatbench'
+const room = process.env.QA_ROOM || 'load-test'
 const total = Number(process.env.SESSIONS || 500)
 const seconds = Number(process.env.SECONDS_PER_PHASE || 32)
 const reverse = process.env.MAJORITY_AT_PRODUCER === '1'
@@ -132,14 +134,14 @@ if (
   !Number.isInteger(total) ||
   total < 5 ||
   total > 512 ||
-  total % 5 ||
   sockets.length !== 3 ||
   domains.length !== 3
 )
   throw Error(
-    'expected three local sockets and a multiple of five sessions (5..510)',
+    'expected three local sockets and 5..512 test sessions',
   )
-const site = (i) => (i < total * 0.8 !== reverse ? 2 : 0)
+const boundary = Math.ceil(total * 0.8)
+const site = (i) => (i < boundary !== reverse ? 2 : 0)
 const start = performance.now()
 const now = () => performance.now() - start
 const report = (event, data) =>
@@ -262,8 +264,8 @@ async function main() {
       const duration = seconds * 1000 - 8000
       for (let i = 0; i < duration / 100; i++) {
         await sleep(Math.max(0, go + 4000 + i * 100 - now()))
-        const a = members[i % Math.floor(total * 0.8)],
-          b = members[Math.floor(total * 0.8) + (i % Math.floor(total * 0.2))]
+        const a = members[i % boundary],
+          b = members[boundary + (i % (total - boundary))]
         for (const [from, to] of [
           [a, b],
           [b, a],
