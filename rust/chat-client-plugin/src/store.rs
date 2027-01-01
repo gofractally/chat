@@ -30,16 +30,17 @@
 //! | `Held` | SHA-256 of the envelope | an envelope for a group not known yet |
 //! | `Outbox` | message id | a sealed message no carrier has taken yet, or a message held until its recipient has a chat key |
 //! | `Meta` | a name | `due`: the receipts owed |
+//! | `Talk` | a public room's name, a row's number | one row of what the device keeps of a public room's messages (`crate::talk`) |
 
 use crate::rand;
 use chat_core::keys::digest;
+use chat_core::label::Label;
 use chat_core::store::{open_row, seal_row};
 use chat_core::wire::{Account, Entry, SignedOp};
 use chat_core::{Id, Identity};
 use psibase_client_plugin::{table, Error, Page, Result, Row, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-const DOMAIN_KEY: &[u8] = b"psibase chat/1/rowkey";
 
 /// The messages of one chunk.
 pub const CHUNK: u32 = 32;
@@ -81,16 +82,16 @@ macro_rules! sealed_table {
     )* };
 }
 
-sealed_table!(Pin, Conv, Ops, Chunk, Loc, Env, Attach, State, Held, Outbox, Meta, Pic);
+sealed_table!(Pin, Conv, Ops, Chunk, Loc, Env, Attach, State, Held, Outbox, Meta, Pic, Talk);
 
 /// The 16 bytes a row is kept under.
-fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
+pub(crate) fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
     let mut input = Vec::with_capacity(32 + T::NAME.len() + 1 + own.len());
     input.extend_from_slice(identity.store_key());
     input.extend_from_slice(T::NAME.as_bytes());
     input.push(0);
     input.extend_from_slice(own);
-    digest(DOMAIN_KEY, &input)[..16].to_vec()
+    digest(Label::RowKey, &input)[..16].to_vec()
 }
 
 fn broken(table: &str) -> Error {
@@ -99,7 +100,8 @@ fn broken(table: &str) -> Error {
     ))
 }
 
-fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<T> {
+/// The row as the host keeps it: for a write that goes with others.
+pub(crate) fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<T> {
     let key = place::<T>(identity, own);
     let nonce = rand::bytes::<12>()?;
     let value = seal_row(identity.store_key(), T::NAME, &key, plain, &nonce)
@@ -361,8 +363,14 @@ pub fn key_attach(conv: &Id, id: &Id, index: u32) -> Vec<u8> {
 pub fn key_pic(conv: &Id, hash: &[u8; 32]) -> Vec<u8> {
     [&conv[..], &hash[..]].concat()
 }
+/// Row `n` of what the device keeps of the public room `room`. (A room's
+/// name has no zero byte in it that could make two rooms' rows one: the
+/// number is the last four bytes, whatever the name.)
+pub fn key_talk(room: &str, n: u32) -> Vec<u8> {
+    [room.as_bytes(), &[0], &n.to_le_bytes()[..]].concat()
+}
 pub fn key_held(bytes: &[u8]) -> Vec<u8> {
-    digest(b"psibase chat/1/held", bytes).to_vec()
+    digest(Label::Held, bytes).to_vec()
 }
 pub const META_DUE: &[u8] = b"due";
 /// The read receipts that wait for the user's next word in their conversation (`engine::owe_read`): `DueRows`.

@@ -20,14 +20,14 @@
 //! the order they arrived in.
 
 use crate::conv;
-use crate::keys::{digest, verify_digest, Identity, Key};
+use crate::keys::{digest, hash, verify_digest, Identity, Key};
 use crate::wire::{
     self, Account, Op, PictureRef, SignedOp, What, MAX_GROUP_NAME, MAX_MEMBERS, MAX_PICTURE_BYTES,
     PICTURE_MIMES,
 };
 use crate::Id;
 
-pub const DOMAIN_OP: &[u8] = b"psibase chat/1/op";
+pub const DOMAIN_OP: &[u8] = crate::label::Label::Op.bytes();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupError {
@@ -95,7 +95,7 @@ pub struct Group {
 /// decides between two operations for one seq. Panics for an operation over
 /// its wire bounds (one that was unpacked, or that `apply` took, never is).
 pub fn op_hash(op: &SignedOp) -> [u8; 32] {
-    digest(b"", &wire::pack(op).expect("a SignedOp within its bounds"))
+    hash(&wire::pack(op).expect("a SignedOp within its bounds"))
 }
 
 /// What the author signs:
@@ -104,7 +104,7 @@ pub fn op_hash(op: &SignedOp) -> [u8; 32] {
 pub fn signed_digest(op: &SignedOp) -> Option<[u8; 32]> {
     let mut unsigned = op.clone();
     unsigned.sig = [0u8; 64];
-    Some(digest(DOMAIN_OP, &wire::pack(&unsigned).ok()?))
+    Some(digest(crate::label::Label::Op, &wire::pack(&unsigned).ok()?))
 }
 
 fn distinct(list: &[Account]) -> bool {

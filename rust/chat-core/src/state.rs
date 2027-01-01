@@ -35,7 +35,7 @@ use crate::Id;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-pub const DOMAIN_STATE: &[u8] = b"psibase chat/1/state";
+pub const DOMAIN_STATE: &[u8] = crate::label::Label::State.bytes();
 
 /// The total order on the entries of one key: for a key of a class, what
 /// its value says first (the earlier time, the later saying); then the
@@ -126,7 +126,7 @@ pub fn check(entry: &Entry) -> Option<Entry> {
 /// panics for one over its wire bounds.
 pub fn entry_digest(entry: &Entry) -> Id {
     let hash = digest(
-        DOMAIN_STATE,
+        crate::label::Label::State,
         &wire::pack(entry).expect("a checked entry is within its bounds"),
     );
     let mut out = [0u8; 16];
@@ -287,6 +287,6 @@ impl StateMap {
         for d in self.by_digest.keys() {
             all.extend_from_slice(d);
         }
-        digest(DOMAIN_STATE, &all)
+        digest(crate::label::Label::State, &all)
     }
 }

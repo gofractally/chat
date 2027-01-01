@@ -1,0 +1,48 @@
+{
+  "state": "THE MOST NAMES ONE QUESTION TAKES: 32. alice, bob and carol each set their chat keys once: byte n 33 times with the first byte 2 or 3 (2 + n % 2), the encryption key of n and the signing key of 10 + n, for alice 0, bob 1, carol 2. No account is named nobody0, nobody1 and so on to nobody31. The question names those, with carol in the eighth place.",
+  "asked_by": "alice",
+  "query": "query { keysOf(accounts: [\"nobody0\", \"nobody1\", \"nobody2\", \"nobody3\", \"nobody4\", \"nobody5\", \"nobody6\", \"carol\", \"nobody8\", \"nobody9\", \"nobody10\", \"nobody11\", \"nobody12\", \"nobody13\", \"nobody14\", \"nobody15\", \"nobody16\", \"nobody17\", \"nobody18\", \"nobody19\", \"nobody20\", \"nobody21\", \"nobody22\", \"nobody23\", \"nobody24\", \"nobody25\", \"nobody26\", \"nobody27\", \"nobody28\", \"nobody29\", \"nobody30\", \"nobody31\"]) { account version encKey signKey } }",
+  "answer": {
+    "data": {
+      "keysOf": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        {
+          "account": "carol",
+          "version": 1,
+          "encKey": "020202020202020202020202020202020202020202020202020202020202020202",
+          "signKey": "020c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  }
+}
