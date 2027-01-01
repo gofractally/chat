@@ -448,5 +448,13 @@ try {
 } finally {
   stopping = true
   for (const c of members) if (c) c.sock.close()
+  const finish = setTimeout(() => {
+    for (const c of members) if (c && c.sock.readyState !== WebSocket.CLOSED) c.sock.terminate()
+  }, 3000)
+  finish.unref()
   await Promise.all(browsers.map((b) => b.close()))
+  http.globalAgent.destroy()
+  // Chrome's Playwright pipes can outlive a closed browser when many
+  // renderers shut down together. This driver runs as a standalone CLI.
+  setTimeout(() => process.exit(process.exitCode || 0), 5000).unref()
 }
