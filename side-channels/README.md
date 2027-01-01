@@ -73,7 +73,7 @@ node side-channels/rtc.cjs
 cp "$CHAT_SOURCE/side-channels/tests/verify-bench.mjs" .
 node verify-bench.mjs "$CHAT_SOURCE/side-channels"
 # Optional rebuild and Rust adapter test, with the offline dependencies for native/test.py
-python3 -B side-channels/build.py /path/to/psibase /path/to/psio
+python3 -B side-channels/build.py /path/to/psibase /path/to/psio --psinet /path/to/psinet
 ```
 
 ### Reading the browser benchmark
@@ -82,4 +82,6 @@ The sequential test alternates five rounds per verifier over 1,000 signed lines 
 
 ## SDK checkouts
 
-Build the test judge from this directory with `python3 build.py /path/to/psibase /path/to/psio` before running `node --test *.test.mjs`. The SDK project includes source only. The app-admitted stream does not load the judge.
+Build the test judge from this directory with `python3 -B build.py /path/to/psibase /path/to/psio --psinet /path/to/psinet` before running `node --test *.test.mjs`. The SDK project includes source only. The app-admitted stream does not load the judge.
+
+For signed channels backed by chain keys, provide the block time when the key was set as `setMs` on the member record. Ephemeral public room keys have no chain registration time. Rebuild the judge when updating its local codec. This does not change peer frames.

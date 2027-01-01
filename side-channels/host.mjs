@@ -263,6 +263,7 @@ export async function createHost({
       active.version !== row.version ||
       !!active.admin !== !!row.admin ||
       active.joined !== row.joined ||
+      active.setMs !== row.setMs ||
       (origin && !standing(origin, s.ref)) ||
       ![...handles].some((h) => h.s === s && permitted(h)) ||
       (history &&

@@ -240,6 +240,7 @@ export async function judge(module, backend = 'auto') {
       [flags],
       u64(member.joined || 0),
       u64(policy.wait || 0),
+      u64(member.setMs ?? 0),
       line,
     )
   }

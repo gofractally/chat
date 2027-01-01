@@ -145,6 +145,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
     let flags = r.byte()?;
     let joined_ms = r.u64()?;
     let wait_ms = r.u64()?;
+    let set_ms = r.u64()?;
     let block = r.u32()?;
     let len = u16::from_le_bytes(r.n()?) as usize;
     let (bytes, body) = r.0.split_at_checked(len)?;
@@ -176,6 +177,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         },
         key: &key,
         replaced_ms: None,
+        set_ms,
         standing: Standing {
             member: flags & 1 != 0,
             removed: flags & 2 != 0,
@@ -259,7 +261,12 @@ fn signed_bytes_require_scope_membership_and_freshness() {
     let flag = check.len();
     check.push(1);
     check.extend([0; 16]);
+    let set = check.len();
+    check.extend([0; 8]);
     check.extend(frame);
+    let mut before_key = check.clone();
+    before_key[set..set + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(run(&before_key).is_none());
     assert!(run(&check).unwrap().ends_with(&[0, 34, 255]));
     let mut native = check.clone();
     native[0] = 3;

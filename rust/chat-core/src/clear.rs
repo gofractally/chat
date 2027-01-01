@@ -317,6 +317,18 @@ pub fn make_room_line(
 /// account and version the line names. (For `crate::room::judge_line`,
 /// which asks the rest.)
 pub(crate) fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<(), ClearError> {
+    check_room_line_author(line, author)?;
+    if !verify_digest(
+        &author.sign,
+        &line_digest(Label::RoomLine, &line.line)?,
+        &line.sig,
+    ) {
+        return Err(ClearError::BadSignature);
+    }
+    Ok(())
+}
+
+fn check_room_line_author(line: &RoomLine, author: &PinnedKey) -> Result<(), ClearError> {
     let said = &line.line;
     if !line_allowed(said) {
         return Err(ClearError::Malformed);
@@ -327,14 +339,25 @@ pub(crate) fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<()
     if said.author_version != author.version {
         return Err(ClearError::WrongKeyVersion);
     }
-    if !verify_digest(
-        &author.sign,
-        &line_digest(Label::RoomLine, said)?,
-        &line.sig,
-    ) {
+    Ok(())
+}
+
+/// WebCrypto hashes its input. Use the same label and packing as line_digest.
+/// This only prepares bytes. It never establishes authenticity.
+pub(crate) fn room_line_verification_input(
+    line: &RoomLine,
+    author: &PinnedKey,
+) -> Result<Vec<u8>, ClearError> {
+    check_room_line_author(line, author)?;
+    // A browser can accept both forms. Only the low-S form is valid in Chat.
+    let signature = p256::ecdsa::Signature::from_slice(&line.sig)
+        .map_err(|_| ClearError::BadSignature)?;
+    if signature.normalize_s().is_some() {
         return Err(ClearError::BadSignature);
     }
-    Ok(())
+    let mut message = Label::RoomLine.bytes().to_vec();
+    message.extend(wire::pack(&line.line).map_err(|_| ClearError::Malformed)?);
+    Ok(message)
 }
 
 fn note_digest(note: &RoomNoteSigned) -> [u8; 32] {

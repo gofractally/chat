@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -15,9 +16,17 @@ parser = argparse.ArgumentParser()
 parser.add_argument("psibase", type=Path)
 parser.add_argument("psio", type=Path)
 parser.add_argument("--out", type=Path, default=here / "judge.wasm")
+parser.add_argument("--psinet", type=Path, default=here.parents[2])
+parser.add_argument("--psidk", default="psidk")
+parser.add_argument("--source", type=Path)
 opt = parser.parse_args()
+helper = opt.psinet / "tools/native-workspace.py"
+if not helper.is_file():
+    parser.error("Use --psinet to select the Psinet native test adapter")
+fixture = runpy.run_path(str(helper))["Fixture"]
 with tempfile.TemporaryDirectory(prefix="channel-") as tmp:
-    root = native.plugin_sources(Path(tmp),opt.psibase.resolve(),opt.psio.resolve(),False)
+    inputs = fixture(native.ROOT, Path(tmp), opt.psidk, opt.source)
+    root = native.plugin_sources(Path(tmp), opt.psibase.resolve(), opt.psio.resolve(), False, inputs)
     toml = root / "Cargo.toml"
     toml.write_text(toml.read_text().replace("members = [",'members = ["channel-judge", ',1))
     crate = root / "channel-judge"
