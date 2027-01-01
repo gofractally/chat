@@ -5749,6 +5749,77 @@ fn a_peer_that_answers_with_refused_lines_from_a_low_place_hides_nothing_another
     assert_eq!(small.room.ask(2, NOW, 10), None);
 }
 
+/// ONE ANSWER AN ASK, FOR A PEER'S OWN ASK FOR WHAT LIES LOWER TOO. While
+/// its answer to such an ask waits for a writer the caller has not read,
+/// nothing of another answer of that peer to it is judged; and once the
+/// ask is over (an answer brought nothing to ask on from), nothing of
+/// any answer to it is judged.
+#[test]
+fn a_peers_own_ask_for_what_lies_lower_takes_one_answer_while_it_waits_and_none_once_it_is_over() {
+    let (alice, mallory, carol) = (who(1), who(2), who(3));
+    let not_asked = Outcome::Left(Why::NotAsked);
+    // What the caller has read: mallory is no member; of carol it has read only where the check says so.
+    let carol_is = carol.account;
+    let knows = |carol_too: bool| {
+        told(move |author: Account, version: u32, at_ms: u64, block: u32| {
+            after_leaving(author, version, at_ms, block).filter(|_| carol_too || author != carol_is)
+        })
+    };
+    let one = |line: &RoomLine| RoomAnswer {
+        lines: vec![line.clone()],
+        ..nothing(false)
+    };
+    let mut nick = Device::new(256, false);
+    let first = nick.room.ask(1, NOW, 10).unwrap();
+    // THE DEVICE FOLLOWS PEER 0 DOWN ONE STEP. The peer answers the request with a line of an account that is
+    // no member, dated an hour back: dropped, and the peer is asked for what lies below it, an ask of its own.
+    let junk = line(&mallory, 900, THEN - 3600 * S, &[]);
+    let took = nick.room.take_answer(&first, &one(&junk), 0, NOW, knows(false));
+    let lower = asks(&[], Some((None, key(&junk))), 10);
+    assert_eq!(
+        (took.lines, took.more),
+        (vec![Outcome::Dropped(Dropped::NotMember)], Some(lower.clone()))
+    );
+    nick.write(took.writes);
+    // ANSWER A to that ask holds a line of carol, of whom the caller knows nothing yet: it waits.
+    let a = one(&line(&carol, 30, THEN - 3601 * S, &[]));
+    let took = nick.room.take_answer(&lower, &a, 0, NOW, knows(false));
+    assert_eq!((took.lines, took.more), (vec![Outcome::Left(Why::UnknownWriter)], None));
+    nick.write(took.writes);
+    // ANSWER B, another of that peer to that ask, every line of which the device would take: nothing of it is
+    // judged, whatever the caller has read by now, and nothing is written.
+    let b = RoomAnswer {
+        lines: vec![line(&alice, 21, THEN - 3602 * S, &[]), line(&alice, 20, THEN - 3603 * S, &[])],
+        ..nothing(false)
+    };
+    let stored = nick.stored();
+    for carol_too in [false, true] {
+        let took = nick.room.take_answer(&lower, &b, 0, NOW, knows(carol_too));
+        assert_eq!((took.lines, took.more), (vec![not_asked; 2], None), "{carol_too}");
+        nick.write(took.writes);
+    }
+    assert!(nick.stored() == stored && nick.shown(NOW).is_empty());
+    // A AGAIN, once the caller has read of carol: taken, and the peer is asked on below it.
+    let took = nick.room.take_answer(&lower, &a, 0, NOW, knows(true));
+    let lowest = asks(&[], Some((None, key(&a.lines[0]))), 10);
+    assert_eq!((took.lines, took.more), (vec![KEPT], Some(lowest.clone())));
+    nick.write(took.writes);
+    assert_eq!(nick.shown(NOW), [30]);
+    // THAT ASK IS ANSWERED WITH NOTHING: it brought nothing to ask on from, and is over.
+    let took = nick.room.take_answer(&lowest, &nothing(false), 0, NOW, knows(true));
+    assert_eq!((took.more, nick.room.earlier(1, NOW, WAIT)), (None, Earlier::None));
+    nick.write(took.writes);
+    // AN ANSWER TO IT ONCE IT IS OVER, every line of which the device would take: nothing of it is judged and
+    // nothing is written. (Nor of an answer to the ask before it, which was counted.)
+    let stored = nick.stored();
+    for over in [&lowest, &lower] {
+        let took = nick.room.take_answer(over, &b, 0, NOW, knows(true));
+        assert_eq!((took.lines, took.more), (vec![not_asked; 2], None));
+        nick.write(took.writes);
+    }
+    assert!(nick.stored() == stored && nick.shown(NOW) == [30]);
+}
+
 /// A REMOVAL WIPES, BY A NAMED CALL. The caller says that an account is
 /// a member no longer: every line the device holds of it leaves, is
 /// shown to nobody and given to nobody, and the slots are free. Its own
