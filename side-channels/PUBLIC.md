@@ -47,11 +47,30 @@ Origin                       Neighbor                      Next neighbor
   |                             |------------------------------->|
 ```
 
-The three message types can travel together in one frame. The sender sorts queued announcements and replies by signed time and tick, newest first. A requester has only arrival order until it verifies a message. At most one neighbor is selected for a missing prefix at a time. A disconnected supplier, a rejected line, or a missing reply after 2.6 seconds lets another announcer supply the line. Six seconds without a fresh hint retires an unassigned request. This timer has no authority over signed message validity.
+The three message types can travel together in one frame. By default the sender sorts queued announcements and replies by signed time and tick, newest first. An optional local priority can precede that ordering. A requester has only arrival order until it verifies a message. At most one neighbor is selected for a missing prefix at a time. A disconnected supplier, a rejected line, or a missing reply after 2.6 seconds lets another announcer supply the line. Six seconds without a fresh hint retires an unassigned request. This timer has no authority over signed message validity.
 
 A normal announcement uses the first eight bytes of the existing 16-byte Chat line ID. The 64-bit author routing ID is a separate field. An announcement conveys no authority. Full-ID inventories cover recent lines at link setup and after activity, with a 4.2-second coalescing window. A known prefix collision switches the relevant announcement to the full ID. A collision may delay discovery until repair. Repair is bounded to 32 recent lines. A rapid turnover can leave gaps.
 
 A receiver accepts a body for an outstanding request from that neighbor only. The canonical parser must reproduce the supplied **full** ID from the line. The host derives the original author from its public key, verifies the original signature, and enforces the live channel limits even for repair. A short prefix never enters the authenticated deduplication table. Requests carry no application claims.
+
+### Local queue priority
+
+An app can pass an optional synchronous `priority(payload, author, expires)` to `publicRoom`. Chat calls it for each retained, verified public line, including the local publisher's own lines. The payload is a byte view independent of the forwarding buffer. The author is the Chat session ID. The expiry is the local cutoff in milliseconds, including any time reserved for the app. The callback runs independently of the asynchronous UI delivery queue.
+
+Return a function `score(nowMs)` for a live preference. Chat samples it at send and overflow decisions and sorts higher values first. Use a finite number or a bigint. Returning no function, an invalid score or throwing leaves zero priority. An optional `score.release()` can remove an entry from a local index on expiry, retention eviction or host shutdown. Check deadlines in the scorer too, since cleanup is batched. Keep only small extracted values and keep scoring cheap. For example, to favor the active drawing layer when it changes:
+
+```js
+function priority(payload) {
+  const layer = payload[0]
+  return () => layer === activeLayer ? 1 : 0
+}
+```
+
+The local policy applies to announcements, full-ID repair and queued replies. It cannot affect admission, authentication, retention limits, expiry, or data already sent. Each relay makes a new decision from its own view. No score or application field travels on the wire. A receiver of unknown IDs knows only advertisement order within an inventory and local arrival order between inventories. The protocol groups short IDs before full IDs.
+
+### Buffer ownership
+
+Public v4 short IDs are unsigned big-endian 64-bit integers in the JavaScript codec. Full IDs remain 16 bytes on the wire. Parsing borrows record views from a single packet. After request, peer, duplicate and queue checks, the host owns one ID/key/line snapshot per selected reply. Verification and forwarding share that snapshot. No queued reply pins the input batch. The WASM adapter writes input fields directly into scratch and snapshots output before yielding. Application reads and snapshots are isolated copies.
 
 ### Binary layout
 
@@ -62,7 +81,7 @@ A receiver accepts a body for an outstanding request from that neighbor only. Th
 | Inventory and requests | Four arrays of raw IDs in count order, 8 or 16 bytes per ID |
 | Each reply | Two-byte little-endian line length, 16-byte ID, 33-byte compressed public key and the signed line |
 
-Each packet is at most 12 KiB, with at most 32 announcements, 32 requests and 16 replies. A reply may only be requested using a hint previously sent to that peer. The carrier pauses an edge before its buffered data plus the next packet exceeds 24 KiB. WebRTC's low-water event resumes it at 8 KiB. Each edge retains at most 64 queued announcements and 64 replies, evicting the oldest first. Expired and evicted bodies are checked again before sending. Bytes already inside WebRTC cannot be reprioritized.
+Each packet is at most 12 KiB, with at most 32 announcements, 32 requests and 16 replies. A reply may only be requested using a hint previously sent to that peer. The carrier pauses an edge before its buffered data plus the next packet exceeds 24 KiB. WebRTC's low-water event resumes it at 8 KiB. Each edge retains at most 64 queued announcements and 64 replies, evicting expired messages first, then the lowest priority and oldest within a tie. Expired and evicted bodies are checked again before sending. Bytes already inside WebRTC cannot be reprioritized.
 
 Each stream tracks at most 256 missing prefixes, 56 assigned requests and 64 queued incoming bodies. Capacity is checked before processing. Peers share the channel budget. Five new hints or local publications within a 250 ms counting window enable a 145 ms batching interval for 800 ms after activity. Quiet streams use a 5 ms coalescing delay with at least 8 ms between flushes. Only pending work and expiry schedule timers.
 

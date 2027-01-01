@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { judge, bytes, publicId } from './codec.mjs'
 import { createHost } from './host.mjs'
 
+const hint = (id) => BigInt('0x' + id.slice(0, 16))
 const module = await WebAssembly.compile(
   await readFile(new URL('judge.wasm', import.meta.url)),
 )
@@ -36,6 +37,7 @@ async function line(t, options = {}) {
       chain: 'demo',
       identity: p.identity,
       openGossip: true,
+      priority: options.priorities?.[i],
       member: (id) => {
         const j = peers.findIndex((q) => q.id === id)
         if (j >= 0 && Math.abs(j - i) <= 1)
@@ -138,14 +140,14 @@ test('two suppliers advertise one 64-bit hint, one receives a request, then the 
   step()
   const ad = next(a, b)
   assert.equal(ad.length, 46)
-  assert.deepEqual(unpack(ad).offers, [id.slice(0, 16)])
+  assert.deepEqual(unpack(ad).offers, [hint(id)])
   b.host.receive(a.id, ad)
   b.host.receive(c.id, ad)
   step()
   assert.equal(b.queue.length, 1)
-  assert.deepEqual(unpack(next(b, a)).wants, [id.slice(0, 16)])
+  assert.deepEqual(unpack(next(b, a)).wants, [hint(id)])
   step(3000)
-  assert.deepEqual(unpack(next(b, c)).wants, [id.slice(0, 16)])
+  assert.deepEqual(unpack(next(b, c)).wants, [hint(id)])
 })
 test('expiring streams relay old but useful lines and refuse signatures, reads and repair at the reserve', async (t) => {
   const [a, b, c, step] = await advance(t, {
@@ -265,7 +267,7 @@ test('outbound pressure keeps the newest 64 entries, serves newest requests firs
   step()
   const ad = out.shift()
   assert.equal(ad.offers.length, 32)
-  assert.equal(ad.offers[0], events[79].id.slice(0, 16))
+  assert.equal(ad.offers[0], hint(events[79].id))
   send([], ad.offers.reverse())
   step()
   const reply = out.shift().replies
@@ -283,7 +285,7 @@ test('a full-ID repair can recover a conflicting short hint and rejects an unreq
   const b = { ...a, id: a.id.slice(0, 16) + 'b'.repeat(16) }
   step()
   out.length = 0
-  send([a.id.slice(0, 16)])
+  send([hint(a.id)])
   step()
   assert.equal(out.length, 0)
   send([b.id])
@@ -314,7 +316,7 @@ test('disconnect after requesting a line promotes a second advertising peer', as
 test('a partial, trailing, empty or excessive packet never gets admitted', (t) => {
   const { s, add } = stream(t)
   const e = add(1)
-  const frame = pack(s.scope, [e.id.slice(0, 16)], [e.id], [e])
+  const frame = pack(s.scope, [hint(e.id)], [e.id], [e])
   for (let i = 0; i < frame.length; i++)
     assert.equal(unpack(frame.subarray(0, i)), undefined)
   assert.equal(unpack(new Uint8Array([...frame, 0])), undefined)
@@ -323,4 +325,139 @@ test('a partial, trailing, empty or excessive packet never gets admitted', (t) =
   overflow[33] = 33
   assert.equal(unpack(overflow), undefined)
   assert.equal(unpack(new Uint8Array(12289)), undefined)
+})
+
+test('binary hints and borrowed records preserve offsets, zero and all 64 bits', () => {
+  const ids = [0n, 1n, 1n << 63n, (1n << 64n) - 1n, '01'.repeat(16)]
+  const e = {
+    id: 'ff'.repeat(16),
+    key: '03' + '00'.repeat(32),
+    line: new Uint8Array(12),
+  }
+  const packet = pack(new Uint8Array(32), ids, ids, [e])
+  const shifted = new Uint8Array(packet.length + 11).subarray(7, -4)
+  shifted.set(packet)
+  const decoded = unpack(shifted)
+  assert.deepEqual(decoded.offers, ids)
+  assert.deepEqual(decoded.wants, ids)
+  assert.deepEqual(shifted.subarray(54, 62), bytes('8000000000000000'))
+  assert.equal(decoded.replies[0].record.buffer, shifted.buffer)
+  assert.equal(decoded.replies[0].hint, ids[3])
+  assert.equal(decoded.replies[0].record.length, 61)
+})
+
+test('a relay owns the selected record across verification and local ranking', async (t) => {
+  const [a, b, c, step] = await advance(t, {
+    priorities: [
+      null,
+      (body) => {
+        body.fill(0)
+        return () => 10
+      },
+    ],
+  })
+  const id = await a.handle.publish(Uint8Array.of(31))
+  const packet = Buffer.from(ask(a, b, step))
+  b.host.receive(a.id, packet)
+  packet.fill(0)
+  await eventually(() => b.handle.read(id))
+  assert.equal(b.handle.read(id).bytes[0], 31)
+  c.host.receive(b.id, ask(b, c, step))
+  await eventually(() => c.handle.read(id))
+  assert.equal(c.handle.read(id).bytes[0], 31)
+})
+
+test('each relay ranks from its own view, with no priority fields on the wire', async (t) => {
+  let reverse = false
+  const [a, b, c, step] = await advance(t, {
+    policy: { every: 1 },
+    priorities: [
+      (data) => () => -data[0],
+      (data) => () => (reverse ? -data[0] : data[0]),
+    ],
+  })
+  const first = await a.handle.publish(Uint8Array.of(1))
+  step(1)
+  const second = await a.handle.publish(Uint8Array.of(2))
+  step()
+  const ad = next(a, b)
+  assert.equal(ad.length, 38 + 2 * 8)
+  assert.deepEqual(unpack(ad).offers, [hint(first), hint(second)])
+  b.host.receive(a.id, ad)
+  step()
+  const request = next(b, a)
+  assert.deepEqual(unpack(request).wants, [hint(first), hint(second)])
+  a.host.receive(b.id, request)
+  step()
+  // Simulate two packets spaced past the independent per-author limit.
+  const frame = next(a, b)
+  const replies = unpack(frame).replies
+  assert.deepEqual(
+    replies.map((e) => e.id),
+    [first, second],
+  )
+  for (const { id, record } of replies) {
+    const line = record.subarray(49)
+    b.host.receive(
+      a.id,
+      pack(frame.subarray(1, 33), [], [], [{ record, line }]),
+    )
+    await eventually(() => b.handle.read(id))
+    step(1)
+  }
+  step()
+  assert.deepEqual(unpack(next(b, c)).offers, [hint(second), hint(first)])
+  reverse = true
+  b.host.sync(c.id)
+  step()
+  assert.deepEqual(unpack(next(b, c)).offers, [first, second])
+})
+
+test('priority controls overload eviction, reply order and recovery, with recency on bad ranks', (t) => {
+  const { out, add, p, step, send } = stream(t)
+  const best = add(0)
+  best.priority = () => 100n
+  for (let i = 1; i <= 65; i++) add(i)
+  const last = add(66)
+  last.priority = () => {
+    throw Error('local error')
+  }
+  step()
+  const ad = out.shift()
+  assert.deepEqual(ad.offers.slice(0, 2), [0n, 66n])
+  send([], ad.offers.slice().reverse())
+  last.priority = () => NaN
+  step()
+  const r = out.shift().replies
+  assert.deepEqual(
+    r.slice(0, 2).map((x) => x.hint),
+    [0n, 66n],
+  )
+  p.sync('2')
+  step()
+  assert.equal(out.shift().offers[0], best.id)
+})
+
+test('local score state follows retention, expiry and close', async (t) => {
+  const released = []
+  const scorer = (data) => {
+    const value = data[0]
+    const score = () => value
+    score.release = () => released.push(value)
+    return score
+  }
+  const [a, , , step] = await advance(t, {
+    policy: { keep: 1 },
+    priorities: [scorer],
+  })
+  await a.handle.publish(Uint8Array.of(1))
+  step(1000)
+  await a.handle.publish(Uint8Array.of(2))
+  assert.deepEqual(released, [1])
+  step(15000)
+  a.host.sweep()
+  assert.deepEqual(released, [1, 2])
+  await a.handle.publish(Uint8Array.of(3))
+  a.host.close()
+  assert.deepEqual(released, [1, 2, 3])
 })
