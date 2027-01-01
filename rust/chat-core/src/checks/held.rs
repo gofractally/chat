@@ -5772,7 +5772,7 @@ fn a_peers_own_ask_for_what_lies_lower_takes_one_answer_while_it_waits_and_none_
     let mut nick = Device::new(256, false);
     let first = nick.room.ask(1, NOW, 10).unwrap();
     // THE DEVICE FOLLOWS PEER 0 DOWN ONE STEP. The peer answers the request with a line of an account that is
-    // no member, dated an hour back: dropped, and the peer is asked for what lies below it, an ask of its own.
+    // no member, dated two hours back: dropped, and the peer is asked for what lies below it, an ask of its own.
     let junk = line(&mallory, 900, THEN - 3600 * S, &[]);
     let took = nick.room.take_answer(&first, &one(&junk), 0, NOW, knows(false));
     let lower = asks(&[], Some((None, key(&junk))), 10);
@@ -5822,9 +5822,10 @@ fn a_peers_own_ask_for_what_lies_lower_takes_one_answer_while_it_waits_and_none_
 
 /// ONE ANSWER AN ASK WHILE IT WAITS, FOR EACH OTHER ASK THAT IS A PEER'S
 /// OWN: for the lines written since, for the notes of a round, and for
-/// what the peers before it were asked in vain. (For the request, and
-/// for an ask for a gap or by ids, the case of that name; for a peer's
-/// own ask for what lies lower, the case before this.)
+/// what the peers before it were asked in vain. (For the request, the
+/// case of that name; for an ask by ids, the case of the pinned
+/// message; for a peer's own ask for what lies lower, the case before
+/// this.)
 #[test]
 fn while_an_answer_waits_no_other_is_judged_for_the_lines_since_the_notes_and_what_was_asked_in_vain() {
     let (alice, carol) = (who(1), who(3));
@@ -6867,11 +6868,11 @@ fn while_every_peer_is_shut_what_lies_earlier_is_not_now_with_the_time_one_is_as
     assert_eq!(nick.room.ask(1, end, 64), Some(asks(&[], Some(ALL), 64)));
     assert_eq!(nick.room.earlier(1, end, WAIT), Earlier::Arriving);
 
-    // AFTER A CLOCK WENT BACK NO PEER IS ASKED EARLIER THAN THE TIME TOLD, AND THE TIME FIRST TOLD IS NOT
-    // KEPT. The clock shows two hours before the word: a reading says a window from then. Half an hour on
-    // the device asks what is due (nothing: the peer is shut), and that asking writes where the window
-    // begins. At the time first told the word is "not now" still, with half an hour to go, and nobody is
-    // asked; a window after that asking the peer is asked.
+    // AFTER A CLOCK WENT BACK THE TIME FIRST TOLD IS NOT KEPT, and the peer is asked no earlier than it
+    // while the clock runs on. The clock shows two hours before the word: a reading says a window from
+    // then. Half an hour on the device asks what is due (nothing: the peer is shut), and that asking
+    // writes where the window begins. At the time first told the word is "not now" still, with half an
+    // hour to go, and nobody is asked; a window after that asking the peer is asked.
     let mut nick = Device::new(64, false);
     let writes = nick.room.refused(0, word);
     nick.write(writes);

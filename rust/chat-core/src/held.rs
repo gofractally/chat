@@ -2382,13 +2382,14 @@ impl HeldRoom {
     /// time at which one of them is asked again, which is one window
     /// after its window began ([`HeldRoom::again`] reads the same, and a
     /// clock that went back as it does). None: one of them may be asked
-    /// now, or there is none. AFTER A CLOCK WENT BACK THE TIME TOLD IS
-    /// NOT KEPT: nothing is written here, so each reading counts the
-    /// window from its own `now_ms`, until [`HeldRoom::again`] is
-    /// called, which writes where the window begins. From then on the
-    /// time told is a window after THAT call. So no peer is asked
-    /// earlier than a time told, and the time first told may pass with
-    /// nobody asked.
+    /// now, or there is none. AFTER A CLOCK WENT BACK (it shows a time
+    /// before the window began) THE TIME TOLD IS NOT KEPT: nothing is
+    /// written here, so each reading counts the window from its own
+    /// `now_ms`, until [`HeldRoom::again`] is called, which writes
+    /// where the window begins. From then on the time told is a window
+    /// after THAT call. So the time first told may pass with nobody
+    /// asked; while the clock runs on from a reading, the peer is
+    /// asked no earlier than that reading told.
     fn again_ms(&self, peers: u32, now_ms: u64) -> Option<u64> {
         let mut earliest: Option<u64> = None;
         for from in 0..peers.min(ROOM_ASK_PEERS) {
