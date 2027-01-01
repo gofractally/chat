@@ -1064,7 +1064,7 @@ pub mod service {
             via,
             sent,
             text,
-            transaction: Some(transaction),
+            transaction: Some(transaction.0),
             proof: Some(psio::to_pssz(&(target, proof))),
         }));
         if let Some(target) = reply_to {

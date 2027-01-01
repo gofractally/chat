@@ -16,7 +16,7 @@ fn number(account: &str) -> Result<u64> {
 }
 
 fn digest(version: u32, payload: &[u8]) -> [u8; 32] {
-    psibase::sha256(&to_pssz(&(version, payload.to_vec())))
+    psibase::sha256(&to_pssz(&(version, payload.to_vec()))).0
 }
 
 pub async fn signing_key(author: &str, app: &str) -> Result<(u32, Vec<u8>)> {
