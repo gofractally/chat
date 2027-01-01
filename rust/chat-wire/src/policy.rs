@@ -71,14 +71,18 @@
 //! emptied day after day; eight days wherever no seat ends.
 //!
 //! AND WHAT THE CREATOR LOSES. Entries take the creator's places whoever
-//! made them, the others' leavings among them: where eight entries lie
-//! in the 24 hours before, the creator's changes of the SETTINGS and its
-//! SEATINGS wait until fewer than eight do, which is when the oldest of
-//! the eight is a day old. One administrator can so spend the creator's
+//! made them, the others' leavings among them: where eight entries or
+//! more lie in the 24 hours before, the creator's changes of the
+//! SETTINGS and its SEATINGS WAIT UNTIL FEWER THAN EIGHT LIE IN THE 24
+//! HOURS BEFORE THE CALL. One administrator can so spend the creator's
 //! day (it seats seven with one change, and the seven leave). The
-//! creator ends that by taking the seats away, which it is never
-//! refused. A seat that ended is given again only by a change that is
-//! counted: no leaving is undone by the one that left.
+//! creator keeps that from being done again by taking the seats away,
+//! which it is never refused; AND ITS OWN TAKING IS ONE OF THE ENTRIES
+//! THAT LIE THERE, so the wait is no shorter for it but longer. (With
+//! eight there it ends when the oldest is a day old; after a taking
+//! nine lie there, and it ends when the second of them is.) A seat
+//! that ended is given again only by a change that is counted: no
+//! leaving is undone by the one that left.
 //!
 //! ONE LOG, ONE REACH, for the settings and for the seats together. A
 //! note is never dated before the line it speaks of (the held room
@@ -728,8 +732,11 @@ mod tests {
     /// not the creator takes a place only where fewer than four were
     /// taken in the 24 hours before; the creator where fewer than eight.
     /// So an administrator that changes the room as often as it is let
-    /// cannot keep the creator from taking its seat away. (With one
-    /// count for all, it could take every place of every day, and stay.)
+    /// leaves the creator places for its own changes of the settings
+    /// and its seatings. (With one count for all, it could take every
+    /// place of every day by its own changes. Its seat it keeps either
+    /// way only as long as the creator lets it: the creator's taking is
+    /// never refused, whatever was taken.)
     #[test]
     fn an_administrator_that_is_not_the_creator_leaves_the_creator_its_places() {
         let mut policy = Policy::new(MADE, OWNER);

@@ -1528,9 +1528,11 @@ pub mod service {
     /// newest change, or to the room's making; eight days wherever no
     /// seat ends. WHAT THE CREATOR LOSES BY IT: once 8 places were taken
     /// in 24 hours, other admins' leavings among them, its changes of
-    /// these settings and its seatings wait until the oldest of the 8 is
-    /// a day old. It ends that by taking the admins away, which it is
-    /// never refused.
+    /// these settings and its seatings WAIT UNTIL FEWER THAN 8 PLACES
+    /// LIE IN THE 24 HOURS BEFORE THE CALL. Taking the admins away,
+    /// which it is never refused, keeps them from taking more; AND THAT
+    /// TAKING IS ITSELF ONE OF THE PLACES THAT LIE THERE, so the wait
+    /// is no shorter for it.
     ///
     /// WORK IS NOT SWITCHED ON: an effort other than 0 is refused until
     /// the chain gives a value that nobody knows before a window starts.
