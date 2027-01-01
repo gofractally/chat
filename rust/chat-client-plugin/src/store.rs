@@ -112,19 +112,27 @@ pub(crate) fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -
 /// The row with this key of its own, opened. None: there is none. A row
 /// that does not open (changed on the device) is a failure, not an absence.
 pub async fn get<T: Sealed>(identity: &Identity, own: &[u8]) -> Result<Option<Vec<u8>>> {
+    read_sealed::<T>(identity, own).await?.transpose()
+}
+
+/// Separate a failed host read from an unreadable row. Only a caller
+/// explicitly discarding damaged data may continue after the latter.
+pub(crate) async fn read_sealed<T: Sealed>(
+    identity: &Identity,
+    own: &[u8],
+) -> Result<Option<Result<Vec<u8>>>> {
     let key = place::<T>(identity, own);
     let Some(row) = Table::<T>::new().get(&key).await? else {
         return Ok(None);
     };
     let (_, value) = row.parts();
-    open_row(identity.store_key(), T::NAME, &key, &value)
-        .map(Some)
-        .map_err(|_| {
-            Error::new(format!(
-                "the store on this device: a row of {} does not open",
-                T::NAME
-            ))
-        })
+    let opened = open_row(identity.store_key(), T::NAME, &key, &value).map_err(|_| {
+        Error::new(format!(
+            "the store on this device: a row of {} does not open",
+            T::NAME
+        ))
+    });
+    Ok(Some(opened))
 }
 
 pub async fn put<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<()> {

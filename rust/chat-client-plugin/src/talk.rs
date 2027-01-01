@@ -407,7 +407,7 @@ pub async fn open(room: &RoomName, keep: u32, made_here: bool, made_s: u32) -> R
 }
 
 /// THE DEVICE KEEPS THE ROOM NO LONGER: every row of it is removed, in
-/// one write, and nothing of it stays in memory. Whether it was kept.
+/// one write for an ordinary room, and nothing of it stays in memory.
 /// (The rows are removed by their numbers, up to the highest that the
 /// room's head says and never beyond what a room can use; OF A HEAD THAT
 /// CANNOT BE READ, every number a room can use: a head whose row does
@@ -420,26 +420,46 @@ pub async fn close(room: &RoomName) -> Result<bool> {
     let _turn = Wait.await;
     let identity = identity()?;
     let name = room.as_str();
-    let said = match store::get::<Talk>(&identity, &store::key_talk(name, 0)).await {
-        Ok(None) => return Ok(false),
-        Ok(Some(head)) => match wire::unpack_exact::<RoomRow>(&head).map(|row| row.what) {
-            Ok(RoomRowWhat::Head(head)) => head.top,
-            _ => ROOM_ROWS,
-        },
-        Err(_) => ROOM_ROWS,
+    let head = store::read_sealed::<Talk>(&identity, &store::key_talk(name, 0)).await?;
+    let Some(head) = head else {
+        return Ok(false);
+    };
+    if place_of(crate::engine::identity()?.as_ref(), room) != place_of(&identity, room) {
+        return Err(Error::new("Account changed."));
+    }
+    let said = match head.ok().and_then(|bytes| wire::unpack_exact::<RoomRow>(&bytes).ok()) {
+        Some(RoomRow { what: RoomRowWhat::Head(head), .. }) => Some(head.top),
+        _ => None,
     };
     // (Out of memory first: if the write does not come back, the room is
     // read again from its rows.)
     let place = place_of(&identity, room);
     ROOMS.with(|rooms| rooms.borrow_mut().remove(&place));
-    let mut batch = Batch::new();
-    for n in 0..=said.min(ROOM_ROWS) {
-        batch = batch.erase::<Talk>(&store::place::<Talk>(&identity, &store::key_talk(name, n)));
-    }
-    if batch.commit().await? {
-        Ok(true)
-    } else {
-        Err(broken())
+    let mut top = said.unwrap_or(ROOM_ROWS).min(ROOM_ROWS);
+    loop {
+        // A damaged head has no trustworthy high water mark. Its bounded
+        // sweep may exceed a single host write. Erase from the end and
+        // leave row zero for the final commit so an interrupted cleanup
+        // can be retried. A readable room retains its atomic close.
+        let first = if said.is_none() {
+            (top + 1).saturating_sub(psibase_client_plugin::page::MAX_WRITES as u32)
+        } else {
+            0
+        };
+        let mut batch = Batch::new();
+        for n in first..=top {
+            batch = batch.erase::<Talk>(&store::place::<Talk>(&identity, &store::key_talk(name, n)));
+        }
+        if !batch.commit().await? {
+            return Err(broken());
+        }
+        if first == 0 {
+            return Ok(true);
+        }
+        if place_of(crate::engine::identity()?.as_ref(), room) != place {
+            return Err(Error::new("Account changed."));
+        }
+        top = first - 1;
     }
 }
 

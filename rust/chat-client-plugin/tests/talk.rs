@@ -1628,6 +1628,11 @@ fn a_room_whose_head_does_not_open_is_closed_and_can_be_opened_anew() {
         device.on(move |host| host.run(async move { talk::page(&name, 0, LATER, WAIT).await }))
     };
     assert!(reads(&alice, &lobby).is_err());
+    // A refused sweep must leave the damaged head in place for a retry.
+    alice.on(|host| host.writing = Writing::NotWritten);
+    assert!(closes(&alice, &lobby).is_err());
+    alice.on(|host| host.writing = Writing::Done);
+    assert!(row_keys(&alice).contains(&heads[0]));
     // IT IS CLOSED: its four rows are gone, and the other room's four stay and read as before.
     assert_eq!(closes(&alice, &lobby), Ok(true));
     assert_eq!(kept(&alice, b"lobby").0, 4);
