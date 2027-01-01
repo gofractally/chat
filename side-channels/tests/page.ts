@@ -27,7 +27,8 @@ window.qa = {
       ref: { room, protocolOwner: 'pit', protocolName: 'orders', major: 1 },
       policy: {
         revision: 1,
-        ttl: 15,
+        ttl: 60,
+        minRemainingMs: 3000,
         keep: 512,
         maxBytes: 320,
         every: 1000,
@@ -76,6 +77,8 @@ window.qa = {
       peers: [...sessions].map(([i, s]) => ({
         i,
         id: s.id,
+        verifier: s.channel.verifier(),
+        drops: s.channel.drops(),
         assigned: s.assigned,
         max: s.max,
         links: s.channel.connections(),

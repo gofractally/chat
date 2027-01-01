@@ -521,17 +521,35 @@ fn said<T>(judged: Result<T, Dropped>, taken: impl FnOnce(&T) -> Accepted) -> Ju
 /// its writer's rate; and where the room asks for work it carries it
 /// ([`WorkAsked`], [`Dropped::NoWork`]).
 pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
-    let judged = judged(
+    let result = check_line(line, at, || verify_room_line(line, at.key));
+    said(result, |taken| *taken)
+}
+
+/// Prepare a room line for an external SHA-256 ECDSA verifier. The returned
+/// bytes have passed the other room rules, but are NOT authenticated. They
+/// must be verified under at.key.sign with line.sig before any state change.
+pub fn prepare_line_verification(line: &RoomLine, at: &Reception) -> Result<Vec<u8>, Dropped> {
+    let message = crate::clear::room_line_verification_input(line, at.key)
+        .map_err(Dropped::Unsigned)?;
+    check_line(line, at, || Ok(()))?;
+    Ok(message)
+}
+
+fn check_line(
+    line: &RoomLine,
+    at: &Reception,
+    signature: impl FnOnce() -> Result<(), ClearError>,
+) -> Result<Accepted, Dropped> {
+    judged(
         at,
         &line.line.room,
         line.line.at_ms,
-        || verify_room_line(line, at.key),
+        signature,
         true,
         line_end(&line.line, at.room.timer),
         || Ok(false),
         || worked(&line.line, &at.room.work),
-    );
-    said(judged, |taken| *taken)
+    )
 }
 
 /// A note that the judge accepted, as much of it as whoever acts on it

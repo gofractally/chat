@@ -96,3 +96,87 @@ test('work requires the host block, a fresh start and the intact binary payload 
     }
   }
 })
+
+test('WebCrypto and WASM agree on messages, tags, versions, and bad signatures', async () => {
+  const fast = await judge(module, 'webcrypto'),
+    portable = await judge(module, 'wasm')
+  assert.equal(fast.backend, 'webcrypto')
+  assert.equal(portable.backend, 'wasm')
+  const scope = await hash('verification')
+  const member = { key: portable.key, version: 3 }
+  const policy = { ttl: 15, every: 1000 }
+  const data = crypto.getRandomValues(new Uint8Array(206))
+  const line = portable.sign(scope, 7, 3, 10000, 0, 15, [], data)
+  const other = portable.sign(scope, 7, 3, 10000, 0, 15, [], data)
+  const args = [scope, 7, member, 10000, policy, 0, false, line]
+  const actual = await fast.verify(...args)
+  assert.deepEqual(actual, await portable.verify(...args))
+  assert.deepEqual(actual.bytes, data)
+  const sigStart =
+    6 + new DataView(line.buffer, line.byteOffset).getUint16(4, true) - 64
+  // Mutate multiple fields including actual signature bytes in the record.
+  const bad = []
+  for (const pos of [0, 4, 6, 14, 26, 42, 65, sigStart, line.length - 1]) {
+    const changed = line.slice()
+    changed[pos] ^= 1
+    bad.push(changed)
+  }
+  for (const j of [fast, portable]) {
+    for (const b of bad)
+      assert.equal(await j.verify(...args.slice(0, 7), b), null)
+    assert.equal(
+      await j.verify(
+        ...args.slice(0, 2),
+        { ...member, key: fast.key },
+        ...args.slice(3),
+      ),
+      null,
+    )
+    assert.equal(
+      await j.verify(
+        ...args.slice(0, 2),
+        { ...member, version: 2 },
+        ...args.slice(3),
+      ),
+      null,
+    )
+    assert.equal(
+      await j.verify(...args.slice(0, 3), 25000, ...args.slice(4)),
+      null,
+    )
+    assert.equal(
+      await j.verify(...args.slice(0, 5), 10001, ...args.slice(6)),
+      null,
+    )
+  }
+  const frames = await Promise.all(
+    [line, other, line, other].map((b) => fast.verify(...args.slice(0, 7), b)),
+  )
+  assert.equal(frames[0].id, frames[2].id)
+  assert.equal(frames[1].id, frames[3].id)
+  assert.notEqual(frames[0].id, frames[1].id)
+})
+
+test('a failed browser verification cannot silently use the fallback', async (t) => {
+  const signer = await judge(module, 'wasm')
+  const fast = await judge(module, 'webcrypto')
+  const scope = await hash('probe')
+  const frame = signer.sign(scope, 7, 1, 10000, 0, 15, [], Uint8Array.of(1))
+  const args = [
+    scope,
+    7,
+    { key: signer.key, version: 1 },
+    10000,
+    { every: 1000, ttl: 15 },
+    0,
+    false,
+    frame,
+  ]
+  assert.ok(await fast.verify(...args))
+  const mock = t.mock.method(crypto.subtle, 'verify', async () => false)
+  assert.equal(await fast.verify(...args), null)
+  assert.equal(mock.mock.callCount(), 1)
+  assert.equal(fast.backend, 'webcrypto')
+  assert.equal((await judge(module)).backend, 'wasm')
+  assert.ok(signer.check(...args))
+})

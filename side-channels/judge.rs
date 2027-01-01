@@ -5,7 +5,7 @@ use chat_core::{
     clear::{room_line_id, room_line_work_of, sign_room_line},
     keys::hash,
     room::{
-        judge_line, line_end, Arrival, Judged, Rate, Reception, Room, Standing, Start, WorkAsked,
+        judge_line, line_end, prepare_line_verification, Arrival, Judged, Rate, Reception, Room, Standing, Start, WorkAsked,
     },
     wire::{RoomLine, RoomLineSigned, RoomName},
     work::Work,
@@ -131,7 +131,7 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
         packet.extend(r.0);
         return Some(packet);
     }
-    if op != 2 {
+    if !matches!(op, 2 | 3) {
         return None;
     }
     let key = PinnedKey {
@@ -196,10 +196,18 @@ fn run(input: &[u8]) -> Option<Vec<u8>> {
     if flags & 16 == 0 && now < next_live_ms {
         return None;
     }
-    let Judged::Accepted(_) = judge_line(&signed, &at) else {
+    let mut out = Vec::new();
+    if op == 3 {
+        // Op 3 returns a verification request. The host must verify it before
+        // using any of the trailing bytes. Op 2 remains the full WASM judge.
+        let message = prepare_line_verification(&signed, &at).ok()?;
+        out.extend(signed.sig);
+        out.extend(u16::try_from(message.len()).ok()?.to_le_bytes());
+        out.extend(message);
+    } else if !matches!(judge_line(&signed, &at), Judged::Accepted(_)) {
         return None;
-    };
-    let mut out = room_line_id(line).ok()?.to_vec();
+    }
+    out.extend(room_line_id(line).ok()?);
     out.extend(now.saturating_add(every_ms).to_le_bytes());
     out.extend(line_end(line, ttl)?.to_le_bytes());
     out.extend(line.at_ms.to_le_bytes());
@@ -253,6 +261,16 @@ fn signed_bytes_require_scope_membership_and_freshness() {
     check.extend([0; 16]);
     check.extend(frame);
     assert!(run(&check).unwrap().ends_with(&[0, 34, 255]));
+    let mut native = check.clone();
+    native[0] = 3;
+    let request = run(&native).unwrap();
+    let offset = 66 + u16::from_le_bytes(request[64..66].try_into().unwrap()) as usize;
+    assert_eq!(&request[offset..], run(&check).unwrap());
+    assert!(chat_core::keys::verify_digest(
+        &native[58..91].try_into().unwrap(),
+        &hash(&request[66..offset]),
+        &request[..64].try_into().unwrap(),
+    ));
     for (position, value) in [
         (1, 12),
         (33, 8),

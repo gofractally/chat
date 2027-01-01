@@ -27,6 +27,22 @@ await stream.publish(Uint8Array.of(0, 255, 1), 10000)
 
 TTL is in seconds in the policy. The optional publication lifetime is in whole seconds expressed in milliseconds. `every` is the minimum spacing in milliseconds per author. Snapshots copy the payload and sort by logical clock then signed ID. Replay of a prior message cannot reactivate it. History repair asks a peer for its last 32 retained messages on that stream. Histories converge when peers have the same valid events. Partial connectivity, expiry and local rate decisions can produce different views.
 
+## Signature verification in a browser
+
+Use `await host.receive(peer, frame)` when you need an admission result. Signature verification is asynchronous. The carrier can hand it a frame without waiting. The host bounds concurrent work, copies input, and rechecks permission, membership, policy revision, deduplication, quota and expiry after the wait.
+
+The channel still uses Chat suite 1. At startup the host tries a locally signed message with a compressed P-256 key and WebCrypto. If that fails, the session uses the complete WASM judge. A failed check of a peer message cannot select a different verifier. `publicRoom().verifier()` reports the selected backend. This applies to binary Chat side channels. The private messaging plugin and account authorization stay unchanged.
+
+The WASM adapter checks the typed line, author binding, canonical low-S signature form, work, payload hash and room rules. Its op 3 returns a **pending** request with the signature, labelled PSSZ bytes and untrusted event fields. The JS host passes the original bytes to ECDSA with SHA-256. Giving WebCrypto the already hashed digest would sign or check a different message. Only successful verification allows the host to decode and admit the event. Op 2 continues to perform the whole check in WASM. Only public key imports and routing IDs are cached by key. Caches are bounded to 1,024 entries each per JS realm.
+
+## Optional freshness limit
+
+A trusted local policy can set `minRemainingMs` to reserve time before the signed line expires. For example, with 3000 a message with 30 seconds left is useful for another 27 seconds regardless of transit time. At the cutoff the host stops serving it to reads, subscriptions and repair. Omitting the setting keeps the ordinary signed lifetime. Applications must also enforce any earlier payload deadline. Clock skew still matters.
+
+Both paths can reject late data, unwanted repairs and known IDs before doing signature work. Both paths check again before admission. A stream with this policy allows up to eight concurrent incoming checks and the public helper keeps at most 32 pending IDs, evicting the oldest when full. Applications can read `publicRoom().drops()` for cumulative stale, busy and evicted counts. These count local operations, including repeated copies. They are not unique messages lost by the network.
+
+`stream.subscribe((reason, id) => …)` includes the new message ID on insertion. `stream.read(id)` returns a fresh copy with its local deadline or nothing if unavailable. The public helper uses this incremental path instead of copying the entire snapshot for each new line. Its optional third callback argument is the deadline in Unix milliseconds. A single idle timer per ephemeral stream reclaims expired payloads and IDs. Reads and repairs always check deadlines. An application holding its own copy must still enforce any independent business deadline.
+
 ## What is signed
 
 `judge.rs` calls Chat's existing line signing, ID, validation and expiry functions. A binary frame carries the signed line on a separate data channel. Its synthetic room and body commit to the chain, room instance, room name, protocol owner and name, major version and policy revision. Wire version 2 carries a little-endian u32 block hint, a u16 PSSZ line length, the signed line and up to 960 unmodified payload bytes. The signed text commits to the scope and payload hashes. The receiver verifies the hint against the signed block. These lines never enter text chat. The 960 byte transport constraint has no bearing on transaction claims. All admitted peers can read a stream. Use a separate direct protocol for sensitive data.
@@ -40,6 +56,13 @@ Run in the Chat checkout. The checked-in Wasm suffices for the JS tests. `rtc.cj
 ```sh
 node --test side-channels/*.test.mjs
 node side-channels/rtc.cjs
+# With Playwright installed in a scratch working directory and Chrome on this machine
+cp "$CHAT_SOURCE/side-channels/tests/verify-bench.mjs" .
+node verify-bench.mjs "$CHAT_SOURCE/side-channels"
 # Optional rebuild and Rust adapter test, with the offline dependencies for native/test.py
 python3 -B side-channels/build.py /path/to/psibase /path/to/psio
 ```
+
+### Reading the browser benchmark
+
+The sequential test alternates five rounds per verifier over 1,000 signed lines from 32 keys. It checks that both backends agree on the decoded events and reject 1,000 mutations. The worker test uses the same corpus with 16 total requests in flight and six rotating rounds of 3,000 lines per configuration. `workerRounds` gives elapsed milliseconds. `0` runs the browser verifier on the page, while `1` and `4` include structured cloning to and from dedicated workers. The generated test signing keys stay in the page. This measures isolated verification with warmed keys. The live host uses asynchronous WebCrypto and does not start a pool per conversation.

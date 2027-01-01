@@ -78,13 +78,13 @@ test('two apps, independent protocols, membership and caller grants', async () =
   await assert.rejects(wa2.publish(body))
   await poll.publish(body)
   const first = posts[0].data
-  assert.ok(b.receive('1', first))
-  assert.ok(!b.receive('1', first))
+  assert.ok(await b.receive('1', first))
+  assert.ok(!(await b.receive('1', first)))
   const bad = first.slice()
   bad.set(posts[1].data.slice(1, 33), 1)
-  assert.ok(!b.receive('1', bad))
+  assert.ok(!(await b.receive('1', bad)))
   assert.equal((await otherB.snapshot()).events.length, 0)
-  assert.ok(b.receive('1', posts[1].data))
+  assert.ok(await b.receive('1', posts[1].data))
   const e = (await rb.snapshot()).events[0]
   assert.equal(e.id, id)
   e.bytes.fill(0)
@@ -110,24 +110,24 @@ test('convergence after reverse arrival, bounded repair, replay, expiry', async 
     [a, [x, y]],
     [b, [y, x]],
   ])
-    for (const m of pair) h.receive(m.from, m.data)
+    for (const m of pair) await h.receive(m.from, m.data)
   assert.deepEqual(
     (await writers[0].snapshot()).events,
     (await writers[1].snapshot()).events,
   )
   c.sync('1')
   const ask = posts.at(-1)
-  assert.ok(a.receive('3', ask.data))
+  assert.ok(await a.receive('3', ask.data))
   const answers = posts.slice(-2)
-  for (const m of answers.reverse()) assert.ok(c.receive('1', m.data))
+  for (const m of answers.reverse()) assert.ok(await c.receive('1', m.data))
   assert.deepEqual(
     (await writers[2].snapshot()).events,
     (await writers[0].snapshot()).events,
   )
-  assert.ok(!b.receive('1', answers[0].data))
+  assert.ok(!(await b.receive('1', answers[0].data)))
   advance(4000)
   assert.equal((await writers[2].snapshot()).events.length, 0)
-  assert.ok(!c.receive('1', answers[0].data))
+  assert.ok(!(await c.receive('1', answers[0].data)))
 })
 test('bad data never consumes the honest author quota or crosses rooms', async () => {
   const {
@@ -140,12 +140,12 @@ test('bad data never consumes the honest author quota or crosses rooms', async (
   await pub.publish(body)
   const line = posts[0].data
   for (const n of [0, 44, 45, line.length - 1])
-    assert.ok(!b.receive('1', line.slice(0, n)))
-  assert.ok(!b.receive('1', new Uint8Array(2561)))
+    assert.ok(!(await b.receive('1', line.slice(0, n))))
+  assert.ok(!(await b.receive('1', new Uint8Array(2561))))
   const edited = line.slice()
   edited[edited.length - 1] ^= 1
-  assert.ok(!b.receive('1', edited))
-  assert.ok(b.receive('1', line))
+  assert.ok(!(await b.receive('1', edited)))
+  assert.ok(await b.receive('1', line))
   assert.equal((await diff.snapshot()).events.length, 0)
   assert.equal((await sub.snapshot()).events.length, 1)
 })
@@ -160,7 +160,7 @@ test('membership generation invalidates retained messages and a recreated room c
   const source = await writer(a),
     dest = await reader(b)
   await source.publish(body)
-  assert.ok(b.receive('1', posts[0].data))
+  assert.ok(await b.receive('1', posts[0].data))
   roster['1'].version++
   assert.equal((await dest.snapshot()).events.length, 0)
   settings.incarnation = 'second'
@@ -172,4 +172,44 @@ test('membership generation invalidates retained messages and a recreated room c
   } finally {
     delete settings.incarnation
   }
+})
+
+test('admission rechecks membership and expiry while native verification is pending', async () => {
+  const {
+    hosts: [a, b],
+    posts,
+    roster,
+    advance,
+  } = await room()
+  const tx = await writer(a),
+    rx = await reader(b)
+  await tx.publish(body, 4000)
+  const frame = posts[0].data
+  const first = b.receive('1', frame)
+  roster['1'].banned = true
+  assert.equal(await first, false)
+  roster['1'].banned = false
+  const next = b.receive('1', frame)
+  advance(4000)
+  assert.equal(await next, false)
+  assert.deepEqual((await rx.snapshot()).events, [])
+})
+test('a delayed verification commits at most one copy and honors channel closure', async () => {
+  const {
+    hosts: [a, b, c],
+    posts,
+  } = await room()
+  const tx = await writer(a),
+    rx = await reader(b),
+    removed = await reader(c)
+  await tx.publish(body, 4000)
+  const frame = posts[0].data
+  const pending = c.receive('1', frame)
+  removed.close()
+  assert.equal(await pending, false)
+  const outcomes = await Promise.all(
+    Array.from({ length: 4 }, () => b.receive('1', frame)),
+  )
+  assert.equal(outcomes.filter(Boolean).length, 1)
+  assert.equal((await rx.snapshot()).events.length, 1)
 })

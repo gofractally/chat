@@ -221,6 +221,13 @@ async function graph() {
   return {
     peers: peers.length,
     identities: ids.size,
+    webcrypto: peers.filter((p) => p.verifier === 'webcrypto').length,
+    drops: Object.fromEntries(
+      ['stale', 'busy', 'evicted'].map((key) => [
+        key,
+        peers.reduce((a, p) => a + (p.drops[key] || 0), 0),
+      ]),
+    ),
     accounts: new Set(members.filter((c) => c.name).map((c) => c.name)).size,
     connected: peers.filter((p) => p.links.length > 0).length,
     component: seen.size,
@@ -449,7 +456,8 @@ try {
   stopping = true
   for (const c of members) if (c) c.sock.close()
   const finish = setTimeout(() => {
-    for (const c of members) if (c && c.sock.readyState !== WebSocket.CLOSED) c.sock.terminate()
+    for (const c of members)
+      if (c && c.sock.readyState !== WebSocket.CLOSED) c.sock.terminate()
   }, 3000)
   finish.unref()
   await Promise.all(browsers.map((b) => b.close()))

@@ -26,3 +26,7 @@ Enable [XIntro and XPeers](FEDERATION.md) on each serving node. XPeers supplies 
 - The service keeps only its local sockets and bounded bridge samples for remote topics. Local close removes the session. Remote advertisements expire after 24 seconds of chain time without renewal. Public offers can remain valid until signed expiry even when the author's connection closes.
 - A server or relay can learn metadata and interfere with discovery. WebRTC peers may learn network addresses. An anonymous session key establishes no authority to trade. Each application verifies its own payload. Public rooms are independent of Home's private contact preferences.
 - The current node cap is 2,048 local subscriptions and six per app per account. The channel host retains bounded recent history. See [federation and the WebRTC benchmark](FEDERATION.md) for the other resource limits.
+
+## Receiver options
+
+See [verification and freshness](README.md#signature-verification-in-a-browser) for the native P-256 verifier and WASM fallback. The local `minRemainingMs` policy is optional. Use it for replaceable data where a missed old update is preferable to a growing backlog. Old, busy and evicted events are counted locally. Normal room messages keep the existing policy unless their host opts in.

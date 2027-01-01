@@ -21,7 +21,7 @@ const policy = () => ({
   perSecond: 10,
   maxBytes: 32,
 })
-async function line(t) {
+async function line(t, options = {}) {
   const peers = []
   for (let i = 0; i < 3; i++) {
     const identity = await judge(module)
@@ -39,7 +39,8 @@ async function line(t) {
         if (j >= 0 && Math.abs(j - i) <= 1)
           return { key: peers[j].identity.key, version: 1 }
       },
-      policy,
+      policy: () => ({ ...policy(), ...options.policy }),
+      now: options.now,
       grant: () => true,
       send: (to, frame, except) => p.queue.push({ to, frame, except }),
     })
@@ -88,4 +89,59 @@ test('inventory asks only for missing ids, verifies replies and suppresses dupli
     (await c.handle.snapshot()).events.map((e) => e.id),
     [id],
   )
+})
+
+test('short-lived channels decline late frames before WebCrypto, and never repair expired bodies', async (t) => {
+  let time = 100000
+  const [a, b, c] = await line(t, {
+    now: () => time,
+    policy: { ttl: 60, minRemainingMs: 3000 },
+  })
+  const id = await a.handle.publish(Uint8Array.of(17))
+  const live = a.queue.shift().frame
+  time += 30000
+  assert.equal(await b.host.receive(a.id, live), true)
+  assert.equal(b.handle.read(id).bytes[0], 17)
+  b.queue.length = 0
+  const verification = t.mock.method(crypto.subtle, 'verify')
+  assert.equal(await b.host.receive(a.id, live), false)
+  assert.equal(verification.mock.callCount(), 0)
+  time += 26999
+  assert.ok(b.handle.read(id))
+  time++
+  assert.equal(b.handle.read(id), undefined)
+  assert.equal(await c.host.receive(b.id, live), false)
+  assert.equal(verification.mock.callCount(), 0)
+  assert.equal(c.handle.drops().stale, 1)
+  b.host.sync(c.id)
+  assert.equal(b.queue.length, 0)
+  assert.equal((await b.handle.snapshot()).events.length, 0)
+})
+test('idle ephemeral streams notify subscribers when retained lines expire', async (t) => {
+  let clock = 100000
+  const [a] = await line(t, {
+    now: () => clock,
+    policy: { minRemainingMs: 14900 },
+  })
+  const id = await a.handle.publish(Uint8Array.of(30))
+  assert.ok(a.handle.read(id))
+  const notifications = []
+  a.handle.subscribe((reason, line) => notifications.push([reason, line]))
+  clock += 100
+  await new Promise((resolve) => setTimeout(resolve, 180))
+  assert.deepEqual(notifications, [['changed', undefined]])
+  assert.equal(a.handle.read(id), undefined)
+})
+test('ordinary streams keep eligible history and discard invalid permissions on incremental reads', async (t) => {
+  let time = 100000
+  const [a, b] = await line(t, { now: () => time })
+  const id = await a.handle.publish(Uint8Array.of(8))
+  time += 5000
+  assert.equal(await b.host.receive(a.id, a.queue.shift().frame), true)
+  const e = b.handle.read(id)
+  assert.equal(e.bytes[0], 8)
+  e.bytes[0] = 123
+  assert.equal(b.handle.read(id).bytes[0], 8)
+  b.handle.close()
+  assert.throws(() => b.handle.read(id), /Closed/)
 })
