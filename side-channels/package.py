@@ -8,14 +8,11 @@ import sys
 
 src, dest = map(Path, sys.argv[1:3])
 server = src / "server"
-test = sys.argv[3:] == ["--test-fixture"]
-service = "chatbench" if test else "roomlink"
-meta = dict(name="ChatBench" if test else "ChatRoomLink", version="0.3.0", scope="local",
-            description="Disposable load fixture" if test else "Chat public room WebRTC introductions across nodes",
+service = "roomlink"
+meta = dict(name="ChatRoomLink", version="0.4.0", scope="local",
+            description="Chat public room WebRTC introductions across nodes",
             depends=[], accounts=[service], services=[service], exports=[dict(name=service, service=service)])
 info = dict(flags=[], schema=json.loads((server / (service + ".schema.json")).read_bytes()))
-if test:
-    info["server"] = service
 assert info["schema"]["service"] == service
 
 

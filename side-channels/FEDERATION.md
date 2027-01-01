@@ -1,50 +1,54 @@
-# Public rooms over psinode P2P
+# Public room discovery across psinodes
 
-Install [ChatRoomLink](PUBLIC.md) on **each participating psinode**, including any intermediate node that should relay introductions. This is a review implementation for cooperating operators on the same chain. It uses binary service messages on existing P2P WebSockets. The old /link endpoint and per-node connector have been removed.
+## Install and enable
 
-## Enable
+Use the matching [Psibase review](https://github.com/gofractally/psibase/tree/0304b6f03e2605ce9e15dbfc3c24bf6f6a4f553b). Build Home with its service stream support and serve it on the chain. Install XTimer, XPeers, XIntro and [ChatRoomLink](PUBLIC.md) locally. Reconnect P2P links after enabling channels. For upgrades from earlier reviews, restart the test nodes with empty session tables. Disable obsolete RoomLink proxy mappings. No separate rendezvous server or federation certificates are required.
 
-Install the matching XPeers and XTimer packages from [the reviewed Psibase source](https://github.com/gofractally/psibase/tree/2710f1669816e92cef5a0da06366b647010384ac/packages/local/XPeers). XTimer lets a callback schedule its next tick. ChatRoomLink 0.3.0 has no HTTP route and no privilege flags. Set the XPeers allowlist on both ends using the authenticated operator interface **before** connecting. PUT replaces the full channel allowlist. Include any other enabled services.
+The commands replace entire operator allowlists. Use a protected operator socket, retaining any other enabled services. Enable the channel on every hop. Only nodes serving browsers need the XIntro policy.
 
 ```sh
-curl --unix-socket "$SOCKET" -X PUT -H 'Content-Type: application/json' \
+curl -fsS --unix-socket "$SOCKET" -X PUT -H 'Content-Type: application/json' \
   -d '{"services":["roomlink"]}' "http://x-peers.$DOMAIN/channels"
-curl --unix-socket "$SOCKET" "http://x-peers.$DOMAIN/channels"
+curl -fsS --unix-socket "$SOCKET" -X PUT -H 'Content-Type: application/json' \
+  -d '{"services":["roomlink"]}' "http://x-intro.$DOMAIN/streams"
+curl -fsS --unix-socket "$SOCKET" "http://x-peers.$DOMAIN/channels"
 ```
 
-Re-establish existing peer connections to negotiate the service. Check for `roomlink` on each desired link. An operator can disable it with `{"services":[]}` when it is the only configured channel. Other peers can still follow blocks. Before removing a local package, disable its channel. Install a compatible version at both ends. The /1 token negotiates the XPeers envelope only.
+## Where each message goes
 
-For nodes upgraded from 0.2, stop the previous connector and clear the obsolete HTTP mapping once on each operator socket. This revision of the local package manager can retain that mapping when the account remains installed.
+```text
+ App A inside Home                                        App B inside Home
+       | authenticated XIntro                         authenticated XIntro |
+       v                                                                   v
+    psinode A  <------- XPeers -------> relay <------- XPeers -------> psinode B
+    RoomLink                          RoomLink                         RoomLink
+       |    room digest, on-demand pages, addressed SDP                     |
+       +-------------------------------------------------------------------+
+ App A <=============== signed binary WebRTC side channel ===============> App B
+```
+
+1. The browser opens an app-scoped subscription. The node registers a disposable member key and returns a snapshot. Roster changes are batched, with additions and removals computed against the last published view. Disconnect removes the membership.
+2. A node gossips one digest per local room. A sequence number suppresses old announcements and duplicate routes. An equally fresh shorter route can win. The hop limit is eight. Relays without local members forward digests. They fetch pages only when downstream requests require them. Pages contain up to 72 members, and an assembled roster must be ordered and match its digest. During an update the last good roster can remain visible until its original expiration.
+3. Channel traffic, link changes and local service requests wake XPeers. A local join or leave requests a callback within 60 ms of scheduler time. A queued signal requests one within 10 ms. When occupied, a site renews its advertisement after six seconds of chain time. An empty room sends a withdrawal. Stale routes expire after 24 seconds of chain time. Outstanding lookups retry. An idle channel with no work has no periodic tick. If chain time stalls, discovery TTLs can stall too.
+4. Offer and answer SDP follow the selected path to the named participant. Nodes can see metadata and descriptions. No trade data travels in RoomLink. Applications verify signed channel data and retain their own authority checks. Discovery and signaling are lossy. Clients reconnect using a new snapshot. A node's reported membership is advisory.
+
+## Capacity and trust
+
+XPeers limits messages and bytes per link over elapsed time. Waking early cannot refill the budget. RoomLink bounds metadata to 512 route entries, 4,096 advertised members plus at most 4,096 previously verified members during replacement, and 64 queued signals. There are 2,048 local memberships per node, six per account and app, and 512 visible members per room. Different sites can see different subsets if a room exceeds capacity. Neither a key nor an app label proves an economic identity. Restrict this pilot to reviewed operators. Node CPU, aggregate output across many subscribers and block traffic still share resources. Apply additional room-level delivery budgets and transport prioritization before open public rollout.
+
+## Reproduce the three-node load run
+
+Use isolated local test nodes in a line. The middle node has no clients. Use Node 22 with esbuild on PATH and ws installed in a private output directory. In `QA_USERS` prepare a separate file `0.auth` through `499.auth` with the login output of individual throwaway test accounts for the assigned node. Keep test credentials outside all repositories. Default host prefixes are pitnet, pithub and pitwest, under .localhost. Override the three comma-separated prefixes with `QA_HOSTS`.
 
 ```sh
-curl --unix-socket "$SOCKET" -H 'Content-Type: application/json' \
-  -d '"roomlink"' "http://x-http.$DOMAIN/unregister_server"
+sh tests/build-load.sh "$PSIBASE_SOURCE" "$OUT"
+ulimit -n 4096
+QA_USERS="$PRIVATE" node "$OUT/load.mjs" "$EAST" "$HUB" "$WEST" > west.jsonl
+# Reverse the node-specific account login assignments before repeating.
+MAJORITY_AT_PRODUCER=1 QA_USERS="$REVERSE" node "$OUT/load.mjs" "$EAST" "$HUB" "$WEST" > east.jsonl
+python3 tests/compare-blocks.py "$HUB_LOG" "$WEST_LOG" FIRST-LAST
 ```
 
-## Where traffic goes
+Pass paths to three Unix sockets. Accounts 0–399 use west initially and 400–499 use east. A 32-second quiet period is followed by gradual admission, a 32-second idle period and a 32-second signaling period with a 24-second active center. Each direction carries ten 2,000-byte synthetic descriptions per second. The driver checks the authenticated account count, roster identities, recipient, duplicate delivery and disconnect fan-out. These are real WebSockets in a separate test namespace. WebRTC media, ICE and wallet execution require independent browser tests.
 
-| Step | Traffic | State |
-| --- | --- | --- |
-| Local join | Authenticated app query invokes `meet` | Disposable public key and opaque member ID, app, room, account and browser-derived lease ID on the serving node |
-| Discover | Small presence advertisement for each active origin and room, propagated up to eight hops | Best known route to that origin via a session handle, deadline, sequence and roster digest |
-| Fetch | Interested node asks its next hop for a changed roster, in pages of up to 72 members | Relays coalesce demand and can answer from cache. A branch with no local or downstream interest receives advertisements only |
-| Introduce | Short-lived connection description addressed to a destination site and member | Next hop, then the destination mailbox. SDP expires in 12 seconds |
-| Exchange | Browser-to-browser binary Chat channels | The app verifies its own signed messages. Settlement follows the normal transaction submission route |
-
-An occupied node advertises one digest for a given room, whether it hosts one user or 400. A digest is SHA-256 over sorted PSSZ members. Topics bind the app service and room. Every frame carries the chain ID. The local site ID is a session nonce taken from a random XPeers handle. Remote peers never receive the browser's secret, its account record or an instruction to use a raw socket. The digest detects inconsistent page assembly. It does not certify who created a roster.
-
-An unchanged roster normally sends a refresh about every six seconds of block time. The origin deadline follows its latest live lease and is never advanced by a relay. Nodes accept fresh sequences or a shorter path for the same sequence and suppress duplicates. No immediate global removal is guaranteed. After a link closes the next tick drops routes via that handle. A later refresh can restore an alternate path. During a partition a node can continue local introductions. Block time can stall on an isolated node.
-
-## Bounds and trust
-
-512 visible members per room, 2,048 local leases, six per application account, 512 remote routes, 4,096 advertised remote members across rooms, 64 queued outbound descriptions and 16 letters per local mailbox. XPeers supplies independent framing and traffic limits. Wide graphs and high churn can exhaust these limits. A changed digest refetches the whole affected site's roster. Partial pages are not exposed to browsers. Signals are best effort and browsers retry connectivity.
-
-Only deploy on links where operator access and network exposure are acceptable. Participants in discovery can observe topics, public keys and SDP, including possible network addresses. An enabled peer can invent or suppress advertisements, elicit a public roster or modify signaling. Neither names nor hashes authenticate relays. Transport encryption depends on the underlying node connection. Use the normal secure browser origin and node transport policy. This protocol adds no new certificate authority. It is unsuitable for confidential or access-controlled rooms. WebRTC reachability across restrictive NATs may still require ICE infrastructure.
-
-## Reproduce load on an isolated developer chain
-
-In `side-channels` run `sh tests/build-fixture.sh "$OUT/benchmark"`. Install the separate ChatBench package from `$OUT/benchmark/repo` locally only on the two test endpoints, never on a public node. Use the three-host fixture in the Exchange repository. Run `python3 tests/load.py "$EAST_SOCKET" "$HUB_SOCKET" "$WEST_SOCKET" 60`. For alternate test site names append three host prefixes after the duration, e.g. `45 pithub pita pitwest`. Set `MAJORITY_AT_WEST=1` to reverse the 400/100 placement. Remove ChatBench or discard the isolated chain afterward. Only the protected test endpoint accepts synthetic account numbers. It operates in its own app namespace and performs real RoomLink calls.
-
-The script samples the three heads approximately every 20 ms, checks matching IDs at contiguous common heights, and records observed delays in ms (median, p95, max). Negative observed delays can arise from sampling order. Counters show service-frame bytes and incoming budget drops. The two phases are quiet and loaded. The latter targets 400 and 100 sessions polling every 3.3 s. It adds 2,000-byte synthetic signaling descriptions in both directions with a warmup and drain period. Signals are best effort and a newer pending description from the same sender replaces an older one. Check achieved poll counts, complete rosters, sent and read counts and head delays together. This measures discovery, signaling and block following on a local chain. It excludes browser ICE cost, WAN congestion, independent delta-only sync, and the WebRTC data plane.
-
-To separate sampling delays from block application, retain the two follower logs with millisecond UTC timestamps and accepted block IDs. On the same machine run `python3 tests/compare-blocks.py first.log last.log 15222-15267 15267-15312` with your own phase heights. The lower endpoint is the initial sample. The script requires every subsequent height and matching block IDs. It reports the median, p95 and maximum time from the first follower's acceptance to the last follower's acceptance and the last follower's block interval. Do not interpret a gap in the polling trace as proof of a missing block. The log comparison uses a shared clock.
+Only the measurement process samples XPeers /channels for block heights, IDs and link counters at roughly 20 ms intervals. Its lag estimates can be negative due to sampling order. For higher resolution use the matching accepted-block logs on one clock, passing each reported first-last height interval. The first height is excluded. Do not infer WAN behavior or consensus safety from local timings.

@@ -1,5 +1,4 @@
-//! An optional, unprivileged, node-local Psibase service for Chat public rooms.
-//! Session data only. The calling app owns its room namespace.
+//! Public rooms over authenticated, node-local XIntro streams.
 mod mesh;
 mod wire;
 #[psibase::service(name = "roomlink")]
@@ -7,205 +6,269 @@ pub mod service {
     use super::{mesh, wire::*};
     use psibase::*;
     use psio::{from_pssz, to_pssz, PsszPack, PsszUnpack};
+    use std::collections::{BTreeMap, BTreeSet};
 
+    const LIVE: &[u8] = &[7];
+    const VIEW: &[u8] = &[8];
     #[derive(Clone, PsszPack, PsszUnpack)]
     pub(super) struct Lease {
         pub(super) app: AccountNumber,
         pub(super) room: String,
         owner: AccountNumber,
-        pub(super) until: u32,
-        window: u32,
-        quota: u8,
+        handle: u64,
         pub(super) member: Member,
     }
-
-    #[derive(Clone, PsszPack, PsszUnpack)]
-    struct Letter {
-        expires: u32,
-        packet: Signal,
+    fn session() -> KvHandle {
+        KvHandle::new(
+            DbId::Session,
+            &psio::to_key(&get_service()),
+            KvMode::ReadWrite,
+        )
     }
-    fn mailbox(app: AccountNumber, id: u64) -> Vec<u8> {
-        psio::to_key(&(1u8, app, id))
+    fn status() -> StatusRow {
+        kv_get::<StatusRow, _>(
+            &KvHandle::new(DbId::Native, &[], KvMode::Read),
+            &status_key(),
+        )
+        .unwrap()
+        .unwrap()
     }
-    pub(super) fn put(
-        db: &KvHandle,
-        app: AccountNumber,
-        now: u32,
-        from: u64,
-        s: &Signal,
-        expires: u32,
-    ) {
-        let target = mailbox(app, s.peer);
-        let mut held: Vec<Letter> = kv_get_bytes(db, &target)
-            .map(|r| from_pssz(&r).unwrap())
-            .unwrap_or_default();
-        held.retain(|v| v.expires > now && v.packet.peer != from);
-        if held.len() < 16 {
-            let mut packet = s.clone();
-            packet.peer = from;
-            held.push(Letter { expires, packet });
-            kv_put_bytes(db, &target, &to_pssz(&held));
+    pub(super) fn live(db: &KvHandle) -> Vec<Lease> {
+        kv_get_bytes(db, LIVE)
+            .map(|v| from_pssz(&v).unwrap())
+            .unwrap_or_default()
+    }
+    pub(super) fn wake(ms: u32) {
+        native::call(
+            get_service(),
+            account!("x-peers"),
+            MethodNumber::from("wake"),
+            &to_pssz(&(ms,)),
+            0,
+        )
+        .expect("schedule RoomLink");
+    }
+    fn publish(handles: Vec<u64>, event: Roster) {
+        if !handles.is_empty() {
+            native::call(
+                get_service(),
+                account!("x-intro"),
+                MethodNumber::from("publish"),
+                &to_pssz(&(handles, to_pssz(&event))),
+                0,
+            )
+            .expect("publish");
         }
     }
-
-    fn deliver(
-        db: &KvHandle,
+    pub(super) fn signal(l: &Lease, from: u64, s: &Signal) {
+        let mut packet = s.clone();
+        packet.peer = from;
+        publish(
+            vec![l.handle],
+            Roster {
+                id: 0,
+                members: vec![],
+                left: vec![],
+                inbox: vec![packet],
+            },
+        );
+    }
+    #[derive(PsszPack, PsszUnpack)]
+    struct View {
         app: AccountNumber,
-        user: AccountNumber,
-        now: u32,
-        p: &Poll,
-    ) -> Vec<u8> {
-        let addr = sha256(&to_pssz(&(app, user, &p.room, &p.session)));
-        let id = u64::from_le_bytes(addr[..8].try_into().unwrap()) | 1;
-        let mut leases: Vec<Lease> = kv_get_bytes(db, &[0])
-            .map(|r| from_pssz(&r).unwrap())
+        room: String,
+        members: Vec<Member>,
+    }
+    // Take each snapshot and its matching delta from one view. A subscriber
+    // joining mid-batch must never retain someone who also left mid-batch.
+    pub(super) fn update(db: &KvHandle, leases: &[Lease], paths: &[mesh::Route]) {
+        let old: Vec<View> = kv_get_bytes(db, VIEW)
+            .map(|v| from_pssz(&v).unwrap())
             .unwrap_or_default();
-        leases.retain(|l| {
-            if l.until <= now || (l.app == app && l.member.id == id && p.leave) {
-                kv_remove_bytes(db, &mailbox(l.app, l.member.id));
-                false
-            } else {
-                true
-            }
-        });
-        let mut answer = Roster {
-            id,
-            members: vec![],
-            inbox: vec![],
-        };
-        if p.leave {
-            kv_put_bytes(db, &[0], &to_pssz(&leases));
-            return to_pssz(&answer);
+        let mut views = vec![];
+        let mut rooms = BTreeMap::new();
+        for l in leases {
+            rooms
+                .entry((l.app.value, &l.room))
+                .or_insert_with(Vec::new)
+                .push(l);
         }
-        let same = |l: &Lease| l.app == app && l.room == p.room;
-        if let Some(l) = leases.iter_mut().find(|l| same(l) && l.member.id == id) {
-            if l.member.key != p.key || l.owner != user {
-                return vec![];
-            }
-            if l.window != now {
-                l.window = now;
-                l.quota = 0
-            }
-            l.quota = l.quota.saturating_add(1 + p.send.len() as u8);
-            if l.quota > 15 {
-                return vec![];
-            }
-            l.until = now + 24;
-        } else {
-            if leases.len() >= 2048
-                || leases.iter().filter(|l| same(l)).count() >= 512
-                || leases
+        for ((_, room), group) in rooms {
+            let app = group[0].app;
+            let prior = old.iter().find(|v| v.app == app && v.room == *room);
+            let mut members: Vec<Member> = group.iter().map(|l| l.member.clone()).collect();
+            mesh::extend(paths, app, room, &mut members);
+            members.sort_by_key(|m| m.id);
+            let prev = prior.map(|v| v.members.as_slice()).unwrap_or_default();
+            if members != prev {
+                let ids: BTreeSet<_> = members.iter().map(|m| m.id).collect();
+                let left = prev
                     .iter()
-                    .filter(|l| l.app == app && l.owner == user)
-                    .count()
-                    >= 6
-                || !p.send.is_empty()
-            {
-                return vec![];
+                    .filter(|m| !ids.contains(&m.id))
+                    .map(|m| m.id)
+                    .collect();
+                let added = members
+                    .iter()
+                    .filter(|m| {
+                        prev.binary_search_by_key(&m.id, |p| p.id)
+                            .map(|i| prev[i].key != m.key)
+                            .unwrap_or(true)
+                    })
+                    .cloned()
+                    .collect();
+                let mut existing = Vec::new();
+                for l in group {
+                    if prev.binary_search_by_key(&l.member.id, |m| m.id).is_ok() {
+                        existing.push(l.handle);
+                    } else {
+                        publish(
+                            vec![l.handle],
+                            Roster {
+                                id: l.member.id,
+                                members: members.clone(),
+                                left: vec![],
+                                inbox: vec![],
+                            },
+                        );
+                    }
+                }
+                publish(
+                    existing,
+                    Roster {
+                        id: 0,
+                        members: added,
+                        left,
+                        inbox: vec![],
+                    },
+                );
             }
-            leases.push(Lease {
+            views.push(View {
                 app,
-                room: p.room.clone(),
-                owner: user,
-                until: now + 24,
-                window: now,
-                quota: 1,
-                member: Member {
-                    id,
-                    key: p.key.clone(),
-                },
+                room: room.clone(),
+                members,
             });
         }
-        answer.members = leases
-            .iter()
-            .filter(|l| same(l))
-            .map(|l| l.member.clone())
-            .collect();
-        let mesh = mesh::routes(db, now);
-        mesh::extend(&mesh, app, &p.room, &mut answer.members);
-        let live = |peer| peer != id && answer.members.iter().any(|m| m.id == peer);
-        let mine = mailbox(app, id);
-        let read = |key: &[u8]| -> Vec<Letter> {
-            kv_get_bytes(db, key)
-                .map(|r| from_pssz(&r).unwrap())
-                .unwrap_or_default()
-        };
-        let held = read(&mine);
-        if !held.is_empty() {
-            let mut messages = held
-                .into_iter()
-                .filter(|v| v.expires > now && live(v.packet.peer));
-            answer.inbox = messages.by_ref().take(8).map(|v| v.packet).collect();
-            let rest: Vec<_> = messages.collect();
-            if rest.is_empty() {
-                kv_remove_bytes(db, &mine)
-            } else {
-                kv_put_bytes(db, &mine, &to_pssz(&rest));
-            }
-        }
-        for s in &p.send {
-            if !live(s.peer) || !s.description.starts_with("v=0\r\n") || s.description.len() > 3800
-            {
-                continue;
-            }
-            if leases.iter().any(|l| same(l) && l.member.id == s.peer) {
-                put(db, app, now, id, s, now + 12);
-            } else {
-                mesh::send(db, &mesh, app, &p.room, id, s, now);
-            }
-        }
-        kv_put_bytes(db, &[0], &to_pssz(&leases));
-        to_pssz(&answer)
+        kv_put_bytes(db, VIEW, &to_pssz(&views));
     }
-
+    fn event(
+        db: &KvHandle,
+        now: u32,
+        handle: u64,
+        user: AccountNumber,
+        app: AccountNumber,
+        kind: u8,
+        data: &[u8],
+    ) -> bool {
+        let mut leases = live(db);
+        let held = leases
+            .iter()
+            .position(|l| l.handle == handle && l.owner == user && l.app == app);
+        match kind {
+            240 if held.is_none() => {
+                let Ok(j) = from_pssz::<Join>(data) else {
+                    return false;
+                };
+                if !mesh::valid_room(&j.room)
+                    || j.key.len() != 33
+                    || !matches!(j.key[0], 2 | 3)
+                    || leases.len() >= 2048
+                    || leases
+                        .iter()
+                        .filter(|l| l.app == app && l.owner == user)
+                        .count()
+                        >= 6
+                {
+                    return false;
+                }
+                let hash = sha256(&to_pssz(&(app, user, handle)));
+                let id = u64::from_le_bytes(hash[..8].try_into().unwrap()) | 1;
+                let mut members: Vec<Member> = leases
+                    .iter()
+                    .filter(|l| l.app == app && l.room == j.room)
+                    .map(|l| l.member.clone())
+                    .collect();
+                mesh::extend(&mesh::routes(db, now), app, &j.room, &mut members);
+                if members.len() >= 512 || members.iter().any(|m| m.id == id) {
+                    return false;
+                }
+                let member = Member { id, key: j.key };
+                leases.push(Lease {
+                    app,
+                    owner: user,
+                    handle,
+                    room: j.room,
+                    member,
+                });
+                kv_put_bytes(db, LIVE, &to_pssz(&leases));
+                wake(60);
+            }
+            241 => {
+                let Some(idx) = held else { return false };
+                let Ok(s) = from_pssz::<Signal>(data) else {
+                    return false;
+                };
+                let me = &leases[idx];
+                if s.peer == me.member.id
+                    || !s.description.starts_with("v=0\r\n")
+                    || s.description.len() > 3800
+                {
+                    return false;
+                }
+                if let Some(target) = leases
+                    .iter()
+                    .find(|l| l.app == app && l.room == me.room && l.member.id == s.peer)
+                {
+                    signal(target, me.member.id, &s);
+                } else {
+                    mesh::send(
+                        db,
+                        &mesh::routes(db, now),
+                        app,
+                        &me.room,
+                        me.member.id,
+                        &s,
+                        now,
+                    );
+                    wake(10);
+                }
+            }
+            242 => {
+                if let Some(idx) = held {
+                    leases.swap_remove(idx);
+                    kv_put_bytes(db, LIVE, &to_pssz(&leases));
+                    wake(60);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    #[action]
+    fn uiStream(
+        handle: u64,
+        user: AccountNumber,
+        app: AccountNumber,
+        kind: u8,
+        data: Vec<u8>,
+    ) -> bool {
+        if get_sender() != account!("x-intro")
+            || data.len() > 4096
+            || user.value == 0
+            || app.value == 0
+        {
+            return false;
+        }
+        let now = status().current.time.ticks();
+        let db = session();
+        subjective_tx! {event(&db,now,handle,user,app,kind,&data)}
+    }
     #[action]
     fn peerTick(data: Vec<u8>) -> Vec<u8> {
         if get_sender() != account!("x-peers") || data.len() > 56000 {
             return vec![];
         }
-        let status = kv_get::<StatusRow, _>(
-            &KvHandle::new(DbId::Native, &[], KvMode::Read),
-            &status_key(),
-        )
-        .unwrap()
-        .unwrap();
-        let db = KvHandle::new(
-            DbId::Session,
-            &psio::to_key(&get_service()),
-            KvMode::ReadWrite,
-        );
-        subjective_tx! {mesh::tick(&db,status.current.time.ticks(),status.chainId,&data)}
-    }
-
-    #[action]
-    fn meet(user: AccountNumber, data: Vec<u8>) -> Vec<u8> {
-        let app = get_sender();
-        if data.len() > 32768 || user.value == 0 {
-            return vec![];
-        }
-        let Ok(p) = from_pssz::<Poll>(&data) else {
-            return vec![];
-        };
-        if p.key.len() != 33
-            || !matches!(p.key[0], 2 | 3)
-            || p.session.len() != 32
-            || p.send.len() > 8
-            || !mesh::valid_room(&p.room)
-        {
-            return vec![];
-        }
-        let status = kv_get::<StatusRow, _>(
-            &KvHandle::new(DbId::Native, &[], KvMode::Read),
-            &status_key(),
-        )
-        .unwrap()
-        .unwrap();
-        let now = status.current.time.ticks();
-        let db = KvHandle::new(
-            DbId::Session,
-            &psio::to_key(&get_service()),
-            KvMode::ReadWrite,
-        );
-        subjective_tx! {deliver(&db,app,user,now,&p)}
+        let state = status();
+        let db = session();
+        subjective_tx! {mesh::tick(&db,state.current.time.ticks(),state.chainId,&data)}
     }
 }

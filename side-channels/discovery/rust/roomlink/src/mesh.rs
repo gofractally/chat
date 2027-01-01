@@ -2,7 +2,7 @@
 //! Flood a room digest per site. Fetch changed members only on demand.
 //! Neither app messages nor browser session secrets enter these frames.
 use super::{
-    service::{put, Lease},
+    service::{live, signal, update, wake},
     wire::{Member, Signal},
 };
 use psibase::*;
@@ -13,7 +13,7 @@ const MAX_HOPS: u8 = 8;
 const MAX_SITES: usize = 512;
 const MAX_MEMBERS: usize = 4096;
 const PAGE: usize = 72;
-const ROUTES: &[u8] = &[4];
+const ROUTES: &[u8] = &[9];
 const MAIL: &[u8] = &[5];
 const NODE: &[u8] = &[6];
 #[derive(Clone, PsszPack, PsszUnpack)]
@@ -41,6 +41,10 @@ pub(super) struct Route {
     ad: Ad,
     via: u64,
     members: Vec<Member>,
+    // Keep the previous, verified page set until its own expiry. Otherwise
+    // one join briefly evicts an entire remote site during every re-fetch.
+    previous: Vec<Member>,
+    previous_until: u32,
     asked: u32,
     demand: u32,
 }
@@ -98,9 +102,21 @@ pub(super) fn routes(db: &KvHandle, now: u32) -> Vec<Route> {
         .map(|v| from_pssz(&v).unwrap())
         .unwrap_or_default();
     all.retain(|r| r.ad.until > now);
+    for r in &mut all {
+        if r.previous_until <= now {
+            r.previous.clear();
+        }
+    }
     all
 }
 impl Route {
+    fn visible(&self) -> &[Member] {
+        if self.complete() {
+            &self.members
+        } else {
+            &self.previous
+        }
+    }
     fn complete(&self) -> bool {
         self.members.len() == self.ad.count as usize
     }
@@ -108,8 +124,8 @@ impl Route {
 pub(super) fn extend(all: &[Route], app: AccountNumber, room: &str, out: &mut Vec<Member>) {
     let key = topic(app, room);
     let mut ids: BTreeSet<_> = out.iter().map(|m| m.id).collect();
-    for r in all.iter().filter(|r| r.ad.room == key && r.complete()) {
-        for m in &r.members {
+    for r in all.iter().filter(|r| r.ad.room == key) {
+        for m in r.visible() {
             if out.len() >= 512 {
                 return;
             }
@@ -138,7 +154,7 @@ pub(super) fn send(
     let room = topic(app, room);
     if let Some(r) = all
         .iter()
-        .find(|r| r.ad.room == room && r.complete() && r.members.iter().any(|m| m.id == s.peer))
+        .find(|r| r.ad.room == room && r.visible().iter().any(|m| m.id == s.peer))
     {
         let mut q = pending(db, now);
         if q.len() < 64 {
@@ -187,8 +203,12 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
     let Ok(batch) = from_pssz::<Batch>(data) else {
         return vec![];
     };
+    let leases = live(db);
     if batch.peers.is_empty() {
-        return vec![];
+        kv_remove_bytes(db, ROUTES);
+        kv_remove_bytes(db, MAIL);
+        update(db, &leases, &[]);
+        return to_pssz(&Vec::<Packet>::new());
     }
     let mut node: Local = kv_get_bytes(db, NODE)
         .map(|v| from_pssz(&v).unwrap())
@@ -206,29 +226,23 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
     };
     let mut paths = routes(db, now);
     paths.retain(|r| batch.peers.contains(&r.via));
-    let leases: Vec<Lease> = kv_get_bytes(db, &[0])
-        .map(|v| from_pssz(&v).unwrap())
-        .unwrap_or_default();
     let mut local: BTreeMap<Hash, Vec<Member>> = BTreeMap::new();
-    let mut deadlines = BTreeMap::new();
-    for l in leases.iter().filter(|l| l.until > now) {
-        let key = topic(l.app, &l.room);
-        let last = deadlines.entry(key).or_insert(0u32);
-        *last = (*last).max(l.until);
-        local.entry(key).or_default().push(l.member.clone());
+    for l in &leases {
+        local
+            .entry(topic(l.app, &l.room))
+            .or_default()
+            .push(l.member.clone());
     }
-    // A lease cannot keep extending its announcement by merely being cached.
-    // A local node refreshes only when a member has actually polled again.
     let mut news = BTreeSet::new();
     let mut ads = vec![];
     for (&room, list) in &mut local {
         list.sort_by_key(|m| m.id);
         let hash = digest(list);
-        if let Some(ad) = node.ads.iter().find(|a| {
-            a.room == room
-                && a.digest == hash
-                && (a.until > now + 18 || a.until >= deadlines[&room])
-        }) {
+        if let Some(ad) = node
+            .ads
+            .iter()
+            .find(|a| a.room == room && a.digest == hash && a.until > now + 18)
+        {
             ads.push(ad.clone());
         } else {
             node.seq += 1;
@@ -237,17 +251,32 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                 site: node.site,
                 digest: hash,
                 count: list.len() as u16,
-                until: deadlines[&room],
+                until: now + 24,
                 seq: node.seq,
                 hops: 0,
             });
             news.insert((room, node.site));
         }
     }
+    // A withdrawal supersedes any cached roster through its original TTL.
+    for a in &node.ads {
+        if !local.contains_key(&a.room) && a.until > now {
+            let mut gone = a.clone();
+            if a.count != 0 {
+                node.seq += 1;
+                gone.seq = node.seq;
+                gone.count = 0;
+                gone.digest = [0; 32];
+                news.insert((a.room, node.site));
+            }
+            ads.push(gone);
+        }
+    }
     node.ads = ads;
     // Charge advertised cardinality before allocating roster pages. A new
     // sequence renews the route. An identical sequence can only shorten it.
     let mut total: usize = paths.iter().map(|r| r.ad.count as usize).sum();
+    let mut retained: usize = paths.iter().map(|r| r.previous.len()).sum();
     let mut mail = pending(db, now);
     for packet in batch.packets {
         let via = packet.peer;
@@ -265,7 +294,6 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                 || ad.site == 0
                 || ad.until <= now
                 || ad.until > now + 26
-                || ad.count == 0
                 || ad.count > 512
                 || ad.hops >= MAX_HOPS
             {
@@ -290,6 +318,14 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                 }
                 total = updated;
                 if r.ad.digest != ad.digest || r.ad.count != ad.count {
+                    if ad.count == 0 {
+                        retained -= r.previous.len();
+                        r.previous.clear();
+                    } else if r.complete() && retained + r.members.len() <= MAX_MEMBERS {
+                        r.previous = std::mem::take(&mut r.members);
+                        r.previous_until = r.ad.until;
+                        retained += r.previous.len();
+                    }
                     r.members.clear();
                     r.asked = 0;
                 }
@@ -301,6 +337,8 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                     ad,
                     via,
                     members: vec![],
+                    previous: vec![],
+                    previous_until: 0,
                     asked: 0,
                     demand: 0,
                 });
@@ -357,6 +395,9 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
                 {
                     r.members.clear();
                     r.asked = now
+                } else if r.complete() {
+                    retained -= r.previous.len();
+                    r.previous.clear();
                 }
             }
         }
@@ -372,15 +413,15 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
             }
             m.hops += 1;
             if m.site == node.site {
-                if let Some(l) = leases.iter().find(|l| {
-                    l.until > now && l.member.id == m.packet.peer && topic(l.app, &l.room) == m.room
-                }) {
-                    if paths.iter().any(|r| {
-                        r.ad.room == m.room
-                            && r.complete()
-                            && r.members.iter().any(|s| s.id == m.from)
-                    }) {
-                        put(db, l.app, now, m.from, &m.packet, m.expires)
+                if let Some(l) = leases
+                    .iter()
+                    .find(|l| l.member.id == m.packet.peer && topic(l.app, &l.room) == m.room)
+                {
+                    if paths
+                        .iter()
+                        .any(|r| r.ad.room == m.room && r.visible().iter().any(|s| s.id == m.from))
+                    {
+                        signal(l, m.from, &m.packet)
                     }
                 }
             } else if mail.len() < 64
@@ -443,6 +484,36 @@ pub(super) fn tick(db: &KvHandle, now: u32, chain: Hash, data: &[u8]) -> Vec<u8>
         if !wants.is_empty() {
             out.frame(via, vec![], wants, vec![]);
         }
+    }
+    update(db, &leases, &paths);
+    // Schedule just the earliest outstanding lease, page retry or queue drain.
+    let mut next = None;
+    let mut deadline = |seconds: u32| {
+        next = Some(
+            next.unwrap_or(u32::MAX)
+                .min(seconds.saturating_sub(now).max(1)),
+        );
+    };
+    for a in &node.ads {
+        deadline(if a.count == 0 {
+            a.until
+        } else {
+            a.until.saturating_sub(18)
+        });
+    }
+    for r in &paths {
+        deadline(r.ad.until);
+        if !r.previous.is_empty() {
+            deadline(r.previous_until);
+        }
+        if !r.complete() && (local.contains_key(&r.ad.room) || r.demand > now) {
+            deadline(now + 1);
+        }
+    }
+    if !mail.is_empty() {
+        wake(250)
+    } else if let Some(delay) = next {
+        wake(delay.saturating_mul(1000))
     }
     node.links = batch.peers;
     kv_put_bytes(db, NODE, &to_pssz(&node));
