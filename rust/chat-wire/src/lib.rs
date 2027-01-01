@@ -8,12 +8,15 @@
 //! Every record is pssz (psio derives). An account is its number (`u64`),
 //! which packs exactly as the chain's `AccountNumber` does.
 //!
-//! `serde_json` IS NO DEPENDENCY OF THIS CRATE, on which the service and
-//! the query service depend; nor of those two, nor of `chat-core`. The
-//! manifests of the four name it nowhere among what they are built
-//! from (the service's names it for its tests alone). That is not to
-//! say that no JSON text is made here: the records derive psio's text
-//! of their type (`JsonText`) beside their packing.
+//! `serde_json` IS NAMED AMONG THE DEPENDENCIES OF NONE OF FOUR
+//! MANIFESTS: not this crate's, on which the service and the query
+//! service depend, not theirs, and not `chat-core`'s (the service's
+//! names it for its tests alone), and no source of the four calls it
+//! but those tests. That is not to say that it is in no build, nor
+//! that no JSON text is made here: the platform's own crates bring it
+//! into the builds of the service and of the query service (`psibase`
+//! and `psio` among them), and the records derive psio's text of their
+//! type (`JsonText`) beside their packing.
 //! `vectors`, beside `src`, is TEST DATA AND NO CODE: files of what a
 //! client asks Chat's query service and what it is answered, for one
 //! small state that each file names. The service's tests hold the query
