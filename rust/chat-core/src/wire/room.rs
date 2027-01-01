@@ -151,9 +151,11 @@ pub const ROOM_COMING_ASKS: u32 = 5;
 /// takes its asks whatever is kept, and no coming gives anything back:
 /// four comings of an honest peer take 12 answers where it takes whole
 /// pages, and more where its page takes fewer lines an answer. So a
-/// peer whose link dropped three times in an hour would be refused,
-/// and would then ask that device nothing for an hour of its own
-/// clock.)
+/// peer whose link dropped three times in an hour would be refused
+/// by a device that keeps 2; one that keeps 8 would give it exactly
+/// what it took with whole pages, and refuse it at one ask more or
+/// where its page takes fewer lines. Refused, it would ask that
+/// device nothing for an hour of its own clock.)
 pub const ROOM_WINDOW_COMINGS: u32 = 8;
 /// THE ANSWERS ONE PEER IS GIVEN IN ONE WINDOW by a device that keeps
 /// `keep`: EVERYTHING THE DEVICE KEEPS, TWICE AN HOUR, AND NEVER FEWER
