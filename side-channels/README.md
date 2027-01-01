@@ -2,7 +2,9 @@
 
 A Chat host can carry multiple application streams on a single room's existing WebRTC connections. Each stream has its own signed messages, parents, retention, member interval, aggregate rate and repair requests. A drawing app can share ink and pointer movement independently. No app-specific rules are in the transport.
 
-This is an importable prototype on top of the [public room core](https://github.com/gofractally/chat/tree/aea78872ac901ea131118a8e7951492cd4fe5088). No core files, tables or installed plugin entry points changed. The [integration requests](CORE-REQUESTS.md) describe what production Chat still needs.
+[Automatic public-room discovery](PUBLIC.md) uses the optional ChatRoomLink node-local package. The publicRoom helper creates the session identity, finds participants and connects a bounded number of WebRTC links automatically. It uses the [public room core](https://github.com/gofractally/chat/tree/aea78872ac901ea131118a8e7951492cd4fe5088) and the carrier in this directory. The app embeds these Chat sources. There are no changes to the private messaging plugin or the chain tables.
+
+The following lower-level API is useful for applications that already have a roster and signaling. The [integration requests](CORE-REQUESTS.md) cover richer membership and plugin support.
 
 ## Ownership
 

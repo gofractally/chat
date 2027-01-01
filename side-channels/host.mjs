@@ -34,6 +34,7 @@ const LIVE = 0,
 const nonzero = (id) => /^[1-9][0-9]{0,19}$/.test(id) && BigInt(id) < 1n << 64n
 export async function createHost({
   module,
+  identity,
   chain,
   actor,
   member,
@@ -45,7 +46,7 @@ export async function createHost({
   actor = String(actor)
   if (!nonzero(actor) || typeof chain !== 'string' || !chain)
     throw Error('Missing channel identity')
-  const core = await judge(module)
+  const core = identity ?? (await judge(module))
   const streams = new Map(),
     handles = new Set()
   let stopped = false

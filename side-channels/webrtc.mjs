@@ -2,7 +2,7 @@
 // The caller owns signaling and the connection. We only own our data channels.
 import { hex } from './codec.mjs'
 const prefix = 'room-stream-v1-'
-export function carrier() {
+export function carrier(changed = () => {}) {
   const links = new Map()
   function send(peer, frame, except) {
     const scope = hex(frame.subarray(1, 33))
@@ -53,8 +53,10 @@ export function carrier() {
       channels.set(scope, ch)
       ch.binaryType = 'arraybuffer'
       ch.onopen = () => {
-        if (allowed(scope)) host.sync(peer, scope)
-        else ch.close()
+        if (allowed(scope)) {
+          host.sync(peer, scope)
+          changed()
+        } else ch.close()
       }
       ch.onmessage = ({ data }) => {
         if (
@@ -68,7 +70,10 @@ export function carrier() {
         host.receive(peer, frame)
       }
       ch.onclose = () => {
-        if (channels.get(scope) === ch) channels.delete(scope)
+        if (channels.get(scope) === ch) {
+          channels.delete(scope)
+          changed()
+        }
       }
     }
     function incoming({ channel }) {
@@ -84,6 +89,13 @@ export function carrier() {
   }
   return {
     send,
+    connected() {
+      return [...links]
+        .filter(([, link]) =>
+          [...link.channels.values()].some((c) => c.readyState === 'open'),
+        )
+        .map(([id]) => id)
+    },
     attach,
     detach,
     close() {
