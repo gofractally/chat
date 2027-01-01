@@ -1,4 +1,4 @@
-"""Package the SDK service for a Psibase node. No HTTP server, flags, or chain installation."""
+"""Package the SDK service for a Psibase node. Operator-only HTTP endpoint, no flags or chain installation."""
 from pathlib import Path
 from hashlib import sha256
 from zipfile import ZipFile, ZipInfo
@@ -9,10 +9,10 @@ import sys
 src, dest = map(Path, sys.argv[1:3])
 server = src / "server"
 service = "roomlink"
-meta = dict(name="ChatRoomLink", version="0.1.0", scope="local",
-            description="Chat public room WebRTC introductions on this node",
+meta = dict(name="ChatRoomLink", version="0.2.0", scope="local",
+            description="Chat public room WebRTC introductions across nodes",
             depends=[], accounts=[service], services=[service], exports=[dict(name=service, service=service)])
-info = dict(flags=[], schema=json.loads((server / "roomlink.schema.json").read_bytes()))
+info = dict(server=service, flags=[], schema=json.loads((server / "roomlink.schema.json").read_bytes()))
 assert info["schema"]["service"] == service
 
 

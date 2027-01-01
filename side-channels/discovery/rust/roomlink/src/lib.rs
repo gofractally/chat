@@ -1,21 +1,22 @@
 //! An optional, unprivileged, node-local Psibase service for Chat public rooms.
 //! Session data only. The calling app owns its room namespace.
+mod mesh;
 mod wire;
 #[psibase::service(name = "roomlink")]
 pub mod service {
-    use super::wire::*;
+    use super::{mesh, wire::*};
     use psibase::*;
     use psio::{from_pssz, to_pssz, PsszPack, PsszUnpack};
 
     #[derive(Clone, PsszPack, PsszUnpack)]
-    struct Lease {
-        app: AccountNumber,
-        room: String,
+    pub(super) struct Lease {
+        pub(super) app: AccountNumber,
+        pub(super) room: String,
         owner: AccountNumber,
-        until: u32,
+        pub(super) until: u32,
         window: u32,
         quota: u8,
-        member: Member,
+        pub(super) member: Member,
     }
 
     #[derive(Clone, PsszPack, PsszUnpack)]
@@ -26,6 +27,27 @@ pub mod service {
     fn mailbox(app: AccountNumber, id: u64) -> Vec<u8> {
         psio::to_key(&(1u8, app, id))
     }
+    pub(super) fn put(
+        db: &KvHandle,
+        app: AccountNumber,
+        now: u32,
+        from: u64,
+        s: &Signal,
+        expires: u32,
+    ) {
+        let target = mailbox(app, s.peer);
+        let mut held: Vec<Letter> = kv_get_bytes(db, &target)
+            .map(|r| from_pssz(&r).unwrap())
+            .unwrap_or_default();
+        held.retain(|v| v.expires > now && v.packet.peer != from);
+        if held.len() < 16 {
+            let mut packet = s.clone();
+            packet.peer = from;
+            held.push(Letter { expires, packet });
+            kv_put_bytes(db, &target, &to_pssz(&held));
+        }
+    }
+
     fn deliver(
         db: &KvHandle,
         app: AccountNumber,
@@ -99,6 +121,8 @@ pub mod service {
             .filter(|l| same(l))
             .map(|l| l.member.clone())
             .collect();
+        let mesh = mesh::routes(db, now);
+        mesh::extend(&mesh, app, &p.room, &mut answer.members);
         let live = |peer| peer != id && answer.members.iter().any(|m| m.id == peer);
         let mine = mailbox(app, id);
         let read = |key: &[u8]| -> Vec<Letter> {
@@ -124,21 +148,19 @@ pub mod service {
             {
                 continue;
             }
-            let target = mailbox(app, s.peer);
-            let mut held = read(&target);
-            held.retain(|v| v.expires > now && v.packet.peer != id);
-            if held.len() < 16 {
-                let mut packet = s.clone();
-                packet.peer = id;
-                held.push(Letter {
-                    expires: now + 12,
-                    packet,
-                });
-                kv_put_bytes(db, &target, &to_pssz(&held));
+            if leases.iter().any(|l| same(l) && l.member.id == s.peer) {
+                put(db, app, now, id, s, now + 12);
+            } else {
+                mesh::send(db, &mesh, app, &p.room, id, s, now);
             }
         }
         kv_put_bytes(db, &[0], &to_pssz(&leases));
         to_pssz(&answer)
+    }
+
+    #[action]
+    fn serveSys(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        mesh::http(request, socket)
     }
 
     #[action]
@@ -154,12 +176,7 @@ pub mod service {
             || !matches!(p.key[0], 2 | 3)
             || p.session.len() != 32
             || p.send.len() > 8
-            || p.room.is_empty()
-            || p.room.len() > 31
-            || !p
-                .room
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            || !mesh::valid_room(&p.room)
         {
             return vec![];
         }
