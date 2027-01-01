@@ -941,7 +941,8 @@ mod tests {
     /// seats end, by their holders' leaving and by the creator's taking:
     /// 23 entries, and no 24th by anybody in those 24 hours. Three such
     /// days fill the log and fold five entries: it reaches back two
-    /// days, and no further.
+    /// days, and no further. (The one entry more that this rule alone
+    /// takes, and the service does not, is tried on a copy.)
     #[test]
     fn a_day_holds_23_entries_at_the_most_and_three_such_days_leave_a_log_of_two_days() {
         assert_eq!(POLICY_PLACES_A_DAY + MAX_ADMINS - 1, 23);
@@ -982,6 +983,15 @@ mod tests {
                 assert_eq!(policy.set_seats(late, &seated(0..0), Creator), Ok(false), "{day}");
             }
             assert_eq!(policy, before, "{day}");
+            // THIS RULE ALONE TAKES A 24TH: it does not know which seat is the creator's, so a change by the
+            // creator that ends that seat too only takes a seat away, and is never refused. (The service
+            // refuses a list without the creator.) After it no seat is left to end, and nothing is counted.
+            let mut one_more = policy.clone();
+            assert_eq!(one_more.set_seats(at, &[], Creator), Ok(true), "{day}");
+            let entries = one_more.log.iter().filter(|entry| entry.at_ms == at).count();
+            assert_eq!((entries, one_more.now().1), (24, vec![]), "{day}");
+            assert_eq!(one_more.set(at, next, Creator), Err(Refused::TooOften), "{day}");
+            assert_eq!(one_more.set_seats(at, &[], Creator), Ok(false), "{day}");
         }
         // THREE SUCH DAYS ARE 69 ENTRIES. The log holds the newest 64 and reaches back to the fifth of the
         // first day: two days before its newest change, where eight days were held while no seat ended.
