@@ -12,3 +12,11 @@ node --test *.test.mjs
 ```
 
 Use a new destination for each run. The load driver can be built from the staged tests with `sh tests/build-load.sh "$PSIBASE" "$TMPDIR/room-load"`. It expects the XRooms package in XDefault. No Chat-specific signaling service is installed.
+
+For a paired codec benchmark, stage both SDK versions in separate directories. Run the TypeScript driver with Chrome and Playwright available from the test directory.
+
+```sh
+node --experimental-strip-types tests/inventory-bench.ts "$BASELINE" "$CANDIDATE"
+```
+
+The driver alternates implementations for nine measured rounds after a warm-up. In a separate pass it counts input slices per unpack. The slice count measures payload copies made via `Uint8Array.slice`, excluding other allocations.

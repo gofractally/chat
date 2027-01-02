@@ -23,10 +23,14 @@ try {
   })
   await page.goto(origin)
   const result = await page.evaluate(async () => {
-    const codecs = await Promise.all([
-      import('/0/pull.mjs'),
-      import('/1/pull.mjs'),
-    ])
+    type Entry = { id: string; key: string; line: Uint8Array }
+    type Codec = {
+      pack(scope: Uint8Array, offers: bigint[], wants: bigint[], entries: Entry[]): Uint8Array
+      unpack(frame: Uint8Array): { offers: unknown[]; wants: unknown[]; replies: unknown[] }
+    }
+    const codecs: Codec[] = await Promise.all(
+      ['/0/pull.mjs', '/1/pull.mjs'].map(path => import(path)),
+    )
     // Give both implementations the same logical inputs. Each uses its
     // own codec for packing and reading the resulting datagram.
     const scope = crypto.getRandomValues(new Uint8Array(32))
@@ -49,12 +53,32 @@ try {
       return {
         bytes: frame.length,
         parse: () => unpack(frame).replies.length,
+        // Run after timing in this disposable page. Account only for slices
+        // of the incoming data, excluding arrays used to construct the test.
+        probe() {
+          let calls = 0, bytes = 0
+          const original = Uint8Array.prototype.slice
+          try {
+            Uint8Array.prototype.slice = function (this: Uint8Array, start?: number, end?: number) {
+              const result = original.call(this, start, end)
+              if (this.buffer === frame.buffer) {
+                calls++
+                bytes += result.byteLength
+              }
+              return result
+            }
+            unpack(frame)
+          } finally {
+            Uint8Array.prototype.slice = original
+          }
+          return { calls, bytes }
+        },
         pack: () => encode().length,
       }
     })
-    const rows = {}
-    for (const op of ['parse', 'pack']) {
-      const rounds = [[], []],
+    const rows: Record<string, { medianUs: number; rawUs: number[] }[]> = {}
+    for (const op of ['parse', 'pack'] as const) {
+      const rounds: number[][] = [[], []],
         count = 2000
       for (let i = 0; i < 10; i++)
         for (const version of i % 2 ? [0, 1] : [1, 0]) {
@@ -74,6 +98,7 @@ try {
     }
     return {
       bytes: scenarios.map((s) => s.bytes),
+      inputSlices: scenarios.map((s) => s.probe()),
       iterationsPerRound: 2000,
       rounds: 9,
       rows,
